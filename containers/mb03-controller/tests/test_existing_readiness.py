@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import importlib.util
 import json
 import tempfile
@@ -105,6 +106,56 @@ class TestExistingReadiness(unittest.TestCase):
             with self.subTest(change=change), patch.object(r.subprocess, "check_output", return_value=invalid), \
                  patch.object(r.time, "sleep"), self.assertRaisesRegex((RuntimeError, ValueError), "receipt unavailable"):
                 r.read_receipt(execution)
+
+    def test_execution_accepts_only_pinned_image_or_its_linux_amd64_manifest(self):
+        task = copy.deepcopy(self.ready["template"]["template"])
+        container = task["containers"][0]
+        index = container["image"]
+        repository = index.split("@")[0]
+        child = repository + "@sha256:7b28cc50271b30eb2f65867b5193b2dc2fb4002173be3d10aada6c6519c1ca6a"
+        name = r.JOB + "-cmgds"
+        operation = {**self.operation, "done": True, "response": {
+            "name": r.LOCATION + "/jobs/" + r.JOB + "/executions/" + name,
+            "taskCount": 1, "succeededCount": 1, "template": task}}
+        for image in (index, child):
+            container["image"] = image
+            self.assertEqual(r.verify_execution(operation, self.manifest, Mock()), name)
+        for image in (repository + "@sha256:" + "a" * 64, child.replace(repository, "other/repo"),
+                      repository + "@sha256:1dbbeed16d987489d1dbb64056ee4696545c3f42af38c307dacfaf35b86fa202",
+                      repository + ":latest"):
+            with self.subTest(image=image), self.assertRaisesRegex(ValueError, "image"):
+                container["image"] = image
+                r.verify_execution(operation, self.manifest, Mock())
+        container["image"] = child
+        task["maxRetries"] = 1
+        with self.assertRaisesRegex(ValueError, "task"):
+            r.verify_execution(operation, self.manifest, Mock())
+
+    def test_index_evidence_is_checked_offline_before_update(self):
+        evidence = self.path.with_name("index.json")
+        evidence.write_bytes(r.REVIEWED_INDEX.read_bytes() + b" ")
+        with patch.object(r, "REVIEWED_INDEX", evidence), self.assertRaisesRegex(ValueError, "index digest"):
+            r.load_manifest(self.path)
+
+    def test_ambiguous_or_missing_linux_amd64_image_is_rejected(self):
+        index = json.loads(r.REVIEWED_INDEX.read_bytes())
+        child = index["manifests"][0]
+        evidence = self.path.with_name("index.json")
+        for descriptors in ([], [child, child]):
+            raw = json.dumps({**index, "manifests": descriptors}).encode()
+            evidence.write_bytes(raw)
+            image = "repo/controller@sha256:" + hashlib.sha256(raw).hexdigest()
+            with self.subTest(count=len(descriptors)), patch.object(r, "REVIEWED_INDEX", evidence), \
+                 self.assertRaisesRegex(ValueError, "single Linux AMD64"):
+                r.execution_image(image)
+
+    def test_job_template_still_requires_exact_reviewed_index(self):
+        container = self.ready["template"]["template"]["containers"][0]
+        container["image"] = container["image"].split("@")[0] + (
+            "@sha256:7b28cc50271b30eb2f65867b5193b2dc2fb4002173be3d10aada6c6519c1ca6a")
+        with self.assertRaisesRegex(ValueError, "image"):
+            self.start()
+        self.assertEqual(self.request.call_count, 3)
 
     def test_wrong_or_unpinned_reader_blocks_start(self):
         env = self.ready["template"]["template"]["containers"][0]["env"]

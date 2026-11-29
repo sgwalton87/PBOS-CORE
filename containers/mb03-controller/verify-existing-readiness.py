@@ -19,6 +19,7 @@ MANIFEST_SHA = "2dc4bd249634807ccc6b6418011713d9814a6c1bdc5829e3b53280eb74aa452c
 SOURCE = "b2c2259d67f30ca068f32cd1889542991f294e42"
 LOCATION = f"projects/{PROJECT}/locations/{REGION}"
 LOCATION_PATTERN = rf"projects/(?:{PROJECT}|211508256780)/locations/{REGION}"
+REVIEWED_INDEX = Path(__file__).resolve().parents[2] / "infra/mb03/recovery-package-controller.index.json"
 V1 = f"/apis/run.googleapis.com/v1/namespaces/{PROJECT}/jobs/{JOB}"
 V2 = f"/v2/{LOCATION}/jobs/{JOB}"
 
@@ -33,7 +34,28 @@ def load_manifest(path):
     require(hashlib.sha256(content).hexdigest() == MANIFEST_SHA, "Manifest digest mismatch")
     parsed = subprocess.check_output(
         ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read))"], input=content)
-    return json.loads(parsed)
+    manifest = json.loads(parsed)
+    spec = manifest["spec"]["template"]["spec"]["template"]["spec"]
+    execution_image(spec["containers"][0]["image"])  # Check the evidence before any cloud write.
+    return manifest
+
+
+def execution_image(image):
+    """Verify the original registry index bytes against the manifest's approved digest."""
+    repository, _, pin = image.rpartition("@")
+    raw = REVIEWED_INDEX.read_bytes()
+    require(repository and pin == "sha256:" + hashlib.sha256(raw).hexdigest(),
+            "Reviewed image index digest mismatch")
+    index = json.loads(raw)
+    require(index["schemaVersion"] == 2 and index["mediaType"] == "application/vnd.oci.image.index.v1+json",
+            "Expected OCI image index")
+    children = [entry for entry in index["manifests"]
+                if entry.get("platform", {}).get("os") == "linux"
+                and entry["platform"].get("architecture") == "amd64"]
+    require(len(children) == 1 and children[0].get("mediaType") == "application/vnd.oci.image.manifest.v1+json"
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", children[0]["digest"]),
+            "Expected a single Linux AMD64 image manifest")
+    return repository + "@" + children[0]["digest"]
 
 
 def cloud_request(method, path, body=None):
@@ -51,11 +73,14 @@ def cloud_request(method, path, body=None):
         conn.close()
 
 
-def verify_task_bindings(task, spec):
+def verify_task_bindings(task, spec, *, executed=False):
     container, = task["containers"]
     expected, = spec["containers"]
+    image = expected["image"]
+    require(container["image"] == image or (executed and container["image"] == execution_image(image)),
+            "Readiness read-back mismatch: image")
     require(int(task["maxRetries"]) == 0 and task["serviceAccount"] == spec["serviceAccountName"]
-            and all(container[k] == expected[k] for k in ("image", "command", "args")),
+            and all(container[k] == expected[k] for k in ("command", "args")),
             "Readiness read-back mismatch: task")
     # Cloud Run rewrites v1 valueFrom to v2 valueSource. Compare every entry,
     # including the numbered reader version, without printing literal values.
@@ -139,7 +164,7 @@ def verify_execution(operation, manifest, request, pause=time.sleep):
             and int(execution.get("succeededCount", 0)) == 1, "Missing successful readiness execution")
     execution_id = full_name.split("/")[-1]
     require(execution_id != PREVIOUS and int(execution["taskCount"]) == 1, "Unexpected readiness execution")
-    verify_task_bindings(execution["template"], manifest["spec"]["template"]["spec"]["template"]["spec"])
+    verify_task_bindings(execution["template"], manifest["spec"]["template"]["spec"]["template"]["spec"], executed=True)
     return execution_id
 
 
@@ -192,6 +217,10 @@ if __name__ == "__main__":
         print(json.dumps(read_receipt(sys.argv[2])))
     elif len(sys.argv) == 3 and sys.argv[1] == "--read-recovery-receipt":
         print(json.dumps(read_receipt(sys.argv[2], RECOVERY_RECEIPT)))
+    elif len(sys.argv) == 4 and sys.argv[1] == "--inspect-recovery-operation":
+        manifest = load_manifest(sys.argv[2])
+        execution = verify_execution({"name": sys.argv[3]}, manifest, cloud_request)
+        print(json.dumps(read_receipt(execution, RECOVERY_RECEIPT)))
     elif len(sys.argv) == 2:
         manifest = load_manifest(sys.argv[1])
         operation = update_and_start(manifest, cloud_request)
@@ -200,4 +229,4 @@ if __name__ == "__main__":
         print("Pending independent receipt read-back for this execution:")
         print("python3 containers/mb03-controller/verify-existing-readiness.py --read-recovery-receipt", execution)
     else:
-        sys.exit("Expected pinned manifest path, --read-receipt EXECUTION, or --read-recovery-receipt EXECUTION")
+        sys.exit("Expected pinned manifest path, --inspect-recovery-operation MANIFEST OPERATION, --read-receipt EXECUTION, or --read-recovery-receipt EXECUTION")
