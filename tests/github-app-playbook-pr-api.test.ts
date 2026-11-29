@@ -1,6 +1,27 @@
 import { describe,it,expect,vi } from "vitest";
 import { GitHubAppPlaybookPrApi } from "../pbos/production-runtime/github-app-playbook-pr-api";
 describe("GitHub App Playbook transport",()=>{
+ it("checks the protected writer issuance scope and the token's live repository selection before use",async()=>{
+  const until=new Date(Date.now()+60000).toISOString();
+  const repo={id:1273877600,full_name:"sgwalton87/playbook-platform"};
+  const grant={token:"fixture-token",expires_at:until,repositories:[repo],
+    permissions:{contents:"write",metadata:"read",pull_requests:"write"}};
+  const http=vi.fn(async()=>Response.json({total_count:1,repositories:[repo]}));
+  const open=(values:unknown)=>GitHubAppPlaybookPrApi.fromRecoveryWriterGrant(JSON.stringify(values),until,http);
+  for (const invalid of [{token:""}, {expires_at:new Date(0).toISOString()}, {repositories:[repo,repo]},
+    {repositories:[{...repo,id:1}]}, {permissions:{...grant.permissions,pull_requests:"read"}},
+    {permissions:{...grant.permissions,workflows:"write"}}]) {
+    await expect(open({...grant,...invalid})).rejects.toThrow("RECOVERY_WRITER_GRANT");
+  }
+  expect(http).not.toHaveBeenCalled();
+  http.mockResolvedValueOnce(Response.json({total_count:2,repositories:[repo]}));
+  await expect(open(grant)).rejects.toThrow("RECOVERY_WRITER_REPOSITORY");
+  http.mockResolvedValueOnce(new Response(null,{status:401}));
+  await expect(open(grant)).rejects.toThrow("401");
+  await expect(open(grant)).resolves.toBeInstanceOf(GitHubAppPlaybookPrApi);
+  expect(http).toHaveBeenCalledWith("https://api.github.com/installation/repositories?per_page=2",
+    expect.objectContaining({method:"GET",redirect:"error"}));
+ });
  it("uses installation auth and opens a draft PR only in Playbook",async()=>{
   const fetcher=vi.fn(async (_url:string,opts:RequestInit)=>new Response(JSON.stringify({html_url:"https://github.com/sgwalton87/playbook-platform/pull/42",number:42}),{status:201}));
   const api=new GitHubAppPlaybookPrApi("test-installation-token",fetcher as unknown as typeof fetch);

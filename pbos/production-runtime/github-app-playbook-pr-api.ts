@@ -8,9 +8,30 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   constructor(private readonly token: string, private readonly request: typeof fetch = fetch) {
     if (!token.trim()) throw new Error("Missing GitHub App installation token.");
   }
+  /** The protected binding contains the provider's token issuance response. Keep it out of logs.
+   * Confirm live installation repository selection before the controller touches the interrupted state. */
+  static async fromRecoveryWriterGrant(raw: string, requiredUntil: string, request: typeof fetch = fetch) {
+    if (!raw || Buffer.byteLength(raw) > 65536) throw Error("RECOVERY_WRITER_GRANT");
+    let grant;
+    try { grant = JSON.parse(raw); } catch { throw Error("RECOVERY_WRITER_GRANT"); }
+    const repo = (r: Json) => r?.id === 1273877600 && r.full_name === "sgwalton87/playbook-platform";
+    const until = Date.parse(requiredUntil);
+    const expiry = Date.parse(grant?.expires_at);
+    const permissions = grant?.permissions;
+    if (!Number.isFinite(until) || until <= Date.now() || !Number.isFinite(expiry) || expiry < until ||
+        typeof grant?.token !== "string" || !grant.token.trim() || /\s/.test(grant.token) ||
+        permissions?.contents !== "write" || permissions?.pull_requests !== "write" || permissions?.metadata !== "read" ||
+        Object.keys(permissions).length !== 3 || !Array.isArray(grant.repositories) ||
+        grant.repositories.length !== 1 || !repo(grant.repositories[0])) throw Error("RECOVERY_WRITER_GRANT");
+    const client = new GitHubAppPlaybookPrApi(grant.token, request);
+    const live = await client.api("GET", "/installation/repositories?per_page=2");
+    if (live.total_count !== 1 || !Array.isArray(live.repositories) ||
+        live.repositories.length !== 1 || !repo(live.repositories[0])) throw Error("RECOVERY_WRITER_REPOSITORY");
+    return client;
+  }
   private async api(method: string, path: string, body?: Json): Promise<Json> {
     const response=await this.request(`https://api.github.com${path}`,{
-      method,headers:{"Authorization":`Bearer ${this.token}`,"Accept":"application/vnd.github+json",
+      method,redirect:"error",headers:{"Authorization":`Bearer ${this.token}`,"Accept":"application/vnd.github+json",
         "X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json"},
       body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(15000)
     });

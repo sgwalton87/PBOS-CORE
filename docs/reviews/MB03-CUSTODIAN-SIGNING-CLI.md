@@ -39,3 +39,26 @@ enters the displayed run-specific confirmation. The recovered attempt uses a
 distinct signature schema and nonce. Signing reads the registered public PEM
 and the encrypted private PEM from the unlocked custody volume. Prompts go to
 the terminal and only the signed package is written to standard output.
+
+
+The signed controller accepts a separate `--recover-plan-ready` argument. A protected
+deployment must pin its controller image and configure one task with zero retries.
+Keep the historical mission input at its existing location. Deliver the fresh
+signer output separately as `PBOS_RECOVERY_APPROVAL_JSON` through a protected
+binding. The controller accepts only the reviewed Mission 001 run and publication base.
+
+For draft publication the controller expects `PBOS_GITHUB_APP_WRITER_GRANT_JSON`
+to contain the **unmodified GitHub installation-token issuance response** delivered
+via a protected secret reference. The issuing custodian must explicitly scope the
+token to repository ID `1273877600`, with Contents and Pull requests write and
+Metadata read. The controller checks the returned permissions and expiry and
+queries the token's live repository selection. The existing staging reader remains
+read-only. Verify the separately approved writer provisioning before requesting
+the short-lived recovery signature. Keep both binding values out of manifests,
+workflow inputs, logs and review records.
+
+Recovery consumes the new nonce once, transfers the exact pinned GCS lock, runs
+the worker and publishes the acknowledged checkpoint output under one Neon fence.
+A lost response or failed mutation requires read-only reconciliation of the existing
+run, lock, journal, checkpoint and GitHub branch/PR before further action. The
+returned draft and worker evidence still require independent verification and CI.

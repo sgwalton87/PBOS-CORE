@@ -9,6 +9,7 @@
  * Never initializes state, signs approvals, creates cloud resources, or deploys.
  */
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { neon } from "@neondatabase/serverless";
@@ -22,9 +23,10 @@ import { verifyHostedNeonReadiness } from "../production-runtime/hosted-neon-rea
 import { composeHostedNeonExecutor } from "../production-runtime/hosted-neon-executor-composition";
 import type { NeonLeaseSql } from "../production-runtime/neon-fenced-lease-provider";
 import {
-    executeHostedPlaybookCodexMission
+    executeHostedPlaybookCodexMission, recoverHostedPlaybookCodexMission
 } from "../production-runtime/hosted-playbook-codex-composition";
-import { inspectHostedPlanReady, interruptedPlan } from "../production-runtime/hosted-plan-ready-inspection";
+import type { PlanReadyRecoveryAuthorization } from "../production-runtime/hosted-signed-mission-approval";
+import { inspectHostedPlanReady, interruptedPlan, prepareHostedPlanReadyHandoff } from "../production-runtime/hosted-plan-ready-inspection";
 import { checkpointSealer } from "./mb03-hosted-executor";
 import { VercelPlaybookProvider } from "../master-builder/vercel-remote-provider";
 import { GcsRemoteDispatchJournal } from "../master-builder/remote-dispatch-journal";
@@ -253,9 +255,9 @@ export async function verifyEvidenceMount(env: NodeJS.ProcessEnv) {
 
 export async function runProtectedMb03PlaybookCodex(
     env: NodeJS.ProcessEnv = process.env,
-    mode: boolean | "inspect-plan-ready" | "verify-recovery-package" = false
+    mode: boolean | "inspect-plan-ready" | "verify-recovery-package" | "recover-plan-ready" = false
 ): Promise<Readonly<Record<string, unknown>>> {
-    const verifyOnly = mode !== false;
+    const verifyOnly = mode !== false && mode !== "recover-plan-ready";
     const config = requireProtectedMb03Environment(env, verifyOnly);
     if (!await googleRuntimeIdentity(config.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT, env, verifyOnly)) {
         throw new Error("Protected Cloud Run worker identity is not attested.");
@@ -414,7 +416,7 @@ export async function runProtectedMb03PlaybookCodex(
         archive: hostedEvidence(config.PBOS_EVIDENCE_DIRECTORY),
         timeoutMs: 60_000
     };
-    const result = await executeHostedPlaybookCodexMission({
+    const composition = {
         input: { request: mission!.request, approval: mission!.approval,
             mission: mission!.mission, scope: mission!.scope },
         policy,
@@ -425,7 +427,41 @@ export async function runProtectedMb03PlaybookCodex(
             checkpoints: composed.checkpoints,
             sealCheckpoint: checkpointSealer(config.PBOS_CHECKPOINT_KEY_BASE64)
         }
-    });
+    };
+    if (mode === "recover-plan-ready") {
+        const preview = recoveryPreview();
+        if (env.CLOUD_RUN_TASK_ATTEMPT !== "0" || env.CLOUD_RUN_TASK_INDEX !== "0" || env.CLOUD_RUN_TASK_COUNT !== "1" ||
+            config.PBOS_APPROVAL_PUBLIC_KEY_SHA256 !== preview.operatorPublicKeySha256 ||
+            config.PBOS_PLAYBOOK_SOURCE_SHA !== preview.pin.commit ||
+            config.PBOS_MISSION_INPUT_FILE !== "/var/lib/pbos-missions/mission.json" ||
+            !env.PBOS_RECOVERY_APPROVAL_JSON || Buffer.byteLength(env.PBOS_RECOVERY_APPROVAL_JSON) > 8192 ||
+            !env.PBOS_GITHUB_APP_WRITER_GRANT_JSON?.trim()) throw Error("RECOVERY_EXECUTION_BINDINGS");
+        let recovery: PlanReadyRecoveryAuthorization;
+        try { recovery = JSON.parse(env.PBOS_RECOVERY_APPROVAL_JSON); }
+        catch { throw Error("RECOVERY_APPROVAL_FORMAT"); }
+        if (!isDeepStrictEqual(recovery?.pin, preview.pin) || recovery.publicationBase !== preview.publicationBase ||
+            recovery.approval?.payload?.operatorId !== preview.lineage.operatorId) throw Error("RECOVERY_APPROVAL_PIN");
+        const github = await GitHubAppPlaybookPrApi.fromRecoveryWriterGrant(env.PBOS_GITHUB_APP_WRITER_GRANT_JSON, recovery.approval.payload.expiresAt);
+        const { stateRequest } = require("../genesis-state/gcs-state-request.cjs");
+        const params = { object: "synthetic/genesis-state.json", recovery: preview.pin, generation: preview.pin.stateGeneration };
+        const token = () => googleAccessToken(AbortSignal.timeout(4000));
+        const recovered = await recoverHostedPlaybookCodexMission(composition, recovery, github, async fence => {
+            const handoff = await prepareHostedPlanReadyHandoff({ db: readOnlyDb, accessToken: googleAccessToken,
+                journal: dispatchJournal, readPinnedPair: async () => stateRequest({ ...params, op: "inspect-recovery", token: await token() })
+            }, fence, undefined, run => inspectOriginalRecoveryPackage(mission!, run, operatorPublicKey, github));
+            return async guard => {
+                await stateRequest({ ...params, op: "recover-reviewed", bytes: handoff.bytes, token: await token() },
+                    fetch, undefined, async () => {
+                        await guard();
+                        if (Date.now() >= Date.parse(handoff.lease.expiresAt)) throw Error("RECOVERY_HANDOFF_EXPIRED");
+                    });
+            };
+        });
+        return { schema: "pbos.mb03.hosted-plan-ready-result.v1", runId: preview.pin.runId,
+            missionId: preview.pin.missionId, draft: recovered.draft, stopReason: recovered.sequence.stopReason,
+            evidenceIds: recovered.sequence.runs[0].evidenceIds, certificationGranted: false };
+    }
+    const result = await executeHostedPlaybookCodexMission(composition);
     return {
         schema: "pbos.mb03.hosted-playbook-codex-result.v1",
         executionKind: "REMOTE_CODEX_INDEPENDENT_REVIEW_REQUIRED",
@@ -442,13 +478,14 @@ export async function runProtectedMb03PlaybookCodex(
 if (require.main === module) {
     const verifyOnly = process.argv[2] === "--verify-bindings" && process.argv.length === 3;
     const inspect = process.argv[2] === "--inspect-plan-ready" && process.argv.length === 3;
+    const recover = process.argv[2] === "--recover-plan-ready" && process.argv.length === 3;
     const recoveryPackage = process.argv[2] === "--verify-recovery-package" && process.argv.length === 3;
     const probe = process.argv[2] === "--verify-evidence-mount" && process.argv.length === 3;
     const stateProbe = process.argv[2] === "--verify-state-writer" && process.argv.length === 3;
     const journalProbe = process.argv[2] === "--verify-mission-001-journal-read" && process.argv.length === 3;
-    if (process.argv.length > 2 && !verifyOnly && !inspect && !recoveryPackage && !probe && !stateProbe && !journalProbe) throw new Error("Unsupported protected controller argument.");
+    if (process.argv.length > 2 && !verifyOnly && !inspect && !recoveryPackage && !recover && !probe && !stateProbe && !journalProbe) throw new Error("Unsupported protected controller argument.");
     const checkStorage = journalProbe ? verifyMission001JournalRead : stateProbe ? verifyStateWriter : probe ? verifyEvidenceMount : undefined;
-    (checkStorage ? checkStorage(process.env) : runProtectedMb03PlaybookCodex(process.env, recoveryPackage ? "verify-recovery-package" : inspect ? "inspect-plan-ready" : verifyOnly)).then(result => {
+    (checkStorage ? checkStorage(process.env) : runProtectedMb03PlaybookCodex(process.env, recover ? "recover-plan-ready" : recoveryPackage ? "verify-recovery-package" : inspect ? "inspect-plan-ready" : verifyOnly)).then(result => {
         process.stdout.write(JSON.stringify(result) + "\n");
     }).catch(error => {
         process.stderr.write(JSON.stringify({
