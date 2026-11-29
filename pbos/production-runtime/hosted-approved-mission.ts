@@ -57,8 +57,32 @@ export async function runHostedApprovedMission(
   };
   runner.assertHostedDisposableAdmission(request, attempt);
   const resource = `pbos:mission:${request.repository}:${request.approvedMissionIds[0]}`;
-  const lease = await dependencies.acquireFencedLease(resource, randomUUID());
-  if (!lease || lease.resource !== resource || lease.fencingToken < 1n) {
+  return withHostedFence(resource, dependencies, async (lease, assertCurrent) => {
+    if (!(await assertCurrent(lease))) throw new Error("Fenced lease ownership lost.");
+    runner.assertHostedDisposableAdmission(request, attempt);
+    // Nonce persistence MUST be atomic/unique on the durable host. A false result
+    // means replay or storage failure. No mission starts before this succeeds.
+    if (!(await dependencies.recordApprovalNonce(approval.payload.nonce, approval.payload.missionId, approval.payload.repository, approval.payload.expiresAt))) {
+      throw new Error("Mission approval nonce already consumed or cannot be persisted.");
+    }
+    return await runner.run({ ...request, disposableAttempt: attempt }, mission => {
+      const executor = executorFor(mission, lease);
+      if (!executor || mission.missionId !== approval.payload.missionId) return undefined;
+      return async context => {
+        if (!(await assertCurrent(lease))) throw new Error("Fenced lease ownership lost before mission execution.");
+        const result = await executor(context);
+        if (!(await assertCurrent(lease))) throw new Error("Fenced lease ownership lost during mission execution.");
+        return result;
+      };
+    });
+  });
+}
+
+export async function withHostedFence<T>(resource: string, dependencies: HostedExecutionDependencies,
+  work: (lease: HostedExecutionLease, assertCurrent: HostedExecutionDependencies["assertFencedLease"]) => Promise<T>): Promise<T> {
+  const owner = randomUUID();
+  const lease = await dependencies.acquireFencedLease(resource, owner);
+  if (!lease || lease.resource !== resource || lease.ownerId !== owner || lease.fencingToken < 1n) {
     throw new Error("Durable fenced execution lease unavailable.");
   }
   let leaseLost = false;
@@ -71,25 +95,10 @@ export async function runHostedApprovedMission(
     finally { renewing = false; }
   }, 10_000);
   try {
-    if (!(await dependencies.assertFencedLease(lease))) throw new Error("Fenced lease ownership lost.");
-    runner.assertHostedDisposableAdmission(request, attempt);
-    // Nonce persistence MUST be atomic/unique on the durable host. A false result
-    // means replay or storage failure. No mission starts before this succeeds.
-    if (!(await dependencies.recordApprovalNonce(approval.payload.nonce, approval.payload.missionId, approval.payload.repository, approval.payload.expiresAt))) {
-      throw new Error("Mission approval nonce already consumed or cannot be persisted.");
-    }
-    return await runner.run({ ...request, disposableAttempt: attempt }, mission => {
-      const executor = executorFor(mission, lease);
-      if (!executor || mission.missionId !== approval.payload.missionId) return undefined;
-      return async context => {
-        if (leaseLost || !(await dependencies.assertFencedLease(lease))) throw new Error("Fenced lease ownership lost before mission execution.");
-        const result = await executor(context);
-        if (leaseLost || !(await dependencies.assertFencedLease(lease))) throw new Error("Fenced lease ownership lost during mission execution.");
-        return result;
-      };
-    });
+    return await work(lease, async candidate => candidate === lease && !leaseLost &&
+      await dependencies.assertFencedLease(lease) && !leaseLost);
   } finally {
-    if (heartbeat) clearInterval(heartbeat);
+    clearInterval(heartbeat);
     await dependencies.releaseFencedLease(lease);
   }
 }

@@ -21,7 +21,7 @@ async function googleAccessToken(signal) {
     return record.access_token;
 }
 
-async function stateRequest({ object, op, generation, bytes, token, recovery }, http = fetch, wait = sleep) {
+async function stateRequest({ object, op, generation, bytes, token, recovery }, http = fetch, wait = sleep, assertRecoveryWrite) {
     if (object !== "synthetic/genesis-state.json" && !scratch.test(object)) throw Error("STATE_TARGET");
     if (typeof token !== "string" || !token || /\s/.test(token)) throw Error("STATE_IDENTITY");
     const headers = { authorization: "Bearer " + token };
@@ -35,6 +35,7 @@ async function stateRequest({ object, op, generation, bytes, token, recovery }, 
         // Repeat only an explicitly throttled storage operation, with exactly the
         // same generation fence. A transport error has an unknown outcome.
         for (let attempt = 0; ; attempt++) {
+            if (op === "recover-reviewed" && method !== "GET") await assertRecoveryWrite();
             const response = await http(url, options);
             if (response.ok) return response;
             await response.body?.cancel();
@@ -101,8 +102,9 @@ async function stateRequest({ object, op, generation, bytes, token, recovery }, 
     }
     if (typeof bytes !== "string" || !bytes || Buffer.byteLength(bytes) > maxBytes) throw Error("STATE_SIZE");
     if (op === "create-scratch" && scratch.test(object)) return { generation: await put(object, "0", bytes) };
-    // A scratch-only rehearsal. Normal and live mission writes cannot enter this path.
-    if (op === "recover-scratch" && scratch.test(object)) {
+    // The real handoff requires an in-process fence/signature guard. JSON on stdin cannot supply it.
+    if ((op === "recover-scratch" && scratch.test(object)) ||
+        (op === "recover-reviewed" && object === "synthetic/genesis-state.json" && typeof assertRecoveryWrite === "function")) {
         const { previousLock } = await readPinnedPair();
         const lock = object + ".lock";
         // Never delete the prior lock to obtain ownership. Only one claimant can

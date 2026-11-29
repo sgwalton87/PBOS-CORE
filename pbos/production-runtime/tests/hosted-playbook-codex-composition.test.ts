@@ -15,7 +15,7 @@ import { GenesisStateRepository } from "../../genesis-state";
 import { ProductionRuntimeService } from "../production-runtime-service";
 import { ProductionMissionRunner } from "../production-mission-runner";
 import {
-    executeHostedPlaybookCodexMission, prepareHostedPlaybookCodexMission
+    executeHostedPlaybookCodexMission, prepareHostedPlaybookCodexMission, recoverHostedPlaybookCodexMission
 } from "../hosted-playbook-codex-composition";
 import { orphan } from "../../tools/tests/fixtures/disposable-gcs-object";
 import { inspectHostedPlanReady, prepareHostedPlanReadyHandoff } from "../hosted-plan-ready-inspection";
@@ -404,6 +404,104 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         expect(admission.acquireFencedLease).not.toHaveBeenCalled();
         expect(admission.recordApprovalNonce).toHaveBeenLastCalledWith(recoveryPayload.nonce, pin.missionId, pin.repository, recoveryPayload.expiresAt);
     }, 20_000);
+
+    it.each(["success", "replayed approval", "lost fence during transfer", "checkpoint failure"] as const)(
+        "continues the killed run through the recovery controller with %s", async scenario => {
+        const f = fixture("MB03-MISSION-001");
+        const { request, approval, scope } = f.composition.input;
+        const deps = f.composition.adapters.admission;
+        const child = spawnSync(process.execPath, ["--import", require.resolve("tsx"), join(__dirname, "fixtures/interrupt-hosted-controller.ts")], {
+            cwd: f.root, encoding: "utf8", timeout: 15000, env: { PATH: process.env.PATH },
+            input: JSON.stringify({ request, approval, scope, publicKey: deps.trustedPublicKeyPem })
+        });
+        expect(child.signal, child.stderr).toBe("SIGKILL");
+        const file = join(f.root, "state.json");
+        const bytes = readFileSync(file, "utf8");
+        const state = new GenesisStateRepository(file, deps.disposableNamespace);
+        const [original] = state.productionRuns();
+        const [old] = state.executionLeases();
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(Date.parse(approval.payload.expiresAt) + 1000);
+        const pin = { runId: original.runId, missionId: approval.payload.missionId, repository: request.repository,
+            commit: request.commit, nonce: approval.payload.nonce, scopeDigest: approval.payload.scopeDigest,
+            oldLeaseId: old.leaseId, stateGeneration: "71", lockGeneration: "72", stateSha256: createHash("sha256").update(bytes).digest("hex") };
+        const base = "d".repeat(40);
+        const recovery = { pin, publicationBase: base, approval: f.fixtureApproval({ ...approval.payload,
+            schema: "pbos.hosted-plan-ready-recovery.v1", nonce: randomUUID(), scopeDigest: planReadyRecoveryDigest(pin, base),
+            issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60000).toISOString() }) };
+        const github = new GitHubAppPlaybookPrApi("fixture");
+        const head = "c".repeat(40);
+        const pr = { number: 1, url: "https://github.com/sgwalton87/playbook-platform/pull/1", headSha: head, baseSha: base };
+        vi.spyOn(github, "assertRecoveryPublicationBase").mockResolvedValue();
+        vi.spyOn(github, "findPullRequest").mockResolvedValue(null);
+        let branch: string | undefined;
+        vi.spyOn(github, "getBranchSha").mockImplementation(async (_, name) => {
+            if (name === "main") return base;
+            if (!branch) throw Error("GITHUB_BRANCH_NOT_FOUND");
+            return branch;
+        });
+        vi.spyOn(github, "getTrackedFileBlob").mockResolvedValue("4".repeat(40));
+        vi.spyOn(github, "assertSingleTrackedEdit").mockResolvedValue();
+        vi.spyOn(github, "createBranch").mockImplementation(async () => { branch = base; });
+        vi.spyOn(github, "updateTrackedFile").mockImplementation(async input => {
+            expect(input.content).toBe(f.composition.policy.playbook.after);
+            return branch = head;
+        });
+        vi.spyOn(github, "createPullRequest").mockResolvedValue(pr);
+        const scratch = orphan(bytes);
+        // Exercise the real target path only in an in-memory HTTP transport.
+        const target = "synthetic/genesis-state.json";
+        scratch.objects.set(target, scratch.previous);
+        scratch.objects.set(target + ".lock", scratch.oldLock);
+        const params = { object: target, generation: pin.stateGeneration, recovery: pin, token: "fixture" };
+        const { stateRequest } = require("../../genesis-state/gcs-state-request.cjs");
+        await expect(stateRequest({ ...params, op: "recover-reviewed", bytes }, scratch.http))
+            .rejects.toThrow("STATE_OPERATION");
+        Object.assign(deps, { durableStateVerified: async () => true });
+        vi.mocked(deps.recordApprovalNonce).mockResolvedValue(scenario !== "replayed approval");
+        f.composition.adapters.runner = new ProductionMissionRunner(state);
+        f.sealed.mockImplementation(checkpointSealer(randomBytes(32).toString("base64")));
+        if (scenario === "checkpoint failure") f.checkpoints.commit.mockRejectedValue(Error("fixture checkpoint failed"));
+        const run = recoverHostedPlaybookCodexMission(f.composition, recovery, github, async fence => {
+            const prepared = preparePlanReadyLeaseHandoff(bytes, pin, { pid: process.pid, host: hostname(), fence,
+                now: new Date(), expiresAt: new Date(Date.now() + 30000) }, { terminatedController: true, journal: "absent",
+                checkpointCount: 0, consumedNonce: approval.payload.nonce, fenceCurrent: true });
+            return async guard => {
+                expect(deps.recordApprovalNonce).toHaveBeenCalledOnce();
+                let mutations = 0;
+                await stateRequest({ ...params, op: "recover-reviewed", bytes: prepared.bytes }, scratch.http, scratch.wait, async () => {
+                    if (++mutations === 2 && scenario === "lost fence during transfer")
+                        vi.mocked(deps.assertFencedLease).mockResolvedValue(false);
+                    await guard();
+                });
+                writeFileSync(file, scratch.objects.get(target)!.bytes);
+            };
+        }, f.api);
+        if (scenario === "success") {
+            const result = await run;
+            expect(result.draft).toMatchObject(pr);
+            expect(result.sequence.stopReason).toBe("INDEPENDENT_VERIFICATION_REQUIRED");
+            expect(result.sequence.runs.map(r => r.runId)).toEqual([original.runId]);
+            expect(github.createPullRequest).toHaveBeenCalledOnce();
+            expect(f.checkpoints.commit).toHaveBeenCalledOnce();
+            expect(f.api.create).toHaveBeenCalledOnce();
+            expect(scratch.objects.has(target + ".lock")).toBe(false);
+        } else {
+            await expect(run).rejects.toThrow(scenario === "replayed approval" ? "RECOVERY_NONCE_USED" :
+                scenario === "lost fence during transfer" ? "RECOVERY_FENCE_OR_EXPIRY" : /checkpoint|RECOVERY_OUTPUT_UNAVAILABLE/i);
+            expect(github.createBranch).not.toHaveBeenCalled();
+            if (scenario !== "checkpoint failure") {
+                expect(f.api.create).not.toHaveBeenCalled();
+                expect(scratch.objects.get(target)).toEqual(scratch.previous);
+                expect(scratch.objects.get(target + ".lock")?.generation === pin.lockGeneration).toBe(scenario === "replayed approval");
+            }
+        }
+        expect(state.productionRuns().map(r => r.runId)).toEqual([original.runId]);
+        expect(deps.acquireFencedLease).toHaveBeenCalledOnce();
+        expect(deps.releaseFencedLease).toHaveBeenCalledOnce();
+        const fence = vi.mocked(deps.releaseFencedLease).mock.calls[0][0];
+        expect(vi.mocked(deps.assertFencedLease).mock.calls.every(([checked]) => checked === fence)).toBe(true);
+    }, 20000);
 
     it("publishes the verified tracked-file bytes once even when the draft PR acknowledgment is lost", async () => {
         const f = fixture("MB03-MISSION-001");

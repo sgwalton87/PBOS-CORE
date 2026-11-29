@@ -87,7 +87,7 @@ export class ProductionMissionRunner {
     async continueHostedPlanReady(request: ProductionMissionRequest, original: SignedHostedMissionApproval,
         scope: HostedMissionScope, recovery: PlanReadyRecoveryAuthorization, dependencies: HostedExecutionDependencies,
         fence: HostedExecutionLease, github: Pick<GitHubAppPlaybookPrApi, "assertRecoveryPublicationBase">,
-        executor: ProductionMissionExecutor): Promise<ProductionMissionSequence> {
+        executor: ProductionMissionExecutor, transfer?: () => Promise<void>): Promise<ProductionMissionSequence> {
         const { pin, approval } = recovery;
         const expected = { missionId: pin.missionId, repository: request.repository, commit: request.commit,
             operatorId: request.actorId, scope };
@@ -137,12 +137,16 @@ export class ProductionMissionRunner {
                 prior.ownerId !== fence.ownerId || prior.fencingToken !== fence.fencingToken.toString()) throw Error("RECOVERY_FENCE");
             return { run, plan, mission, attempt };
         };
-        inspect();
+        if (!transfer) inspect();
         await github.assertRecoveryPublicationBase(pin.repository, pin.commit, recovery.publicationBase);
         if (!await dependencies.assertFencedLease(fence) || !signed()) throw Error("RECOVERY_FENCE_OR_EXPIRY");
         if (!await dependencies.recordApprovalNonce(approval.payload.nonce, pin.missionId, pin.repository,
             approval.payload.expiresAt)) throw Error("RECOVERY_NONCE_USED");
         if (!await dependencies.assertFencedLease(fence) || !signed()) throw Error("RECOVERY_FENCE_OR_EXPIRY");
+        if (transfer) {
+            await transfer();
+            if (!await dependencies.assertFencedLease(fence) || !signed()) throw Error("RECOVERY_FENCE_OR_EXPIRY");
+        }
         const selected = inspect();
         return this.runSequence({ ...request, disposableAttempt: selected.attempt }, () => executor, {
             ...selected, evidence: { recoveryNonce: approval.payload.nonce, recoveryDigest: approval.payload.scopeDigest,

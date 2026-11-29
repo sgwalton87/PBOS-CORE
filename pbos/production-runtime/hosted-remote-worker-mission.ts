@@ -88,17 +88,18 @@ export async function executeHostedRemoteWorkerMission(
 }
 
 /** Explicit backend interface only. The caller owns the already-acquired fence
- * through handoff, execution and any later publication. No deployment/CLI route. */
+ * through handoff, execution and any later publication. */
 export async function continueHostedRemoteWorkerMission(input: HostedRemoteWorkerInput, adapters: HostedRemoteWorkerAdapters,
     recovery: PlanReadyRecoveryAuthorization, fence: HostedExecutionLease,
-    github: Pick<GitHubAppPlaybookPrApi, "assertRecoveryPublicationBase">) {
+    github: Pick<GitHubAppPlaybookPrApi, "assertRecoveryPublicationBase">,
+    transfer?: () => Promise<void>, committed?: (plaintext: Uint8Array) => void) {
     assertBoundedInput(input, adapters);
     return adapters.runner.continueHostedPlanReady(input.request, input.approval, input.scope, recovery,
-        adapters.admission, fence, github, remoteExecutor(input, adapters, fence, recovery));
+        adapters.admission, fence, github, remoteExecutor(input, adapters, fence, recovery, committed), transfer);
 }
 
 function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWorkerAdapters, lease: HostedExecutionLease,
-    recovery?: PlanReadyRecoveryAuthorization): ProductionMissionExecutor {
+    recovery?: PlanReadyRecoveryAuthorization, committed?: (plaintext: Uint8Array) => void): ProductionMissionExecutor {
     const authority = recovery?.approval ?? input.approval;
     return async ({ mission: candidate }) => {
         const startedAt = Date.now();
@@ -174,6 +175,8 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
             );
             controller.signal.throwIfAborted();
             if (!(await adapters.admission.assertFencedLease(lease))) throw new Error("Remote worker lease lost.");
+            if (recovery && version !== 1n) throw Error("RECOVERY_CHECKPOINT_VERSION");
+            committed?.(plaintext);
             return {
                 outputs: { revision: input.mission.sourceSha, providerEvidenceDigest: evidenceId },
                 evidenceIds: [evidenceId, "hosted-remote-checkpoint:v" + version.toString(),

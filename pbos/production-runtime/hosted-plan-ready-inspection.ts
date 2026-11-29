@@ -95,9 +95,10 @@ export async function inspectHostedPlanReady(deps: RecoveryReads, review: Review
 // Called by the process holding the fence. The candidate is private to that
 // process; its lifetime cannot be extended by a preflight receipt.
 export async function prepareHostedPlanReadyHandoff(deps: RecoveryReads, fence: HostedExecutionLease,
-    review: ReviewedRecovery = reviewedRecovery) {
+    review: ReviewedRecovery = reviewedRecovery, inspectPackage?: (run: ProductionRun) => Promise<void>) {
     const { pin } = review;
     const state = await observe(deps, review, fence);
+    if (inspectPackage) await inspectPackage(inspectPlanReadyCheckpoint(state.bytes, pin, new Date()).run);
     const now = new Date();
     return preparePlanReadyLeaseHandoff(state.bytes, pin, {
         host: hostname(), pid: process.pid, now, expiresAt: new Date(now.getTime() + 30_000), fence
