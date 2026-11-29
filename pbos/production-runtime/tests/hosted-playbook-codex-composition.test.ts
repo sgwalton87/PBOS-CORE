@@ -405,7 +405,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         expect(admission.recordApprovalNonce).toHaveBeenLastCalledWith(recoveryPayload.nonce, pin.missionId, pin.repository, recoveryPayload.expiresAt);
     }, 20_000);
 
-    it.each(["success", "replayed approval", "lost fence during transfer", "checkpoint failure"] as const)(
+    it.each(["success", "wrong system", "replayed approval", "lost fence during transfer", "checkpoint failure"] as const)(
         "continues the killed run through the recovery controller with %s", async scenario => {
         const f = fixture("MB03-MISSION-001");
         const { request, approval, scope } = f.composition.input;
@@ -462,6 +462,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         f.composition.adapters.runner = new ProductionMissionRunner(state);
         f.sealed.mockImplementation(checkpointSealer(randomBytes(32).toString("base64")));
         if (scenario === "checkpoint failure") f.checkpoints.commit.mockRejectedValue(Error("fixture checkpoint failed"));
+        if (scenario === "wrong system") request.systemId = "fixture-unrelated-system";
         const run = recoverHostedPlaybookCodexMission(f.composition, recovery, github, async fence => {
             const prepared = preparePlanReadyLeaseHandoff(bytes, pin, { pid: process.pid, host: hostname(), fence,
                 now: new Date(), expiresAt: new Date(Date.now() + 30000) }, { terminatedController: true, journal: "absent",
@@ -487,13 +488,14 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
             expect(f.api.create).toHaveBeenCalledOnce();
             expect(scratch.objects.has(target + ".lock")).toBe(false);
         } else {
-            await expect(run).rejects.toThrow(scenario === "replayed approval" ? "RECOVERY_NONCE_USED" :
+            await expect(run).rejects.toThrow(scenario === "wrong system" ? "RECOVERY_CHECKPOINT" : scenario === "replayed approval" ? "RECOVERY_NONCE_USED" :
                 scenario === "lost fence during transfer" ? "RECOVERY_FENCE_OR_EXPIRY" : /checkpoint|RECOVERY_OUTPUT_UNAVAILABLE/i);
             expect(github.createBranch).not.toHaveBeenCalled();
             if (scenario !== "checkpoint failure") {
                 expect(f.api.create).not.toHaveBeenCalled();
                 expect(scratch.objects.get(target)).toEqual(scratch.previous);
-                expect(scratch.objects.get(target + ".lock")?.generation === pin.lockGeneration).toBe(scenario === "replayed approval");
+                expect(scratch.objects.get(target + ".lock")?.generation === pin.lockGeneration).toBe(scenario !== "lost fence during transfer");
+                if (scenario === "wrong system") expect(deps.recordApprovalNonce).not.toHaveBeenCalled();
             }
         }
         expect(state.productionRuns().map(r => r.runId)).toEqual([original.runId]);

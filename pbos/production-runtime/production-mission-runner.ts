@@ -103,15 +103,12 @@ export class ProductionMissionRunner {
         if (!await dependencies.hostAttested() || !await dependencies.canonicalStateVerified() ||
             !await dependencies.durableStateVerified?.()) throw Error("RECOVERY_HOST_BINDINGS");
         this.state.assertDisposableNamespace(dependencies.disposableNamespace);
-        const inspect = () => {
+        const inspectCheckpoint = () => {
             const run = this.runtime.run(pin.runId);
             const attempt = run?.disposableAttempt;
             const plan = run?.executionPlan;
             const event = this.state.productionEvents(pin.runId).at(-1);
             const mission = new GovernedMissionQueue().next(this.state.missionQueue(request.systemId));
-            const leases = this.state.executionLeases().filter(l => l.repository.toLowerCase() === pin.repository.toLowerCase() && l.status === "ACTIVE");
-            const [lease] = leases;
-            const prior = lease?.recoveryMetadata;
             if (!run || !attempt || !plan || run.status !== "RUNNING" || run.activeStageId || run.stageIds.length ||
                 this.state.productionStages(pin.runId).length || run.autonomousContinuation || run.systemId !== request.systemId ||
                 run.actorId !== request.actorId || run.repository !== pin.repository || run.startingCommit !== pin.commit ||
@@ -125,6 +122,12 @@ export class ProductionMissionRunner {
                 attempt.approvalDigest !== createHash("sha256").update(original.signatureBase64).digest("hex")) {
                 throw Error("RECOVERY_CHECKPOINT");
             }
+            return { run, plan, mission, attempt };
+        };
+        const inspectTransferredLease = (run: ProductionRun) => {
+            const leases = this.state.executionLeases().filter(l => l.repository.toLowerCase() === pin.repository.toLowerCase() && l.status === "ACTIVE");
+            const [lease] = leases;
+            const prior = lease?.recoveryMetadata;
             const historical = this.state.executionLeases().find(l => l.leaseId === pin.oldLeaseId);
             if (historical?.runId !== pin.runId || historical.status !== "STALE" || historical.releaseMethod !== "RECOVERED" ||
                 historical.actorId !== run.actorId || historical.commit !== pin.commit || historical.repository !== run.repository ||
@@ -135,9 +138,9 @@ export class ProductionMissionRunner {
                 prior.previousLockGeneration !== pin.lockGeneration || prior.previousStateSha256 !== pin.stateSha256 ||
                 fence.resource !== "pbos:mission:" + pin.repository + ":" + pin.missionId || fence.fencingToken < 1n ||
                 prior.ownerId !== fence.ownerId || prior.fencingToken !== fence.fencingToken.toString()) throw Error("RECOVERY_FENCE");
-            return { run, plan, mission, attempt };
         };
-        if (!transfer) inspect();
+        const before = inspectCheckpoint();
+        if (!transfer) inspectTransferredLease(before.run);
         await github.assertRecoveryPublicationBase(pin.repository, pin.commit, recovery.publicationBase);
         if (!await dependencies.assertFencedLease(fence) || !signed()) throw Error("RECOVERY_FENCE_OR_EXPIRY");
         if (!await dependencies.recordApprovalNonce(approval.payload.nonce, pin.missionId, pin.repository,
@@ -147,7 +150,8 @@ export class ProductionMissionRunner {
             await transfer();
             if (!await dependencies.assertFencedLease(fence) || !signed()) throw Error("RECOVERY_FENCE_OR_EXPIRY");
         }
-        const selected = inspect();
+        const selected = inspectCheckpoint();
+        inspectTransferredLease(selected.run);
         return this.runSequence({ ...request, disposableAttempt: selected.attempt }, () => executor, {
             ...selected, evidence: { recoveryNonce: approval.payload.nonce, recoveryDigest: approval.payload.scopeDigest,
                 originalNonce: pin.nonce, publicationBase: recovery.publicationBase }
