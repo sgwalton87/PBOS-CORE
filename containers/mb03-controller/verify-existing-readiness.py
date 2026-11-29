@@ -7,14 +7,15 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from operator import itemgetter
 
 
 PROJECT = "pbos-genesis-staging"
 REGION = "us-west1"
 JOB = "pbos-mb03-playbook-readiness"
 UID = "950acb8f-48ec-428d-ae67-087ed5b61a9d"
-PREVIOUS = JOB + "-6gscn"
-MANIFEST_SHA = "2b4299d010b2e09772b3c9a31da3c02a28f6e605ec2c8ef77bcb3e618c32968f"
+PREVIOUS = JOB + "-4bk97"
+MANIFEST_SHA = "2dc4bd249634807ccc6b6418011713d9814a6c1bdc5829e3b53280eb74aa452c"
 SOURCE = "b2c2259d67f30ca068f32cd1889542991f294e42"
 LOCATION = f"projects/{PROJECT}/locations/{REGION}"
 LOCATION_PATTERN = rf"projects/(?:{PROJECT}|211508256780)/locations/{REGION}"
@@ -50,19 +51,63 @@ def cloud_request(method, path, body=None):
         conn.close()
 
 
+def verify_task_bindings(task, spec):
+    container, = task["containers"]
+    expected, = spec["containers"]
+    require(int(task["maxRetries"]) == 0 and task["serviceAccount"] == spec["serviceAccountName"]
+            and all(container[k] == expected[k] for k in ("image", "command", "args")),
+            "Readiness read-back mismatch: task")
+    # Cloud Run rewrites v1 valueFrom to v2 valueSource. Compare every entry,
+    # including the numbered reader version, without printing literal values.
+    want = []
+    for entry in expected["env"]:
+        if "valueFrom" in entry:
+            ref = entry["valueFrom"]["secretKeyRef"]
+            want.append({"name": entry["name"], "valueSource": {"secretKeyRef": {
+                "secret": ref["name"], "version": ref["key"]}}})
+        else:
+            want.append(entry)
+    by_name = itemgetter("name")
+    require(sorted(container["env"], key=by_name) == sorted(want, key=by_name),
+            "Readiness read-back mismatch: environment")
+    def mounts(items):
+        return sorted((v["name"], v["mountPath"]) for v in items)
+
+    require(mounts(container["volumeMounts"]) == mounts(expected["volumeMounts"]),
+            "Readiness read-back mismatch: mount paths")
+    volumes = {v["name"]: v for v in task["volumes"]}
+    require(len(volumes) == len(task["volumes"]) == len(spec["volumes"]),
+            "Readiness read-back mismatch: volume count")
+    for volume in spec["volumes"]:
+        live = volumes[volume["name"]]
+        if "csi" in volume:
+            attributes = volume["csi"]["volumeAttributes"]
+            gcs = live.get("gcs", {})
+            require(gcs.get("bucket") == attributes["bucketName"] and gcs.get("readOnly") is True
+                    and gcs.get("mountOptions") == attributes["mountOptions"].split(","),
+                    "Readiness read-back mismatch: storage binding")
+        else:
+            secret = live.get("secret", {})
+            items = [(i.get("version"), i.get("path")) for i in secret.get("items", [])]
+            require(secret.get("secret") == volume["secret"]["secretName"]
+                    and items == [(i["key"], i["path"]) for i in volume["secret"]["items"]],
+                    "Readiness read-back mismatch: secret volume")
+
+
 def update_and_start(manifest, request, pause=time.sleep):
     job = request("GET", V1)
     meta, status = job["metadata"], job["status"]
-    require(meta["uid"] == UID and int(meta["generation"]) == 2 and int(status["observedGeneration"]) == 2
-            and int(status["executionCount"]) == 2 and status["latestCreatedExecution"]["name"] == PREVIOUS,
+    require(meta["uid"] == UID and meta.get("resourceVersion")
+            and int(meta["generation"]) == 3 and int(status["observedGeneration"]) == 3
+            and int(status["executionCount"]) == 3 and status["latestCreatedExecution"]["name"] == PREVIOUS,
             "Readiness job has moved; reconcile existing execution")
     # Only transport metadata is added to the digest-verified document. Match the last live read.
     manifest["metadata"].update(namespace=meta["namespace"], resourceVersion=meta["resourceVersion"])
     request("PUT", V1, manifest)
     for _ in range(60):
         updated = request("GET", V2)
-        require(updated["uid"] == UID and int(updated["generation"]) in (2, 3), "Unexpected readiness generation")
-        if int(updated.get("observedGeneration", 0)) == 3 and int(updated["generation"]) == 3 and not updated.get("reconciling"):
+        require(updated["uid"] == UID and int(updated["generation"]) in (3, 4), "Unexpected readiness generation")
+        if int(updated.get("observedGeneration", 0)) == 4 and int(updated["generation"]) == 4 and not updated.get("reconciling"):
             break
         pause(2)
     else:
@@ -70,20 +115,15 @@ def update_and_start(manifest, request, pause=time.sleep):
     template = updated["template"]
     task = template["template"]
     spec = manifest["spec"]["template"]["spec"]["template"]["spec"]
-    container, = task["containers"]
-    expected, = spec["containers"]
-    env = {entry["name"]: entry.get("value") for entry in container["env"]}
+    verify_task_bindings(task, spec)
     require(updated["terminalCondition"]["state"] == "CONDITION_SUCCEEDED"
             and updated["latestCreatedExecution"]["name"].split("/")[-1] == PREVIOUS
-            and int(updated["executionCount"]) == 2 and int(template["taskCount"]) == 1
-            and int(task["maxRetries"]) == 0 and task["serviceAccount"] == spec["serviceAccountName"]
-            and all(container[k] == expected[k] for k in ("image", "command", "args"))
-            and env["PBOS_MISSION_EXECUTION_APPROVED"] == "false" and env["PBOS_PLAYBOOK_SOURCE_SHA"] == SOURCE
+            and int(updated["executionCount"]) == 3 and int(template["taskCount"]) == 1
             and updated.get("etag"), "Readiness read-back mismatch; execution blocked")
     return request("POST", V2 + ":run", {"etag": updated["etag"]})
 
 
-def verify_execution(operation, request, pause=time.sleep):
+def verify_execution(operation, manifest, request, pause=time.sleep):
     name = operation["name"]
     require(re.fullmatch(LOCATION_PATTERN + r"/operations/[A-Za-z0-9_-]+", name), "Unexpected operation name")
     print("Cloud Run operation:", name, flush=True)
@@ -97,10 +137,34 @@ def verify_execution(operation, request, pause=time.sleep):
     full_name = execution["name"]
     require(re.fullmatch(LOCATION_PATTERN + re.escape("/jobs/" + JOB + "/executions/" + JOB) + r"-[a-z0-9]+", full_name)
             and int(execution.get("succeededCount", 0)) == 1, "Missing successful readiness execution")
-    return full_name.split("/")[-1]
+    execution_id = full_name.split("/")[-1]
+    require(execution_id != PREVIOUS and int(execution["taskCount"]) == 1, "Unexpected readiness execution")
+    verify_task_bindings(execution["template"], manifest["spec"]["template"]["spec"]["template"]["spec"])
+    return execution_id
 
 
-def read_receipt(execution):
+# The published controller emits these fields after inspecting the original package,
+# pinned state/lock, prior execution, and GitHub tree. It never signs or acquires a lease.
+RECOVERY_RECEIPT = {
+    "status": "RECOVERY_PACKAGE_OBSERVED",
+    "runId": "f634c6a2-57ca-41f2-8f02-1975ac8f7ef2",
+    "previousExecution": LOCATION + "/jobs/pbos-mb03-playbook-codex/executions/pbos-mb03-playbook-codex-2bffn",
+    "stateGeneration": "1795592163288446",
+    "lockGeneration": "1795592163888106",
+    "stateSha256": "af20df38688ae221e41e7c1d3c4124933dd41dc84238cdfcb2a3a722fa8789b0",
+    "publicationBase": "c556c418ec453a866cbec266922f394edeab6fb6",
+    "scopeDigest": "d4335325a0aad6bad5e6327e03a6f5ebed26562a41b4950c4b4b55e1873401e1",
+    "missionExecutionAuthorized": False,
+    "leaseAcquired": False,
+    "currentApprovalVerified": False,
+}
+JOURNAL_RECEIPT = {
+    "status": "MISSION_001_JOURNAL_READ_VERIFIED", "missionId": "MB03-MISSION-001",
+    "missionExecutionAuthorized": False, "reservationHttp": 404, "siblingHttp": 403,
+}
+
+
+def read_receipt(execution, expected=JOURNAL_RECEIPT):
     require(re.fullmatch(re.escape(JOB) + r"-[a-z0-9]+", execution), "Invalid readiness execution ID")
     query = (f'resource.type="cloud_run_job" AND resource.labels.job_name="{JOB}" '
              f'AND resource.labels.location="{REGION}" AND labels."run.googleapis.com/execution_name"="{execution}" '
@@ -115,10 +179,10 @@ def read_receipt(execution):
                     record = json.loads(entry.get("textPayload", ""))
                 except ValueError:
                     continue
-            if (isinstance(record, dict) and record.get("status") == "MISSION_001_JOURNAL_READ_VERIFIED"
-                    and record.get("missionId") == "MB03-MISSION-001" and record.get("missionExecutionAuthorized") is False
-                    and record.get("reservationHttp") == 404 and record.get("siblingHttp") == 403):
-                return {key: record[key] for key in ("status", "missionId", "reservationHttp", "siblingHttp", "missionExecutionAuthorized")}
+            if isinstance(record, dict) and record.get("status") == expected["status"]:
+                require(all(type(record.get(k)) is type(v) and record[k] == v for k, v in expected.items()),
+                        "Execution-specific receipt unavailable: receipt fields differ")
+                return {k: record[k] for k in expected}
         time.sleep(5)
     raise RuntimeError("Expected execution-specific readiness receipt unavailable")
 
@@ -126,10 +190,14 @@ def read_receipt(execution):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--read-receipt":
         print(json.dumps(read_receipt(sys.argv[2])))
+    elif len(sys.argv) == 3 and sys.argv[1] == "--read-recovery-receipt":
+        print(json.dumps(read_receipt(sys.argv[2], RECOVERY_RECEIPT)))
     elif len(sys.argv) == 2:
-        operation = update_and_start(load_manifest(sys.argv[1]), cloud_request)
-        execution = verify_execution(operation, cloud_request)
+        manifest = load_manifest(sys.argv[1])
+        operation = update_and_start(manifest, cloud_request)
+        execution = verify_execution(operation, manifest, cloud_request)
         print("Readiness execution:", execution, flush=True)
-        print("Application receipt pending independent read-back for this execution.")
+        print("Pending independent receipt read-back for this execution:")
+        print("python3 containers/mb03-controller/verify-existing-readiness.py --read-recovery-receipt", execution)
     else:
-        sys.exit("Expected pinned manifest path or --read-receipt EXECUTION")
+        sys.exit("Expected pinned manifest path, --read-receipt EXECUTION, or --read-recovery-receipt EXECUTION")
