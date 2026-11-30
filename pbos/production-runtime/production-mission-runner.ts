@@ -1,3 +1,4 @@
+import { originalPlanReadyPublicKey } from "./hosted-plan-ready-inspection";
 import { hostname } from "node:os";
 import type { HostedExecutionDependencies, HostedExecutionLease } from "./hosted-approved-mission";
 import {
@@ -94,7 +95,7 @@ export class ProductionMissionRunner {
         const signed = () => verifyPlanReadyRecoveryApproval(recovery, expected, dependencies.trustedPublicKeyPem);
         // Historical verification is solely to authenticate the consumed envelope recorded
         // at admission. Only the separate recovery signature is checked against current time.
-        if (!signed() || !verifyHostedMissionApproval(original, expected, dependencies.trustedPublicKeyPem,
+        if (!signed() || !verifyHostedMissionApproval(original, expected, originalPlanReadyPublicKey(pin, dependencies.trustedPublicKeyPem),
             new Date(original.payload.issuedAt)) || original.payload.nonce !== pin.nonce ||
             request.authorizationArtifactId !== "hosted-approval:" + pin.nonce || scope.branch !== request.branch ||
             request.maximumMissions !== 1 || request.autonomousContinuation !== false ||
