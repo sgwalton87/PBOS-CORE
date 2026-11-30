@@ -66,7 +66,7 @@ describe("Mission 001 readiness journal read", () => {
         });
     it("rejects an unexpected service account reported by the metadata server", async () => {
         const mock = transport([], "someone-else");
-        await expect(verifyMission001JournalRead(environment)).rejects.toThrow("Storage probe");
+        await expect(verifyMission001JournalRead(environment)).rejects.toThrow("MB03_PROBE_IDENTITY");
         expect(mock).toHaveBeenCalledTimes(1);
     });
 });

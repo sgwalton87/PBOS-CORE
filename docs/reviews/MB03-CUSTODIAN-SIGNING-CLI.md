@@ -95,3 +95,33 @@ Execution response and unchanged job history. A lost response, missing fields,
 revoke the token and disable its numbered version on failure, including timeout
 or interruption. The checker has no GitHub credential or Secret Manager write
 access requirement. Even a successful dry run does not test a live secret read.
+
+### Writer access from the staging runtime
+
+The version 3 dry run produced a matching configuration preview and an
+inconclusive terminal result. Its token was revoked and its version disabled.
+The independent runtime check uses the existing `pbos-mb03-playbook-readiness`
+job and the signed controller's service account. It makes one metadata identity
+GET and one authenticated GitHub repository-list GET. It checks the issuance
+scope and sufficient remaining lifetime for a 15-minute recovery window. The
+receipt establishes runtime authentication and visible repository selection.
+A GitHub write, mission approval and successful draft publication each require
+their own evidence.
+
+For separate protected review, render
+`infra/mb03/job.writer-readiness.review-only.yaml` with the reviewed immutable
+controller image containing this command. Capture the current readiness job
+configuration and generation for rollback, compare the complete replacement
+and obtain approval for that exact manifest before changing the job. This
+temporarily replaces the recovery-package readiness mode. The template omits
+the disabled reader version, all permanent credentials and all state mounts.
+Verify the deployed image, job identity, execution-disabled flag, zero retries,
+and unchanged execution count before provisioning a fresh writer grant.
+
+An authorized check is one **real readiness task** with only the numbered
+Secret Manager reference for `PBOS_GITHUB_APP_WRITER_GRANT_JSON` in the
+execution override. Supply no literal token or signed approval. Expect one new
+readiness execution and zero new signed-job executions. Require task success
+and a `RECOVERY_WRITER_GRANT_VERIFIED` receipt matching that exact execution
+and source. On failure or an inconclusive result, revoke the grant and disable its numbered
+version. Do not redispatch. Expiry and scope must still be rechecked at actual recovery.

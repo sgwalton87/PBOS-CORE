@@ -226,8 +226,28 @@ async function verifyProbeIdentity(env: NodeJS.ProcessEnv, readinessJob = false)
     const identity = "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com";
     if (env.PBOS_MISSION_EXECUTION_APPROVED !== "false" ||
         env.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT !== identity || !await googleRuntimeIdentity(identity, env, readinessJob)) {
-        throw new Error("Storage probe requires the staging controller with mission execution disabled.");
+        throw new Error("MB03_PROBE_IDENTITY: staging job, service account or execution-disabled setting rejected.");
     }
+}
+
+/** Authenticate the injected grant from inside the staging readiness task. Discard the writer client. */
+export async function verifyRecoveryWriterGrant(env: NodeJS.ProcessEnv) {
+    if (env.PBOS_PLAYBOOK_SOURCE_SHA !== interruptedPlan.commit || env.PBOS_RECOVERY_APPROVAL_JSON !== undefined ||
+        env.CLOUD_RUN_TASK_INDEX !== "0" || env.CLOUD_RUN_TASK_COUNT !== "1" || env.CLOUD_RUN_TASK_ATTEMPT !== "0" ||
+        !env.CLOUD_RUN_EXECUTION?.startsWith(CANONICAL_READINESS_JOB + "-") ||
+        !/^[a-z0-9-]{1,63}$/.test(env.CLOUD_RUN_EXECUTION)) throw Error("WRITER_PROBE_BINDING");
+    await verifyProbeIdentity(env, true);
+    try {
+        await GitHubAppPlaybookPrApi.fromRecoveryWriterGrant(env.PBOS_GITHUB_APP_WRITER_GRANT_JSON ?? "",
+            new Date(Date.now() + 15 * 60_000).toISOString());
+    } catch (error) {
+        const reason = error instanceof Error ? error.message : "";
+        if (/^(RECOVERY_WRITER_(GRANT|REPOSITORY)|GitHub App API GET [45][0-9]{2})$/.test(reason)) throw Error(reason);
+        throw Error("WRITER_PROBE_GITHUB_RESPONSE");
+    }
+    return { status: "RECOVERY_WRITER_GRANT_VERIFIED", execution: env.CLOUD_RUN_EXECUTION,
+        missionId: interruptedPlan.missionId, sourceSha: interruptedPlan.commit, repository: interruptedPlan.repository,
+        missionExecutionAuthorized: false };
 }
 
 export async function verifyMission001JournalRead(env: NodeJS.ProcessEnv) {
@@ -483,9 +503,11 @@ if (require.main === module) {
     const probe = process.argv[2] === "--verify-evidence-mount" && process.argv.length === 3;
     const stateProbe = process.argv[2] === "--verify-state-writer" && process.argv.length === 3;
     const journalProbe = process.argv[2] === "--verify-mission-001-journal-read" && process.argv.length === 3;
-    if (process.argv.length > 2 && !verifyOnly && !inspect && !recoveryPackage && !recover && !probe && !stateProbe && !journalProbe) throw new Error("Unsupported protected controller argument.");
-    const checkStorage = journalProbe ? verifyMission001JournalRead : stateProbe ? verifyStateWriter : probe ? verifyEvidenceMount : undefined;
-    (checkStorage ? checkStorage(process.env) : runProtectedMb03PlaybookCodex(process.env, recover ? "recover-plan-ready" : recoveryPackage ? "verify-recovery-package" : inspect ? "inspect-plan-ready" : verifyOnly)).then(result => {
+    const writerProbe = process.argv[2] === "--verify-recovery-writer" && process.argv.length === 3;
+    const check = writerProbe ? verifyRecoveryWriterGrant : journalProbe ? verifyMission001JournalRead :
+        stateProbe ? verifyStateWriter : probe ? verifyEvidenceMount : undefined;
+    if (process.argv.length > 2 && !verifyOnly && !inspect && !recoveryPackage && !recover && !check) throw new Error("Unsupported protected controller argument.");
+    (check ? check(process.env) : runProtectedMb03PlaybookCodex(process.env, recover ? "recover-plan-ready" : recoveryPackage ? "verify-recovery-package" : inspect ? "inspect-plan-ready" : verifyOnly)).then(result => {
         process.stdout.write(JSON.stringify(result) + "\n");
     }).catch(error => {
         process.stderr.write(JSON.stringify({

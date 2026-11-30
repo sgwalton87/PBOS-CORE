@@ -1,0 +1,34 @@
+# Review template for the existing staging readiness job. Resolve the image digest
+# after the separate reviewed build. Supply the numbered grant only at execution.
+apiVersion: run.googleapis.com/v1
+kind: Job
+metadata:
+  name: pbos-mb03-playbook-readiness
+spec:
+  template:
+    metadata:
+      annotations:
+        run.googleapis.com/execution-environment: gen2
+    spec:
+      parallelism: 1
+      taskCount: 1
+      template:
+        spec:
+          serviceAccountName: pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com
+          maxRetries: 0
+          timeoutSeconds: 60
+          containers:
+          - image: us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:REPLACE_WITH_REVIEWED_WRITER_PROBE_IMAGE_DIGEST
+            command:
+            - /usr/local/bin/mb03-stage-secrets
+            args:
+            - ./node_modules/.bin/tsx
+            - pbos/tools/mb03-protected-playbook-codex.ts
+            - --verify-recovery-writer
+            env:
+            - name: PBOS_MISSION_EXECUTION_APPROVED
+              value: "false"
+            - name: PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT
+              value: pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com
+            - name: PBOS_PLAYBOOK_SOURCE_SHA
+              value: b2c2259d67f30ca068f32cd1889542991f294e42
