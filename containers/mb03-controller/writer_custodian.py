@@ -83,10 +83,10 @@ def disable_verified(secret, version, resource):
     print("Verified disabled " + secret + " version " + version, flush=True)
 
 
-def disabled_predecessors(version):
-    versions = cloud(["secrets", "versions", "list", SECRET])
+def disabled_predecessors(version, secret=SECRET, resource=RESOURCE):
+    versions = cloud(["secrets", "versions", "list", secret])
     require(len(versions) + 1 == int(version) and {v["name"]: v["state"] for v in versions} ==
-            {RESOURCE + str(i): "DISABLED" for i in range(1, len(versions) + 1)},
+            {resource + str(i): "DISABLED" for i in range(1, len(versions) + 1)},
             "Secret version history moved; reconcile")
 
 

@@ -13,7 +13,7 @@ import writer_handoff as handoff
 
 START = 1796047200
 DEPLOYED_SPEC_HASH = h.SPEC_HASH
-BOUND = h.binding("123", "a" * 40, "7")
+BOUND = h.binding("123", "a" * 40, "8")
 def utc(t):
     return h.datetime.fromtimestamp(t, h.timezone.utc).isoformat()
 
@@ -26,12 +26,12 @@ def confirmation(**updates):
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
         p = h.promotion
-        self.v1 = {"metadata": {"name": p["JOB"], "uid": p["UID"], "generation": 36, "resourceVersion": "r"},
-                   "spec": {"fixture": 1}, "status": {"observedGeneration": 36, "executionCount": 29,
-                   "latestCreatedExecution": {"name": p["PREVIOUS"], "completionStatus": "EXECUTION_SUCCEEDED"},
+        self.v1 = {"metadata": {"name": p["JOB"], "uid": p["UID"], "generation": 37, "resourceVersion": "r", "namespace": "211508256780"},
+                   "spec": {"fixture": 1}, "status": {"observedGeneration": 37, "executionCount": 30,
+                   "latestCreatedExecution": {"name": h.LAST_SIGNED, "completionStatus": "EXECUTION_FAILED"},
                    "conditions": [{"type": "Ready", "status": "True"}]}}
-        self.v2 = {"uid": p["UID"], "generation": 36, "observedGeneration": 36, "etag": "reviewed",
-                   "latestCreatedExecution": {"name": p["PREVIOUS"]}, "executionCount": 29,
+        self.v2 = {"uid": p["UID"], "generation": 37, "observedGeneration": 37, "etag": "reviewed",
+                   "latestCreatedExecution": {"name": h.LAST_SIGNED}, "executionCount": 30,
                    "terminalCondition": {"state": "CONDITION_SUCCEEDED"},
                    "template": {"template": {"containers": [{"image": h.IMAGE, "args": ["--recover-plan-ready"],
                                                              "env": [], "name": "controller"}]}}}
@@ -53,23 +53,23 @@ class RecoveryTests(unittest.TestCase):
         return h.submit(BOUND, START, self.cloud, self.api, lambda: START, self.fail)
 
     def test_retired_or_implicit_writer_never_reaches_cloud(self):
-        for version in ("6", "latest", "07", "", None, "7;anything"):
+        for version in ("6", "7", "latest", "07", "", None, "7;anything"):
             with self.subTest(version=version), self.assertRaises(handoff.HandoffError):
                 h.binding("123", "a" * 40, version)
 
     def test_future_number_is_bound_through_ticket_override_and_task(self):
-        bound = h.binding("123", "a" * 40, "8")
+        bound = h.binding("123", "a" * 40, "9")
         with self.assertRaises(handoff.HandoffError):
             h.submit(bound, START, self.cloud, self.api, lambda: START, self.fail)
         self.assertEqual(self.posts, [])
-        self.api.return_value = [confirmation(version="8")]
+        self.api.return_value = [confirmation(version="9")]
         h.submit(bound, START, self.cloud, self.api, lambda: START, self.fail)
         container, = self.posts[0]["overrides"]["containerOverrides"]
         container.update(image=h.AMD64_IMAGE, args=["--recover-plan-ready"])
         task = {"containers": [container], "maxRetries": 0}
-        h.verify_executed_refs(task, "8")
+        h.verify_executed_refs(task, "9")
         with self.assertRaises(handoff.HandoffError):
-            h.verify_executed_refs(task, "7")
+            h.verify_executed_refs(task, "8")
 
     def test_exactly_one_paired_override_and_no_inline_values(self):
         self.assertEqual(self.submit(), self.execution)
@@ -77,9 +77,9 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.posts[0], {"etag":"reviewed", "overrides":{"containerOverrides":[{
             "name":"controller", "env":[
                 {"name":"PBOS_GITHUB_APP_WRITER_GRANT_JSON", "valueSource":{"secretKeyRef":{
-                    "secret":"mb03-staging-writer-grant","version":"7"}}},
+                    "secret":"mb03-staging-writer-grant","version":"8"}}},
                 {"name":"PBOS_RECOVERY_APPROVAL_JSON","valueSource":{"secretKeyRef":{
-                    "secret":h.APPROVAL, "version":"1"}}}]}]}})
+                    "secret":h.APPROVAL, "version":"2"}}}]}]}})
         self.assertEqual(self.api.call_count, 2)
 
     def test_lost_response_after_submission_never_retransmits(self):
@@ -115,7 +115,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.posts, [])
 
     def test_live_spec_history_and_generation_drift_block_before_post(self):
-        for target, changes in ((self.v1["metadata"], {"generation": 35}), (self.v2, {"generation": 35}), (self.v2, {"executionCount":30}),
+        for target, changes in ((self.v1["metadata"], {"generation": 35}), (self.v2, {"generation": 35}), (self.v2, {"executionCount":29}),
                                 (self.v1, {"spec":{"fixture":2}}), (self.v2, {"reconciling":True})):
             with self.subTest(changes=changes), patch.dict(target, changes), self.assertRaises(ValueError):
                 self.submit()
@@ -128,31 +128,31 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.posts, [])
 
     def test_execution_readback_requires_both_exact_secret_references(self):
-        c, = h.baseline(self.cloud, "7")["overrides"]["containerOverrides"]
+        c, = h.baseline(self.cloud, "8")["overrides"]["containerOverrides"]
         c["args"] = ["--recover-plan-ready"]
         task = {"containers":[c], "maxRetries":0}
         for image in (h.IMAGE, h.AMD64_IMAGE):
             c["image"] = image
-            h.verify_executed_refs(task, "7")
+            h.verify_executed_refs(task, "8")
         c["image"] = h.promotion["IMAGE"]
         with self.assertRaises(handoff.HandoffError):
-            h.verify_executed_refs(task, "7")
+            h.verify_executed_refs(task, "8")
         c["image"] = h.AMD64_IMAGE
         c["env"].pop()
         with self.assertRaises(handoff.HandoffError):
-            h.verify_executed_refs(task, "7")
+            h.verify_executed_refs(task, "8")
 
     def test_completion_requires_rotated_controller_and_single_new_execution(self):
-        overrides = h.baseline(self.cloud, "7")["overrides"]["containerOverrides"]
+        overrides = h.baseline(self.cloud, "8")["overrides"]["containerOverrides"]
         container, = overrides
         container.update(args=["--recover-plan-ready"], image=h.AMD64_IMAGE)
         completed = {"name": self.execution, "taskCount": 1, "succeededCount": 1, "completionTime": utc(START),
                      "template": {"containers": overrides, "maxRetries": 0}}
-        current = dict(self.v2, latestCreatedExecution={"name": self.execution}, executionCount=30)
-        h.observe(self.execution, Mock(side_effect=[completed, current]), "7", self.fail)
-        for change in ({"generation": 35}, {"observedGeneration": 35}, {"executionCount": 31}):
+        current = dict(self.v2, latestCreatedExecution={"name": self.execution}, executionCount=31)
+        h.observe(self.execution, Mock(side_effect=[completed, current]), "8", self.fail)
+        for change in ({"generation": 35}, {"observedGeneration": 35}, {"executionCount": 30}):
             with self.subTest(change=change), self.assertRaises(handoff.HandoffError):
-                h.observe(self.execution, Mock(side_effect=[completed, dict(current, **change)]), "7", self.fail)
+                h.observe(self.execution, Mock(side_effect=[completed, dict(current, **change)]), "8", self.fail)
 
     def test_custodian_waits_for_protected_run_and_verified_writer_before_signing(self):
         custody = custodian.RecoveryCustody("unused","unused")
@@ -174,7 +174,7 @@ class RecoveryTests(unittest.TestCase):
     def test_recovery_uses_independent_review_and_recovery_step_only(self):
         with patch.object(h, "approved_step") as check:
             h.approved(BOUND)
-            check.assert_called_once_with(BOUND, job_name=h.NAME + " / writer 7", step=h.WAIT, baseline=h.PRECHECK, window=720)
+            check.assert_called_once_with(BOUND, job_name=h.NAME + " / writer 8", step=h.WAIT, baseline=h.PRECHECK, window=720)
         workflow = (h.HERE.parents[1]/".github/workflows/mb03-playbook-controller-image.yml").read_text()
         job = workflow.split("\n  recover-mission-001:\n")[1].split("\n  publish-staging-image:\n")[0]
         for required in (h.NAME, h.WAIT, h.PRECHECK, "environment: pbos-genesis-staging",
@@ -189,7 +189,7 @@ class RecoveryTests(unittest.TestCase):
         payload = {k:data[k] for k in ("nonce","scopeDigest","issuedAt","expiresAt")}
         raw = json.dumps({"pin":{"runId":h.PIN}, "publicationBase":h.BASE, "approval":{"payload":payload,
                           "signatureBase64":"fixture-signature"}}).encode()
-        meta = {"name":custodian.RESOURCE+"1","state":"ENABLED"}
+        meta = {"name":custodian.RESOURCE+"2","state":"ENABLED"}
         for consent in ("DECLINE", "EXECUTE "+payload["nonce"]):
             custody.stored = None
             response = io.StringIO(consent + "\n")
@@ -198,7 +198,7 @@ class RecoveryTests(unittest.TestCase):
                  patch.object(custodian.sys, "stdin", response), patch.object(custodian.time, "time", return_value=START), \
                  patch.object(custodian.writer, "command", return_value=b"fixture"), \
                  patch.object(custodian.subprocess, "check_output", return_value=raw) as signer, \
-                 patch.object(custodian.writer, "cloud",side_effect=[[],{},dict(meta,state="DISABLED")]), \
+                 patch.object(custodian.writer, "cloud",side_effect=[[{"name":custodian.RESOURCE+"1","state":"DISABLED"}],{},dict(meta,state="DISABLED")]), \
                  patch.object(custodian.writer, "request", return_value=(200,meta)) as store:
                 if consent == "DECLINE":
                     with self.assertRaises(handoff.HandoffError):
@@ -208,7 +208,7 @@ class RecoveryTests(unittest.TestCase):
                     message = custody.confirm(BOUND, {"expires_at":data["grantExpiresAt"]}, "fixture")
                     self.assertEqual(json.loads(message[len(h.PREFIX):]), data)
                     self.assertNotIn("fixture-signature", message)
-                    self.assertEqual(custody.stored, "1")
+                    self.assertEqual(custody.stored, "2")
                     self.assertEqual([c.args[2] for c in store.call_args_list], ["POST", "GET"])
                     custody.cleanup()
                 signer.assert_called_once()
@@ -224,13 +224,13 @@ class RecoveryTests(unittest.TestCase):
                  patch.object(custodian.RecoveryCustody, "preflight") as preflight, \
                  patch.object(custodian.os.path, "lexists", return_value=marker), \
                  patch.object(custodian.writer, "issue_and_watch") as issue:
-                args = ("--preflight-only", sha, "7", "private-fixture", "public-fixture")
+                args = ("--preflight-only", sha, "8", "private-fixture", "public-fixture")
                 if marker or dirty:
                     with self.assertRaises(handoff.HandoffError):
                         custodian.main(*args)
                 else:
                     custodian.main(*args)
-                    access.assert_called_once_with("7")
+                    access.assert_called_once_with("8")
                     preflight.assert_called_once_with()
                 issue.assert_not_called()
 
@@ -245,7 +245,7 @@ class RecoveryTests(unittest.TestCase):
         def old(method, path, body=None):
             result = self.cloud(method, path, body)
             if method == "POST":
-                return {"metadata":{"name":h.JOB[4:]+"/executions/"+h.promotion["PREVIOUS"]}}
+                return {"metadata":{"name":h.JOB[4:]+"/executions/"+h.LAST_SIGNED}}
             return result
         with self.assertRaises(handoff.HandoffError):
             h.submit(BOUND, START, old, self.api, lambda:START, self.fail)
@@ -256,3 +256,43 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(handoff.HandoffError, "margin"):
             h.submit(BOUND, START, self.cloud, self.api, now, self.fail)
         self.assertEqual(self.posts, [])
+
+    def test_approval_inventory_requires_exact_disabled_predecessor(self):
+        old = {"name": custodian.RESOURCE + "1", "state": "DISABLED"}
+        for inventory in ([], [dict(old, state="ENABLED")], [dict(old, name=custodian.writer.RESOURCE+"1")],
+                          [old, dict(old, name=custodian.RESOURCE+"2")], [old]):
+            with self.subTest(inventory=inventory), patch.object(custodian.writer, "cloud", return_value=inventory) as query:
+                if inventory == [old]:
+                    custodian.writer.disabled_predecessors(h.APPROVAL_VERSION, h.APPROVAL, custodian.RESOURCE)
+                else:
+                    with self.assertRaises(handoff.HandoffError):
+                        custodian.writer.disabled_predecessors(h.APPROVAL_VERSION, h.APPROVAL, custodian.RESOURCE)
+                query.assert_called_once_with(["secrets", "versions", "list", h.APPROVAL])
+
+    def test_package_and_writer_receipts_are_tied_to_distinct_executions(self):
+        # Task validators have their own manifest-level tests. Exercise routing, scope and order here.
+        common = h.readiness["common"]
+        writer = h.readiness["COMPLETED_WRITER"]
+        job = {"uid":h.readiness["UID"],"generation":6,"observedGeneration":6,"executionCount":7,
+               "latestCreatedExecution":{"name":h.PACKAGE_EXECUTION},"terminalCondition":{"state":"CONDITION_SUCCEEDED"},
+               "template":{"taskCount":1,"template":{"source":"current job"}}}
+        get = Mock(return_value=job)
+        tasks = Mock(side_effect=lambda name, _: {"source":name})
+        package_check, writer_check = Mock(), Mock()
+        receipt = Mock(side_effect=lambda name, expected: expected)
+        with patch.dict(common, verify_task_bindings=package_check), patch.dict(h.readiness, completed_task=tasks, verify_task=writer_check):
+            result = h.verified_readiness_receipts(get, receipt)
+            get.assert_called_once_with("GET", h.readiness["V2"])
+            self.assertEqual([call.args[0] for call in package_check.call_args_list],
+                             [{"source":"current job"},{"source":h.PACKAGE_EXECUTION}])
+            self.assertEqual(package_check.call_args_list[1].kwargs, {"executed":True})
+            self.assertEqual(writer_check.call_args.args[0], {"source":writer})
+            self.assertEqual(writer_check.call_args.args[2], "5")
+            self.assertEqual(receipt.call_args_list[0].args,(writer,h.readiness["writer_receipt"](writer)))
+            self.assertEqual(receipt.call_args_list[1].args,(h.PACKAGE_EXECUTION,common["RECOVERY_RECEIPT"]))
+            self.assertEqual(result["packageReceipt"]["runId"],h.PIN)
+            for field, value in (("uid","other"),("generation",5),("executionCount",8),
+                                 ("latestCreatedExecution",{"name":writer})):
+                with self.subTest(field=field), patch.dict(job,{field:value}), self.assertRaises(handoff.HandoffError):
+                    h.verified_readiness_receipts(get, receipt)
+            self.assertEqual(receipt.call_count,2)
