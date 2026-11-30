@@ -16,6 +16,8 @@ BASE_SHA = "68247231cff68c5315aeef2e950615fd9bbab25f69b1c8fb8e67a2f6e013e285"
 MANIFEST_SHA = "816503c657ac78460ea753a96b976eb6fbe03020b4d1148fc962852932fbb5f6"
 LIVE_SPEC_SHA = "c4783f9e5034b3cc1ac45490a5456ff5c099a22537892f946ceb89a764ee42b8"
 IMAGE = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:f6615396a91ec24df159f19d0c5a6d9c450bb52e0d28467b991d09d24564b296"
+PACKAGE_BASELINE_SHA = "adfb123dd93e3455332cd97260252d07cc5f3d7b72c9d671968bba9277efda88"
+PACKAGE_MANIFEST_SHA = "6a6ce6c0efbdba560c13b318b8fc95d61e2756cf5e9ad078c88835f8b6eebc4b"
 JOB = "pbos-mb03-playbook-codex"
 UID = "573e3868-7259-4621-bae3-329ebbb44079"
 PREVIOUS = JOB + "-zt4pd"
@@ -83,12 +85,6 @@ def promote(mode, request, pause=time.sleep):
     lifecycle(live, 34)
     encoded = json.dumps(live["spec"], sort_keys=True, separators=(",", ":")).encode()
     require(hashlib.sha256(encoded).hexdigest() == LIVE_SPEC_SHA, "Existing job spec drift")
-    meta = live["metadata"]
-    require(set(meta.get("labels", {})) <= {"cloud.googleapis.com/location", "run.googleapis.com/lastUpdatedTime"}
-            and set(meta.get("annotations", {})) <= {"run.googleapis.com/client-name", "run.googleapis.com/client-version",
-            "run.googleapis.com/creator", "run.googleapis.com/lastModifier", "run.googleapis.com/operation-id"},
-            "Additional job metadata would be lost")
-    manifest["metadata"].update(namespace=meta["namespace"], resourceVersion=meta["resourceVersion"])
     expected = effective_spec(live["spec"])
     env = container(expected)["env"]
     writer = {"name": "PBOS_GITHUB_APP_WRITER_GRANT_JSON", "valueFrom": {
@@ -96,11 +92,54 @@ def promote(mode, request, pause=time.sleep):
     require([entry for entry in env if entry["name"] == writer["name"]] == [writer],
             "Expected exactly the disabled version 1 writer binding")
     env.remove(writer)
+    return apply_reviewed(mode, request, pause, live, manifest, expected, lifecycle, 34)
+
+
+def package_lifecycle(job, generation):
+    meta, status = job["metadata"], job["status"]
+    require(meta["name"] == JOB and meta["uid"] == UID and meta["namespace"] == "211508256780"
+            and meta.get("resourceVersion") and int(meta["generation"]) == generation
+            and int(status["observedGeneration"]) == generation, "Signed job identity or generation changed")
+    last = status["latestCreatedExecution"]
+    require(int(status["executionCount"]) == 30 and last["name"] == JOB + "-pkp4j"
+            and last["completionStatus"] == "EXECUTION_FAILED", "Signed execution history changed")
+    ready, = [condition for condition in status["conditions"] if condition["type"] == "Ready"]
+    require(ready.get("status") == "True", "Signed job is not ready")
+
+
+def package_manifest(live):
+    package_lifecycle(live, 36)
+    spec = copy.deepcopy(live["spec"])
+    baseline = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()
+    require(hashlib.sha256(baseline).hexdigest() == PACKAGE_BASELINE_SHA, "Signed job spec drift")
+    verifier = runpy.run_path(str(HERE / "verify-existing-readiness.py"))
+    readiness = verifier["load_manifest"](BASE.with_name("job.recovery-package.review-only.yaml"))
+    container(spec)["image"] = container(readiness["spec"])["image"]
+    manifest = {"apiVersion": "run.googleapis.com/v1", "kind": "Job", "metadata": {"name": JOB}, "spec": spec}
+    encoded = (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    require(hashlib.sha256(encoded).hexdigest() == PACKAGE_MANIFEST_SHA, "Image-only manifest digest mismatch")
+    return manifest
+
+
+def promote_package(mode, request, pause=time.sleep):
+    require(mode in ("--preview", "--apply"), "Unknown rollout mode")
+    live = request("GET", ENDPOINT)
+    manifest = package_manifest(live)
+    return apply_reviewed(mode, request, pause, live, manifest, effective_spec(manifest["spec"]), package_lifecycle, 36)
+
+
+def apply_reviewed(mode, request, pause, live, manifest, expected, check_lifecycle, generation):
+    meta = live["metadata"]
+    require(set(meta.get("labels", {})) <= {"cloud.googleapis.com/location", "run.googleapis.com/lastUpdatedTime"}
+            and set(meta.get("annotations", {})) <= {"run.googleapis.com/client-name", "run.googleapis.com/client-version",
+            "run.googleapis.com/creator", "run.googleapis.com/lastModifier", "run.googleapis.com/operation-id"},
+            "Additional job metadata would be lost")
+    manifest["metadata"].update(namespace=meta["namespace"], resourceVersion=meta["resourceVersion"])
     preview = request("PUT", ENDPOINT + "?dryRun=all", manifest)
     require(effective_spec(preview["spec"]) == expected, "Server preview changed other task settings")
     if mode == "--preview":
         current = request("GET", ENDPOINT)
-        lifecycle(current, 34)
+        check_lifecycle(current, generation)
         require(current["metadata"]["resourceVersion"] == meta["resourceVersion"], "Job changed during preview")
         return "SERVER_PREVIEW_VERIFIED"
     # Compare-and-swap using the original resourceVersion. Never retry the write.
@@ -111,11 +150,11 @@ def promote(mode, request, pause=time.sleep):
         pass
     for _ in range(30):
         current = request("GET", ENDPOINT)
-        require(int(current["metadata"]["generation"]) in (34, 35), "Concurrent rollout detected")
+        require(int(current["metadata"]["generation"]) in (generation, generation + 1), "Concurrent rollout detected")
         conditions = current["status"].get("conditions", [])
         ready = next((c.get("status") for c in conditions if c["type"] == "Ready"), None)
-        if int(current["status"].get("observedGeneration", 0)) == 35 and ready in ("True", "False"):
-            lifecycle(current, 35)
+        if int(current["status"].get("observedGeneration", 0)) == generation + 1 and ready in ("True", "False"):
+            check_lifecycle(current, generation + 1)
             require(effective_spec(current["spec"]) == expected, "Deployed task differs from reviewed rollout")
             return "RECOVERY_CONTROLLER_DEPLOYED"
         pause(2)
@@ -150,6 +189,10 @@ if __name__ == "__main__":
         version, = sys.argv[2:]
         job = request("GET", f"/v2/projects/pbos-genesis-staging/locations/us-west1/jobs/{JOB}")
         print(json.dumps(writer_validation_request(job, version)))
+    elif sys.argv[1:2] == ["--verified-package"]:
+        mode, = sys.argv[2:]
+        print(json.dumps({"result": promote_package(mode, request), "manifestSha256": PACKAGE_MANIFEST_SHA,
+                          "job": JOB}))
     else:
         mode, = sys.argv[1:]
         print(json.dumps({"result": promote(mode, request), "manifestSha256": MANIFEST_SHA, "job": JOB}))
