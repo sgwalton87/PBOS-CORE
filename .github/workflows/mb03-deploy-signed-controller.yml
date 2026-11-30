@@ -61,7 +61,7 @@ jobs:
       github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
       inputs.confirm_staging_only == 'PROMOTE-RECOVERY-IMAGE-STAGING' &&
       inputs.playbook_source_sha == 'b2c2259d67f30ca068f32cd1889542991f294e42' &&
-      inputs.recovery_manifest_sha256 == '6a6ce6c0efbdba560c13b318b8fc95d61e2756cf5e9ad078c88835f8b6eebc4b'
+      inputs.recovery_manifest_sha256 == '49e2e6f75ac2b362577339aa012b96f7be589c03f3a4a45c1811d8e802d5f390'
     runs-on: ubuntu-latest
     environment: pbos-genesis-staging
     timeout-minutes: 10

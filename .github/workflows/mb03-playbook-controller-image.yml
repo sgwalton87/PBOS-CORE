@@ -20,6 +20,7 @@ on:
       - package.json
   pull_request:
     paths:
+      - infra/mb03/hosted-lease-controller.index.json
       - Dockerfile.mb03-playbook-controller
       - containers/mb03-playbook/controller-smoke.sh
       - containers/mb03-controller/stage-secrets.sh
@@ -229,7 +230,7 @@ jobs:
       github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
       github.actor_id == '294628948' && github.repository == 'sgwalton87/PBOS-CORE' &&
       github.ref == 'refs/heads/main' && inputs.writer_action == 'recover-mission-001' &&
-      inputs.writer_manifest_sha256 == '36fe2fd7a95a1c0fbae9d13b05ddecee83efdabaa12cacffa68b595feeb981a4' &&
+      inputs.writer_manifest_sha256 == 'a6835b2bea93cb8a89f40df553392cd9fbdeba04fe8a9e8a0212742d383918f9' &&
       inputs.writer_secret_version && !inputs.publish_image_source_sha && !inputs.readiness_manifest_sha256
     runs-on: ubuntu-latest
     environment: pbos-genesis-staging

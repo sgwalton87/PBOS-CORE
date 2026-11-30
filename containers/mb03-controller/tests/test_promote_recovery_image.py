@@ -173,11 +173,11 @@ class WriterValidationTests(unittest.TestCase):
 class VerifiedPackageTests(unittest.TestCase):
     def setUp(self):
         self.live = p.reviewed_manifest()
-        self.live["metadata"].update(uid=p.UID, generation=36, resourceVersion="original", namespace="211508256780")
-        self.live["status"] = {"observedGeneration": 36, "executionCount": 30,
-                               "latestCreatedExecution": {"name": p.JOB + "-pkp4j", "completionStatus": "EXECUTION_FAILED"},
+        self.live["metadata"].update(uid=p.UID, generation=37, resourceVersion="original", namespace="211508256780")
+        self.live["status"] = {"observedGeneration": 37, "executionCount": 31,
+                               "latestCreatedExecution": {"name": p.JOB + "-22slb", "completionStatus": "EXECUTION_FAILED"},
                                "conditions": [{"type": "Ready", "status": "True"}]}
-        self.target = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:a680b7df4db897f27378f0d5ff17790a357e4878dcafa2066d3f42bdad26d7bf"
+        self.target = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:c743c6acaf42d0db6562900b6290b261794dae2a364c1895f929f03a15801971"
         spec = copy.deepcopy(self.live["spec"])
         baseline = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()
         p.container(spec)["image"] = self.target
@@ -203,7 +203,7 @@ class VerifiedPackageTests(unittest.TestCase):
         self.assertEqual(path, p.ENDPOINT)
         self.writes += 1
         self.live["spec"] = expected
-        self.live["metadata"]["generation"] = self.live["status"]["observedGeneration"] = 37
+        self.live["metadata"]["generation"] = self.live["status"]["observedGeneration"] = 38
         raise ConnectionResetError("ambiguous response")
 
     def test_image_only_with_reconciled_lost_response_and_no_replay(self):
@@ -216,7 +216,7 @@ class VerifiedPackageTests(unittest.TestCase):
 
     def test_drift_before_write(self):
         for obj, key, changed in ((self.live["metadata"], "generation", 35), (self.live["metadata"], "uid", "other"),
-                                  (self.live["status"], "executionCount", 31),
+                                  (self.live["status"], "executionCount", 30),
                                   (self.live["status"]["latestCreatedExecution"], "name", "other"),
                                   (self.live["status"]["conditions"][0], "status", "False"),
                                   (p.container(self.live["spec"]), "args", ["other"])):
