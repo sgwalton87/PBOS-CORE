@@ -33,11 +33,19 @@ class WriterReadinessTest(unittest.TestCase):
         self.result = {"name": self.resource, "taskCount": 1, "template": copy.deepcopy(self.task),
                        "completionTime": "time", "succeededCount": 1}
         self.result["template"]["containers"][0]["env"].append(w["writer_env"]("4"))
-        self.after = dict(self.job, executionCount=5, latestCreatedExecution={"name": self.execution})
+        self.prior = copy.deepcopy(self.result)
+        self.prior.pop("completionTime")
+        self.prior.pop("succeededCount")
+        self.prior["name"] = w["V2"][4:] + "/executions/" + w["FAILED_START"]
+        self.prior["conditions"] = [{"type":"Completed", "state":"CONDITION_FAILED",
+            "message":"Secret Version [projects/211508256780/secrets/mb03-staging-writer-grant/versions/4] is in DISABLED state."}]
+        self.current = dict(self.job, executionCount=5, latestCreatedExecution={"name":w["FAILED_START"]})
+        self.result["template"]["containers"][0]["env"][-1] = w["writer_env"]("5")
+        self.after = dict(self.job, executionCount=6, latestCreatedExecution={"name": self.execution})
         self.receipt = Mock(side_effect=lambda execution, expected: expected)
 
-    def check(self, request, version="4"):
-        return w["probe"](self.spec, version, request, self.receipt, lambda _: None)
+    def check(self, request, version="5", confirm=lambda: None):
+        return w["probe"](self.spec, version, request, self.receipt, confirm, lambda _: None)
 
     def test_deployment_is_conditional_and_never_starts_a_task(self):
         request = Mock(side_effect=[self.signed, self.old, {"permissions": ["run.jobs.runWithOverrides", "run.executions.get"]}, {}, self.job, self.signed])
@@ -54,7 +62,7 @@ class WriterReadinessTest(unittest.TestCase):
 
     def test_interrupted_observation_resumes_using_gets_only(self):
         request = Mock(side_effect=[self.result, self.after, self.signed])
-        self.assertEqual(w["inspect_execution"](self.spec, "4", self.execution, request, self.receipt)["execution"],
+        self.assertEqual(w["inspect_execution"](self.spec, "5", self.execution, request, self.receipt)["execution"],
                          self.execution)
         self.assertTrue(all(c.args[0] == "GET" for c in request.call_args_list))
 
@@ -66,33 +74,33 @@ class WriterReadinessTest(unittest.TestCase):
         self.assertEqual(request.call_count, 2)
 
     def test_success_requires_execution_readback_and_specific_receipt(self):
-        request = Mock(side_effect=[self.signed, self.job, self.op, self.result, self.after, self.signed])
+        request = Mock(side_effect=[self.signed, self.current, self.prior, self.op, self.result, self.after, self.signed])
         self.assertEqual(self.check(request)["execution"], self.execution)
-        self.assertEqual([c.args[0] for c in request.call_args_list], ["GET", "GET", "POST", "GET", "GET", "GET"])
-        self.assertEqual(request.call_args_list[2].args[2], {"etag": "current", "overrides": {
-            "containerOverrides": [{"env": [w["writer_env"]("4")]}]}})
-        self.assertEqual(request.call_args_list[3].args[1], "/v2/" + self.resource)
+        self.assertEqual([c.args[0] for c in request.call_args_list], ["GET", "GET", "GET", "POST", "GET", "GET", "GET"])
+        self.assertEqual(request.call_args_list[3].args[2], {"etag": "current", "overrides": {
+            "containerOverrides": [{"env": [w["writer_env"]("5")]}]}})
+        self.assertEqual(request.call_args_list[4].args[1], "/v2/" + self.resource)
         self.receipt.assert_called_once()
 
     def test_lost_create_response_is_never_retried(self):
-        request = Mock(side_effect=[self.signed, self.job, TimeoutError()])
+        request = Mock(side_effect=[self.signed, self.current, self.prior, TimeoutError()])
         with self.assertRaises(TimeoutError):
             self.check(request)
-        self.assertEqual(request.call_count, 3)
+        self.assertEqual(request.call_count, 4)
         self.receipt.assert_not_called()
 
     def test_refuse_old_version_replay_wrong_image_or_mission_mode(self):
-        for version in ("1", "2", "3", "latest", "-1"):
+        for version in ("1", "2", "3", "4", "latest", "-1"):
             request = Mock()
             with self.assertRaises(ValueError):
                 self.check(request, version)
             request.assert_not_called()
         for mutation in ("already ran", "mission", "image", "mount"):
             with self.subTest(mutation=mutation):
-                job = copy.deepcopy(self.job)
+                job = copy.deepcopy(self.current)
                 c = job["template"]["template"]["containers"][0]
                 if mutation == "already ran":
-                    job["executionCount"] = 5
+                    job["executionCount"] = 6
                 if mutation == "mission":
                     c["env"][0]["value"] = "true"
                 if mutation == "image":
@@ -108,8 +116,29 @@ class WriterReadinessTest(unittest.TestCase):
         self.result["template"]["containers"][0]["env"][-1] = w["writer_env"]("8")
         for op in (self.op, {"metadata": {"name": "unrelated"}}, {}):
             with self.assertRaises(ValueError):
-                self.check(Mock(side_effect=[self.signed, self.job, op, self.result]))
+                self.check(Mock(side_effect=[self.signed, self.current, self.prior, op, self.result]))
             self.receipt.assert_not_called()
+
+    def test_terminal_startup_failure_without_completion_or_task_counters(self):
+        request, pause = Mock(return_value=self.prior), Mock()
+        with self.assertRaisesRegex(ValueError, "terminal readiness failure"):
+            w["inspect_execution"](self.spec, "4", w["FAILED_START"], request, self.receipt, pause)
+        request.assert_called_once()
+        pause.assert_not_called()
+        self.receipt.assert_not_called()
+
+    def test_changed_failure_or_lost_handoff_never_calls_run(self):
+        for mutation in ("started", "different reason", "handoff expired"):
+            with self.subTest(mutation=mutation):
+                prior = copy.deepcopy(self.prior)
+                if mutation == "started":
+                    prior["startTime"] = "unexpected"
+                if mutation == "different reason":
+                    prior["conditions"][0]["message"] = "unrelated"
+                request = Mock(side_effect=[self.signed, self.current, prior])
+                with self.assertRaises(ValueError):
+                    self.check(request, confirm=Mock(side_effect=ValueError("handoff expired")))
+                self.assertTrue(all(c.args[0] == "GET" for c in request.call_args_list))
 
     def test_tampered_artifact_even_with_matching_caller_hash(self):
         self.path.write_bytes(self.raw.replace(b'--verify-recovery-writer', b'--recover-plan-ready'))

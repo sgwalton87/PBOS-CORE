@@ -32,6 +32,9 @@ on:
       - .github/workflows/mb03-playbook-controller-image.yml
       - containers/mb03-controller/verify-existing-readiness.py
       - containers/mb03-controller/tests/test_existing_readiness.py
+      - containers/mb03-controller/writer_handoff.py
+      - containers/mb03-controller/writer_custodian.py
+      - containers/mb03-controller/tests/test_writer_handoff.py
       - containers/mb03-controller/writer-readiness.py
       - containers/mb03-controller/tests/test_writer_readiness.py
   workflow_dispatch:
@@ -87,7 +90,7 @@ jobs:
       - name: Exercise the one-shot readiness guards without cloud credentials
         run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_existing_readiness.py
       - name: Test writer readiness handoff offline
-        run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_writer_readiness.py
+        run: python3 -m unittest discover -s containers/mb03-controller/tests -p 'test_writer*.py'
       - name: Verify source and build non-root controller
         shell: bash
         run: |
@@ -156,7 +159,7 @@ jobs:
           python3 -u containers/mb03-controller/verify-existing-readiness.py "infra/mb03/job.recovery-package.review-only.yaml" | tee -a "$GITHUB_STEP_SUMMARY"
 
   writer-readiness:
-    name: Writer readiness ${{ inputs.writer_action }} only
+    name: Writer readiness ${{ inputs.writer_action }} only ${{ inputs.writer_secret_version }}
     if: >-
       github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
       (inputs.writer_action == 'update' || inputs.writer_action == 'check') &&
@@ -167,6 +170,7 @@ jobs:
     environment: pbos-genesis-staging
     permissions:
       contents: read
+      issues: read
       id-token: write
     env:
       MODE: ${{ inputs.writer_action }}
@@ -180,19 +184,33 @@ jobs:
         run: |
           set -euo pipefail
           test "$MANIFEST_SHA" = "4193f009fe11cd68e1f6742ac510546a50e28872bdb1d7737ecec6d831125de8"
-          if [[ "$MODE" == update ]]; then test -z "$VERSION"; else [[ "$VERSION" =~ ^[1-9][0-9]{0,17}$ && "$VERSION" -gt 3 ]]; fi
+          if [[ "$MODE" == update ]]; then test -z "$VERSION"; else [[ "$VERSION" =~ ^[1-9][0-9]{0,17}$ && "$VERSION" -gt 4 ]]; fi
           echo "$MANIFEST_SHA  infra/mb03/job.writer-readiness.review-only.yaml" | sha256sum --check
       - uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@v2
-      - name: Apply exactly the independently approved readiness action
+      - name: Verify interrupted readiness baseline
+        if: inputs.writer_action == 'check'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          args=("$MODE" "$MANIFEST_SHA")
-          if [[ "$MODE" == check ]]; then args+=("$VERSION"); fi
-          python3 -u containers/mb03-controller/writer-readiness.py "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          gh api 'repos/sgwalton87/PBOS-CORE/issues/95/comments?per_page=1' --silent
+          python3 containers/mb03-controller/writer-readiness.py preflight "$MANIFEST_SHA" "$VERSION"
+          echo "WRITER_BASELINE_TIME=$(date -u +%s)" >> "$GITHUB_ENV"
+      - name: Await approved custodian grant and check readiness
+        if: inputs.writer_action == 'check'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -u containers/mb03-controller/writer-readiness.py check "$MANIFEST_SHA" "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: Apply independently approved readiness update
+        if: inputs.writer_action == 'update'
+        run: |
+          set -euo pipefail
+          python3 -u containers/mb03-controller/writer-readiness.py update "$MANIFEST_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
 
   publish-staging-image:
     name: Publish controller image to existing pbos-executor — no Cloud Run deploy

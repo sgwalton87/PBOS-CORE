@@ -1,0 +1,206 @@
+"""Local App custodian only. Start alongside a separately authorized, already dispatched check."""
+import base64
+import http.client
+import json
+import os
+import signal
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from writer_handoff import (HandoffError, ISSUE, MANIFEST, OWNER_ID, PREFIX, REPO,
+                            approved_step, binding, gh_json, require, timestamp)
+
+APP = "5983678"
+INSTALLATION = "187280270"
+PLATFORM = "sgwalton87/playbook-platform"
+REPO_ID = 1273877600
+PERMISSIONS = {"contents": "write", "pull_requests": "write", "metadata": "read"}
+KEY = Path.home() / ".pbos/secrets/mb03-staging-writer/github-app-5983678.pem"
+SECRET = "mb03-staging-writer-grant"
+PROJECT = "pbos-genesis-staging"
+RESOURCE = "projects/211508256780/secrets/" + SECRET + "/versions/"
+SCRIPT = Path(__file__).resolve().parent / "writer-readiness.py"
+
+
+def command(argv, data=None):
+    return subprocess.check_output(argv, input=data, stderr=subprocess.DEVNULL, timeout=30)
+
+
+def cloud(argv, data=None):
+    out = command(["gcloud", *argv, "--project=" + PROJECT, "--quiet", "--format=json"], data)
+    return json.loads(out) if out.strip() else None
+
+
+def disabled_predecessors(version):
+    versions = cloud(["secrets", "versions", "list", SECRET])
+    require(len(versions) + 1 == int(version) and {v["name"]: v["state"] for v in versions} ==
+            {RESOURCE + str(i): "DISABLED" for i in range(1, len(versions) + 1)},
+            "Secret version history moved; reconcile")
+
+
+def app_jwt():
+    require(KEY.resolve(strict=True) == KEY, "Unexpected App key location")
+    for directory in (KEY.parent, KEY.parent.parent, KEY.parent.parent.parent):
+        info = directory.stat()
+        require(info.st_uid == os.getuid() and not info.st_mode & 0o077, "Unsafe custody directory")
+    fd = os.open(KEY, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size < 65536, "Unsafe key file")
+        def encode(raw):
+            return base64.urlsafe_b64encode(raw).rstrip(b"=")
+        now = int(time.time())
+        claim = json.dumps({"iat": now - 60, "exp": now + 300, "iss": APP}).encode()
+        signed = encode(b'{"alg":"RS256","typ":"JWT"}') + b"." + encode(claim)
+        signature = subprocess.check_output(["openssl", "dgst", "-sha256", "-sign", "/dev/fd/" + str(fd)],
+                                            input=signed, pass_fds=(fd,), timeout=10, stderr=subprocess.DEVNULL)
+        return (signed + b"." + encode(signature)).decode()
+    finally:
+        os.close(fd)
+
+
+def request(host, path, method, bearer, body=None):
+    conn = http.client.HTTPSConnection(host, timeout=20)
+    try:
+        headers = {"Authorization": "Bearer " + bearer, "Content-Type": "application/json",
+                   "User-Agent": "PBOS-staging-writer"}
+        conn.request(method, path, None if body is None else json.dumps(body), headers)
+        res = conn.getresponse()
+        data = res.read(1048577)
+        require(len(data) <= 1048576, "Response size exceeded")
+        return res.status, json.loads(data) if data and 200 <= res.status < 300 else {}
+    finally:
+        conn.close()
+
+
+def selected(repos):
+    return len(repos) == 1 and repos[0]["id"] == REPO_ID and repos[0]["full_name"] == PLATFORM
+
+
+def github(method, path, bearer, data=None):
+    return request("api.github.com", path, method, bearer, data)
+
+
+def wait_for_approval(bound, check=approved_step, pause=time.sleep):
+    while not check(bound):
+        pause(10)
+
+
+def verify_receipt(version):
+    job = cloud(["run", "jobs", "describe", "pbos-mb03-playbook-readiness", "--region=us-west1"])
+    execution = job["status"]["latestCreatedExecution"]["name"]
+    result = subprocess.check_output([sys.executable, str(SCRIPT), "inspect", MANIFEST, version, execution],
+                                     stderr=subprocess.DEVNULL, timeout=120)
+    receipt = json.loads(result.splitlines()[-1])
+    require(receipt["status"] == "RECOVERY_WRITER_GRANT_VERIFIED" and receipt["execution"] == execution
+            and receipt["missionExecutionAuthorized"] is False, "Execution-specific receipt unavailable")
+    print(json.dumps(receipt), flush=True)
+
+
+def issue_and_watch(bound):
+    version = bound["version"]
+    require(gh_json("user")["id"] == OWNER_ID, "Expected the authorized GitHub custodian account")
+    disabled_predecessors(version)
+    access = command(["gcloud", "auth", "print-access-token"]).decode().strip()
+    needed = {"secretmanager.versions.add", "secretmanager.versions.get",
+              "secretmanager.versions.list", "secretmanager.versions.disable"}
+    status, iam = request("secretmanager.googleapis.com", "/v1/projects/" + PROJECT + "/secrets/" + SECRET
+                          + ":testIamPermissions", "POST", access, {"permissions": sorted(needed)})
+    require(status == 200 and needed.issubset(iam.get("permissions", [])), "Custodian secret permissions incomplete")
+    wait_for_approval(bound)
+    disabled_predecessors(version)
+    require(approved_step(bound), "Run no longer accepts a grant")
+    # A durable local exclusive marker prevents another issue after cancellation or an ambiguous response.
+    marker = KEY.parent / ("writer-check-" + version + ".issued")
+    jwt = app_jwt()
+    os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    token = None
+    stored = None
+    add_sent = False
+    try:
+        status, grant = github("POST", "/app/installations/" + INSTALLATION + "/access_tokens", jwt,
+                               {"repository_ids": [REPO_ID], "permissions": PERMISSIONS})
+        require(status == 201, "Writer token issuance failed")
+        token = grant["token"]
+        expiry = timestamp(grant["expires_at"])
+        require(token and not any(c.isspace() for c in token) and grant["permissions"] == PERMISSIONS
+                and selected(grant["repositories"]) and time.time() + 30 * 60 < expiry <= time.time() + 61 * 60,
+                "Issued scope or lifetime differs")
+        status, listing = github("GET", "/installation/repositories?per_page=2", token)
+        require(status == 200 and listing["total_count"] == 1 and selected(listing["repositories"]),
+                "Installation repository mismatch")
+        disabled_predecessors(version)
+        require(approved_step(bound), "Protected handoff window has closed")
+        # Exactly one add request. Never put grant bytes in argv, environment, files or command output.
+        access = command(["gcloud", "auth", "print-access-token"]).decode().strip()
+        payload = base64.b64encode(json.dumps(grant).encode()).decode()
+        add_sent = True
+        status, saved = request("secretmanager.googleapis.com", "/v1/projects/" + PROJECT + "/secrets/" +
+                                SECRET + ":addVersion", "POST", access, {"payload": {"data": payload}})
+        require(status == 200 and saved["name"].startswith(RESOURCE)
+                and saved["name"][len(RESOURCE):].isdigit(), "Secret creation ambiguous; reconcile metadata")
+        stored = saved["name"][len(RESOURCE):]
+        require(stored == version and saved["state"] == "ENABLED", "Unexpected new secret version")
+        metadata = cloud(["secrets", "versions", "describe", version, "--secret=" + SECRET])
+        require(metadata["name"] == RESOURCE + version and metadata["state"] == "ENABLED"
+                and approved_step(bound), "Grant unavailable or run stopped")
+        body = PREFIX + json.dumps({**bound, "expiresAt": grant["expires_at"]}, sort_keys=True)
+        try:
+            posted = gh_json(ISSUE, body={"body": body})
+            require(posted["body"] == body and posted["user"]["id"] == OWNER_ID, "Handoff not confirmed")
+        except (subprocess.SubprocessError, OSError, json.JSONDecodeError):
+            # The POST might already be visible. Never repost or disable underneath a running check.
+            print("Handoff acknowledgement unavailable; observing the existing run", flush=True)
+        deadline = time.monotonic() + min(16 * 60, expiry - time.time() - 16 * 60)
+        while time.monotonic() < deadline:
+            try:
+                run = gh_json("repos/" + REPO + "/actions/runs/" + bound["run"])
+            except (subprocess.SubprocessError, OSError, json.JSONDecodeError):
+                time.sleep(5)
+                continue
+            require(run["head_sha"] == bound["sha"] and run["run_attempt"] == 1, "Run scope changed")
+            if run["status"] == "completed":
+                require(run["conclusion"] == "success", "Protected receipt check did not pass")
+                verify_receipt(version)
+                return
+            time.sleep(5)
+        raise ValueError("Readiness outcome inconclusive")
+    finally:
+        try:
+            if token:
+                status, _ = github("DELETE", "/installation/token", token)
+                require(status == 204, "Token revocation unconfirmed")
+        finally:
+            if stored:
+                cloud(["secrets", "versions", "disable", stored, "--secret=" + SECRET])
+                require(cloud(["secrets", "versions", "describe", stored, "--secret=" + SECRET])["state"] == "DISABLED",
+                        "Secret disablement unconfirmed")
+                print("Verified disabled version " + stored, flush=True)
+            elif add_sent:
+                print("Check the secret version inventory for an unacknowledged add before any further action.", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    try:
+        require(len(sys.argv) == 4, "Usage: writer_custodian.py RUN_ID APPROVED_CORE_SHA GRANT_VERSION")
+        if sys.platform == "darwin" and Path("/etc/ssl/cert.pem").is_file():
+            os.environ.setdefault("SSL_CERT_FILE", "/etc/ssl/cert.pem")
+        _, run_id, reviewed, version = sys.argv
+        bound = binding(run_id, reviewed, version)
+        os.chdir(SCRIPT.parent)
+        require(command(["git", "rev-parse", "HEAD"]).decode().strip() == reviewed
+                and not command(["git", "status", "--porcelain", "--untracked-files=no"]),
+                "Use clean tracked source at the approved commit")
+        def terminate(*_):
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGTERM, terminate)
+        issue_and_watch(bound)
+    except (Exception, KeyboardInterrupt) as exc:
+        # Provider bodies and subprocess arguments may contain credential material.
+        print(str(exc) if isinstance(exc, HandoffError)
+              else "Custodian stopped; reconcile sanitized run and cleanup evidence before any further action.", file=sys.stderr)
+        sys.exit(1)
