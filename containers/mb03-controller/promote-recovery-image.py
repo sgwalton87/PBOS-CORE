@@ -3,6 +3,7 @@ import copy
 import hashlib
 import http.client
 import json
+import re
 import runpy
 import subprocess
 import sys
@@ -12,8 +13,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BASE = HERE.parents[1] / "infra/mb03/job.signed-mission.review-only.yaml"
 BASE_SHA = "68247231cff68c5315aeef2e950615fd9bbab25f69b1c8fb8e67a2f6e013e285"
-MANIFEST_SHA = "6163589497a9b95e1a9320de8dac354bf1bd412d309e23102eb255edd2e60c0a"
-LIVE_SPEC_SHA = "9fe3ec46c4c3269ace42d9a4bc64fbb3295c70f68bc3b4a5d99ae09f9c94d087"
+MANIFEST_SHA = "816503c657ac78460ea753a96b976eb6fbe03020b4d1148fc962852932fbb5f6"
+LIVE_SPEC_SHA = "c4783f9e5034b3cc1ac45490a5456ff5c099a22537892f946ceb89a764ee42b8"
 IMAGE = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:f6615396a91ec24df159f19d0c5a6d9c450bb52e0d28467b991d09d24564b296"
 JOB = "pbos-mb03-playbook-codex"
 UID = "573e3868-7259-4621-bae3-329ebbb44079"
@@ -31,12 +32,10 @@ def container(spec):
     return only
 
 
-def apply_changes(spec):
+def render_recovery_container(spec):
     c = container(spec)
     c["image"] = IMAGE
     c["args"].append("--recover-plan-ready")
-    c["env"].append({"name": "PBOS_GITHUB_APP_WRITER_GRANT_JSON", "valueFrom": {
-        "secretKeyRef": {"name": "mb03-staging-writer-grant", "key": "1"}}})
 
 
 def reviewed_manifest():
@@ -44,7 +43,7 @@ def reviewed_manifest():
     require(hashlib.sha256(data).hexdigest() == BASE_SHA, "Reviewed source template changed")
     job = json.loads(subprocess.check_output(
         ["ruby", "-EUTF-8", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read))"], input=data))
-    apply_changes(job["spec"])
+    render_recovery_container(job["spec"])
     encoded = (json.dumps(job, indent=2) + "\n").encode()
     require(hashlib.sha256(encoded).hexdigest() == MANIFEST_SHA, "Reviewed manifest changed")
     return job
@@ -58,8 +57,14 @@ def lifecycle(job, generation):
     last = status["latestCreatedExecution"]
     require(int(status["executionCount"]) == 29 and last["name"] == PREVIOUS
             and last["completionStatus"] == "EXECUTION_SUCCEEDED", "Execution history changed")
-    require(any(c["type"] == "Ready" and c["status"] == "True" for c in status["conditions"]),
-            "Job is not ready")
+    ready, = [c for c in status["conditions"] if c["type"] == "Ready"]
+    if generation == 34:
+        require(ready.get("status") == "False" and ready.get("reason") == "SecretsAccessCheckFailed"
+                and ready.get("message", "").endswith(
+                    "Secret projects/211508256780/secrets/mb03-staging-writer-grant/versions/1 was not found"),
+                "Unexpected baseline readiness condition")
+    else:
+        require(ready["status"] == "True", "Job is not ready: " + str(ready.get("reason", "unknown")))
 
 
 def effective_spec(spec):
@@ -75,7 +80,7 @@ def promote(mode, request, pause=time.sleep):
     require(mode in ("--preview", "--apply"), "Unknown rollout mode")
     manifest = reviewed_manifest()
     live = request("GET", ENDPOINT)
-    lifecycle(live, 33)
+    lifecycle(live, 34)
     encoded = json.dumps(live["spec"], sort_keys=True, separators=(",", ":")).encode()
     require(hashlib.sha256(encoded).hexdigest() == LIVE_SPEC_SHA, "Existing job spec drift")
     meta = live["metadata"]
@@ -85,12 +90,17 @@ def promote(mode, request, pause=time.sleep):
             "Additional job metadata would be lost")
     manifest["metadata"].update(namespace=meta["namespace"], resourceVersion=meta["resourceVersion"])
     expected = effective_spec(live["spec"])
-    apply_changes(expected)
+    env = container(expected)["env"]
+    writer = {"name": "PBOS_GITHUB_APP_WRITER_GRANT_JSON", "valueFrom": {
+        "secretKeyRef": {"name": "mb03-staging-writer-grant", "key": "1"}}}
+    require([entry for entry in env if entry["name"] == writer["name"]] == [writer],
+            "Expected exactly the disabled version 1 writer binding")
+    env.remove(writer)
     preview = request("PUT", ENDPOINT + "?dryRun=all", manifest)
     require(effective_spec(preview["spec"]) == expected, "Server preview changed other task settings")
     if mode == "--preview":
         current = request("GET", ENDPOINT)
-        lifecycle(current, 33)
+        lifecycle(current, 34)
         require(current["metadata"]["resourceVersion"] == meta["resourceVersion"], "Job changed during preview")
         return "SERVER_PREVIEW_VERIFIED"
     # Compare-and-swap using the original resourceVersion. Never retry the write.
@@ -101,19 +111,45 @@ def promote(mode, request, pause=time.sleep):
         pass
     for _ in range(30):
         current = request("GET", ENDPOINT)
-        require(int(current["metadata"]["generation"]) in (33, 34), "Concurrent rollout detected")
+        require(int(current["metadata"]["generation"]) in (34, 35), "Concurrent rollout detected")
         conditions = current["status"].get("conditions", [])
         ready = next((c.get("status") for c in conditions if c["type"] == "Ready"), None)
-        if int(current["status"].get("observedGeneration", 0)) == 34 and ready in ("True", "False"):
-            lifecycle(current, 34)
+        if int(current["status"].get("observedGeneration", 0)) == 35 and ready in ("True", "False"):
+            lifecycle(current, 35)
             require(effective_spec(current["spec"]) == expected, "Deployed task differs from reviewed rollout")
             return "RECOVERY_CONTROLLER_DEPLOYED"
         pause(2)
     raise ValueError("Update not confirmed; inspect existing job before further action")
 
 
+def writer_validation_request(job, version):
+    """Build a validation-only Cloud Run v2 request. No credential or signature is read."""
+    require(re.fullmatch(r"[1-9][0-9]{0,18}", version) and version != "1",
+            "Select an exact numbered writer version after revoked version 1")
+    require(job["uid"] == UID and int(job["generation"]) == int(job["observedGeneration"]) == 35
+            and job["terminalCondition"]["state"] == "CONDITION_SUCCEEDED" and job["etag"]
+            and int(job["executionCount"]) == 29 and job["latestCreatedExecution"]["name"].split("/")[-1] == PREVIOUS,
+            "Recovery controller identity, readiness, or execution history changed")
+    task = job["template"]["template"]
+    c, = task["containers"]
+    require(c["image"] == IMAGE and c["args"][-1] == "--recover-plan-ready"
+            and not any(v["name"] in ("PBOS_GITHUB_APP_WRITER_GRANT_JSON", "PBOS_RECOVERY_APPROVAL_JSON")
+                        for v in c["env"]), "Unexpected permanent recovery bindings")
+    env = {"name": "PBOS_GITHUB_APP_WRITER_GRANT_JSON",
+           "valueSource": {"secretKeyRef": {"secret": "mb03-staging-writer-grant", "version": version}}}
+    override = {"env": [env]}
+    if c.get("name"):
+        override["name"] = c["name"]
+    return {"validateOnly": True, "etag": job["etag"], "overrides": {"containerOverrides": [override]}}
+
+
 if __name__ == "__main__":
-    mode, = sys.argv[1:]
     # Reuse the existing non-retrying, authenticated staging HTTP transport.
     request = runpy.run_path(str(HERE / "verify-existing-readiness.py"))["cloud_request"]
-    print(json.dumps({"result": promote(mode, request), "manifestSha256": MANIFEST_SHA, "job": JOB}))
+    if sys.argv[1:2] == ["--render-writer-validation"]:
+        version, = sys.argv[2:]
+        job = request("GET", f"/v2/projects/pbos-genesis-staging/locations/us-west1/jobs/{JOB}")
+        print(json.dumps(writer_validation_request(job, version)))
+    else:
+        mode, = sys.argv[1:]
+        print(json.dumps({"result": promote(mode, request), "manifestSha256": MANIFEST_SHA, "job": JOB}))

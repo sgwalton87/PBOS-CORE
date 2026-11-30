@@ -57,6 +57,26 @@ read-only. Verify the separately approved writer provisioning before requesting
 the short-lived recovery signature. Keep both binding values out of manifests,
 workflow inputs, logs and review records.
 
+The staging job is deployed without the short-lived writer grant. Verify the new
+controller is Ready at generation 35 and that its execution count is still 29
+before issuing a grant. Version 1 was revoked. Under separate provisioning
+approval, record the new enabled version and verify the GitHub grant has enough
+lifetime for the entire recovery approval window. In a reviewed checkout, run
+`python3 containers/mb03-controller/promote-recovery-image.py --render-writer-validation NUMBER`
+with the actual version number. The command reads job metadata and renders a
+validation-only Cloud Run v2 request containing its etag and a Secret Manager
+reference. It never sends a run request. A protected caller must obtain provider
+validation of the exact reference before asking the custodian to sign. If validation
+fails, stop, revoke the token and disable its version. A dry run cannot verify
+the payload or certify mission execution.
+
+For a separately authorized execution, bind the same numbered reference in the
+execution's container environment override alongside the protected recovery
+approval. Recheck the job etag, grant validity and unchanged execution history.
+Keep raw credentials out of overrides. Apply the existing revocation and version
+disablement procedure after use or failure.
+[Cloud Run execution overrides](https://docs.cloud.google.com/run/docs/reference/rest/v2/projects.locations.jobs/run)
+
 Recovery consumes the new nonce once, transfers the exact pinned GCS lock, runs
 the worker and publishes the acknowledged checkpoint output under one Neon fence.
 A lost response or failed mutation requires read-only reconciliation of the existing
