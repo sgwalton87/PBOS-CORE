@@ -18,6 +18,8 @@ REGISTRY_INDEX_SHA = "52c21720ebd9486332ca7fa8e473b7ebb8d396a7e30fbb68ece39f6c09
 MANIFEST = HERE.parents[1] / "infra/mb03/job.writer-readiness.review-only.yaml"
 PREVIOUS = JOB + "-cmgds"
 FAILED_START = JOB + "-x47gl"
+COMPLETED_WRITER = JOB + "-7n7kz"
+RECEIPT_VIEW = "mb03-writer-readiness-stdout"
 SIGNED = "pbos-mb03-playbook-codex"
 SIGNED_PATH = V2.rsplit("/", 1)[0] + "/" + SIGNED
 WRITER = "PBOS_GITHUB_APP_WRITER_GRANT_JSON"
@@ -120,6 +122,21 @@ def check_baseline(spec, version, request):
     return job
 
 
+def scoped_receipt(execution, expected):
+    return common["read_receipt"](execution, expected, view=RECEIPT_VIEW)
+
+
+def preflight(spec, version, request, receipt):
+    check_baseline(spec, version, request)
+    # Prove this caller can read a known receipt through the same view before the handoff.
+    receipt(PREVIOUS, common["RECOVERY_RECEIPT"])
+    return {"status": "WRITER_BASELINE_VERIFIED", "readinessExecutions": 5}
+
+
+def inspect_completed(spec, request, receipt):
+    return inspect_execution(spec, "5", COMPLETED_WRITER, request, receipt)
+
+
 def probe(spec, version, request, receipt, confirm_grant, pause=time.sleep):
     job = check_baseline(spec, version, request)
     confirm_grant()
@@ -164,7 +181,7 @@ def inspect_execution(spec, version, execution, request, receipt, pause=time.sle
 
 if __name__ == "__main__":
     action, *args = sys.argv[1:]
-    action_args = {"update": 1, "preflight": 2, "check": 2, "inspect": 3}
+    action_args = {"update": 1, "preflight": 2, "check": 2, "inspect": 3, "inspect-completed": 1}
     require(action in action_args and len(args) == action_args[action], "Invalid writer readiness invocation")
     manifest, spec = manifest_for_review(MANIFEST, args[0])
     request = common["cloud_request"]
@@ -172,11 +189,12 @@ if __name__ == "__main__":
         result = update(manifest, spec, request)
     elif action == "inspect":
         result = inspect_execution(spec, args[1], args[2], request, common["read_receipt"])
+    elif action == "inspect-completed":
+        result = inspect_completed(spec, request, scoped_receipt)
     elif action == "preflight":
-        check_baseline(spec, args[1], request)
-        result = {"status": "WRITER_BASELINE_VERIFIED", "readinessExecutions": 5}
+        result = preflight(spec, args[1], request, scoped_receipt)
     else:
         from writer_handoff import wait_for_grant
         confirm = wait_for_grant(args[1])
-        result = probe(spec, args[1], request, common["read_receipt"], confirm)
+        result = probe(spec, args[1], request, scoped_receipt, confirm)
     print(json.dumps(result))

@@ -189,14 +189,17 @@ JOURNAL_RECEIPT = {
 }
 
 
-def read_receipt(execution, expected=JOURNAL_RECEIPT):
+def read_receipt(execution, expected=JOURNAL_RECEIPT, *, view=None):
     require(re.fullmatch(re.escape(JOB) + r"-[a-z0-9]+", execution), "Invalid readiness execution ID")
     query = (f'resource.type="cloud_run_job" AND resource.labels.job_name="{JOB}" '
              f'AND resource.labels.location="{REGION}" AND labels."run.googleapis.com/execution_name"="{execution}" '
              'AND log_id("run.googleapis.com/stdout")')
+    command = ["gcloud", "logging", "read", query, "--project=" + PROJECT,
+               "--freshness=30d", "--limit=100", "--format=json"]
+    if view is not None:
+        command.extend(["--bucket=_Default", "--location=global", "--view=" + view])
     for _ in range(12):
-        entries = json.loads(subprocess.check_output(["gcloud", "logging", "read", query, "--project=" + PROJECT,
-                                                      "--freshness=30d", "--limit=100", "--format=json"]))
+        entries = json.loads(subprocess.check_output(command))
         for entry in entries:
             record = entry.get("jsonPayload")
             if record is None:

@@ -1,10 +1,12 @@
 import copy
 import hashlib
+import json
+import subprocess
 import runpy
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 w = runpy.run_path(str(Path(__file__).resolve().parents[1] / "writer-readiness.py"))
 
@@ -65,6 +67,36 @@ class WriterReadinessTest(unittest.TestCase):
         self.assertEqual(w["inspect_execution"](self.spec, "5", self.execution, request, self.receipt)["execution"],
                          self.execution)
         self.assertTrue(all(c.args[0] == "GET" for c in request.call_args_list))
+
+    def test_completed_writer_inspection_uses_only_get_and_the_original_grant_reference(self):
+        execution = w["COMPLETED_WRITER"]
+        self.result["name"] = w["V2"][4:] + "/executions/" + execution
+        self.after["latestCreatedExecution"] = {"name": execution}
+        request = Mock(side_effect=[self.result, self.after, self.signed])
+        result = w["inspect_completed"](self.spec, request, self.receipt)
+        self.assertEqual(result["execution"], execution)
+        self.assertIs(result["missionExecutionAuthorized"], False)
+        self.assertEqual([call.args for call in request.call_args_list],
+                         [("GET", "/v2/" + self.result["name"]), ("GET", w["V2"]), ("GET", w["SIGNED_PATH"])])
+
+    def test_denied_scoped_log_read_fails_preflight_without_fallback_or_execution(self):
+        request = Mock(side_effect=[self.signed, self.current, self.prior])
+        with patch.object(subprocess, "check_output", side_effect=subprocess.CalledProcessError(1, "gcloud")) as log:
+            with self.assertRaises(subprocess.CalledProcessError):
+                w["preflight"](self.spec, "5", request, w["scoped_receipt"])
+        log.assert_called_once()
+        args = log.call_args.args[0]
+        for flag in ("--bucket=_Default", "--location=global", "--view=mb03-writer-readiness-stdout"):
+            self.assertIn(flag, args)
+        self.assertIn(w["PREVIOUS"], args[3])
+        self.assertTrue(all(call.args[0] == "GET" for call in request.call_args_list))
+
+    def test_preflight_requires_the_known_receipt_in_the_scoped_view(self):
+        request = Mock(side_effect=[self.signed, self.current, self.prior])
+        record = {**w["common"]["RECOVERY_RECEIPT"], "missionExecutionAuthorized": True}
+        with patch.object(subprocess, "check_output", return_value=json.dumps([{"jsonPayload": record}])):
+            with self.assertRaisesRegex(ValueError, "receipt fields differ"):
+                w["preflight"](self.spec, "5", request, w["scoped_receipt"])
 
     def test_current_job_state_must_match_before_deployment(self):
         self.old["status"]["executionCount"] = 5
