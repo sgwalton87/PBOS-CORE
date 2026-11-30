@@ -1,5 +1,5 @@
 # MB-03 signature-free readiness ONLY. Not a mission execution manifest.
-# Replace image placeholder with reviewed sha256 digest before separate staging validation.
+# The protected verifier binds the numbered reader credential to one execution only.
 apiVersion: run.googleapis.com/v1
 kind: Job
 metadata:
@@ -16,7 +16,7 @@ spec:
           maxRetries: 0
           timeoutSeconds: 600
           containers:
-          - image: us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:d7e8067352938b5f96a6cdfcd0360a3a0a072a837adc240a97896484226667a6
+          - image: us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:a680b7df4db897f27378f0d5ff17790a357e4878dcafa2066d3f42bdad26d7bf
             command:
             - /usr/local/bin/mb03-stage-secrets
             args:
@@ -24,11 +24,6 @@ spec:
             - pbos/tools/mb03-protected-playbook-codex.ts
             - --verify-recovery-package
             env:
-            - name: PBOS_GITHUB_APP_INSTALLATION_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: mb03-staging-reader-installation-token
-                  key: "1"
             - name: PBOS_MISSION_EXECUTION_APPROVED
               value: "false"
             - name: PBOS_MISSION_INPUT_FILE
@@ -73,12 +68,12 @@ spec:
             - name: PBOS_APPROVAL_PUBLIC_KEY_FILE
               value: /var/lib/pbos-private/operator-public.pem
             - name: PBOS_APPROVAL_PUBLIC_KEY_SHA256
-              value: db04246cbc743ba2c75652de473ea3aba8e558f954826dd6e30d8bd0425bcff0
+              value: 44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a
             - name: PBOS_APPROVAL_PUBLIC_KEY_PEM
               valueFrom:
                 secretKeyRef:
                   name: mb03-operator-public-key
-                  key: "1"
+                  key: "2"
             - name: PBOS_PROVIDER_PUBLIC_KEY_FILE
               value: /var/lib/pbos-private/provider-public.pem
             - name: PBOS_PROVIDER_PUBLIC_KEY_SHA256
@@ -151,7 +146,7 @@ spec:
             secret:
               secretName: mb03-operator-public-key
               items:
-              - key: "1"
+              - key: "2"
                 path: public.pem
           - name: provider-public-key
             secret:
