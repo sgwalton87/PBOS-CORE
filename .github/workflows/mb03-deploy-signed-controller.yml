@@ -1,10 +1,15 @@
 name: MB-03 Deploy signed controller — staging only
 
 on:
+  pull_request:
+    paths:
+      - .github/workflows/mb03-deploy-signed-controller.yml
+      - containers/mb03-controller/promote-recovery-image.py
+      - containers/mb03-controller/tests/test_promote_recovery_image.py
   workflow_dispatch:
     inputs:
       confirm_staging_only:
-        description: Type DEPLOY-SIGNED-CONTROLLER-STAGING
+        description: DEPLOY-SIGNED-CONTROLLER-STAGING for a rebuild, or PROMOTE-RECOVERY-IMAGE-STAGING for the reviewed image
         required: true
         type: string
       playbook_source_sha:
@@ -12,20 +17,63 @@ on:
         required: true
         type: string
 
+      recovery_manifest_sha256:
+        description: Exact approved recovery manifest digest (promotion only)
+        required: false
+        type: string
+
 permissions:
   contents: read
   id-token: write
 
 concurrency:
-  group: mb03-signed-controller-staging
+  group: ${{ github.event_name == 'pull_request' && format('mb03-rollout-test-{0}', github.event.pull_request.number) || 'mb03-signed-controller-staging' }}
   cancel-in-progress: false
 
 jobs:
+  recovery-rollout-tests:
+    if: github.event_name == 'pull_request' || inputs.confirm_staging_only == 'PROMOTE-RECOVERY-IMAGE-STAGING'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_promote_recovery_image.py -v
+
+  promote-recovery:
+    name: Promote published recovery controller to staging (no execution)
+    needs: recovery-rollout-tests
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'sgwalton87/PBOS-CORE' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      inputs.confirm_staging_only == 'PROMOTE-RECOVERY-IMAGE-STAGING' &&
+      inputs.playbook_source_sha == 'b2c2259d67f30ca068f32cd1889542991f294e42' &&
+      inputs.recovery_manifest_sha256 == '6163589497a9b95e1a9320de8dac354bf1bd412d309e23102eb255edd2e60c0a'
+    runs-on: ubuntu-latest
+    environment: pbos-genesis-staging
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Validate the live generation, promote once, and verify read-back
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 containers/mb03-controller/promote-recovery-image.py --apply | tee -a "$GITHUB_STEP_SUMMARY"
+
   deploy:
     if: >-
       github.repository == 'sgwalton87/PBOS-CORE' &&
       github.ref == 'refs/heads/main' &&
-      inputs.confirm_staging_only == 'DEPLOY-SIGNED-CONTROLLER-STAGING' &&
+      inputs.confirm_staging_only == 'DEPLOY-SIGNED-CONTROLLER-STAGING' && !inputs.recovery_manifest_sha256 &&
       inputs.playbook_source_sha == 'b2c2259d67f30ca068f32cd1889542991f294e42'
     runs-on: ubuntu-latest
     environment: pbos-genesis-staging
