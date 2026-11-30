@@ -18,6 +18,7 @@ import {
     executeHostedPlaybookCodexMission, prepareHostedPlaybookCodexMission, recoverHostedPlaybookCodexMission
 } from "../hosted-playbook-codex-composition";
 import { orphan } from "../../tools/tests/fixtures/disposable-gcs-object";
+import * as history from "../hosted-plan-ready-inspection";
 import { inspectHostedPlanReady, prepareHostedPlanReadyHandoff } from "../hosted-plan-ready-inspection";
 import type { NeonLeaseSql } from "../neon-fenced-lease-provider";
 import { preparePlanReadyLeaseHandoff } from "../plan-ready-lease-handoff";
@@ -31,6 +32,7 @@ import { runHostedApprovedMission, type HostedExecutionDependencies } from "../h
 
 const temporary: string[] = [];
 afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
     for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true });
 });
@@ -67,14 +69,14 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
         issuedAt: new Date(Date.now() - 1000).toISOString(),
         expiresAt: new Date(Date.now() + 60_000).toISOString(), nonce
     };
-    function fixtureApproval<T extends typeof payload | SignedPlanReadyApproval["payload"]>(value: T) {
+    function fixtureApproval<T extends typeof payload | SignedPlanReadyApproval["payload"]>(value: T, signingKey = keys.privateKey) {
         const canonical = JSON.stringify([
             value.schema, value.missionId, value.repository, value.commit,
             value.operatorId, value.scopeDigest, value.issuedAt, value.expiresAt, value.nonce
         ]);
         return {
             payload: value,
-            signatureBase64: sign(null, Buffer.from(canonical), keys.privateKey).toString("base64")
+            signatureBase64: sign(null, Buffer.from(canonical), signingKey).toString("base64")
         };
     }
     const approval = fixtureApproval(payload);
@@ -405,11 +407,11 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         expect(admission.recordApprovalNonce).toHaveBeenLastCalledWith(recoveryPayload.nonce, pin.missionId, pin.repository, recoveryPayload.expiresAt);
     }, 20_000);
 
-    it.each(["success", "wrong system", "replayed approval", "lost fence during transfer", "checkpoint failure"] as const)(
+    it.each(["success", "rotated signer", "retired recovery signer", "wrong system", "replayed approval", "lost fence during transfer", "checkpoint failure"] as const)(
         "continues the killed run through the recovery controller with %s", async scenario => {
         const f = fixture("MB03-MISSION-001");
         const { request, approval, scope } = f.composition.input;
-        const deps = f.composition.adapters.admission;
+        let deps = f.composition.adapters.admission;
         const child = spawnSync(process.execPath, ["--import", require.resolve("tsx"), join(__dirname, "fixtures/interrupt-hosted-controller.ts")], {
             cwd: f.root, encoding: "utf8", timeout: 15000, env: { PATH: process.env.PATH },
             input: JSON.stringify({ request, approval, scope, publicKey: deps.trustedPublicKeyPem })
@@ -426,9 +428,21 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
             commit: request.commit, nonce: approval.payload.nonce, scopeDigest: approval.payload.scopeDigest,
             oldLeaseId: old.leaseId, stateGeneration: "71", lockGeneration: "72", stateSha256: createHash("sha256").update(bytes).digest("hex") };
         const base = "d".repeat(40);
+        const replacement = generateKeyPairSync("ed25519");
+        if (scenario === "rotated signer" || scenario === "retired recovery signer") {
+            const archived = deps.trustedPublicKeyPem;
+            vi.spyOn(history, "originalPlanReadyPublicKey").mockImplementation((observed, active) => {
+                expect(observed).toEqual(pin);
+                expect(active).toBe(deps.trustedPublicKeyPem);
+                return archived;
+            });
+            deps = { ...deps, trustedPublicKeyPem: replacement.publicKey.export({ type: "spki", format: "pem" }).toString() };
+            f.composition.adapters.admission = deps;
+        }
         const recovery = { pin, publicationBase: base, approval: f.fixtureApproval({ ...approval.payload,
             schema: "pbos.hosted-plan-ready-recovery.v1", nonce: randomUUID(), scopeDigest: planReadyRecoveryDigest(pin, base),
-            issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60000).toISOString() }) };
+            issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60000).toISOString() },
+            scenario === "rotated signer" ? replacement.privateKey : undefined) };
         const github = new GitHubAppPlaybookPrApi("fixture");
         const head = "c".repeat(40);
         const pr = { number: 1, url: "https://github.com/sgwalton87/playbook-platform/pull/1", headSha: head, baseSha: base };
@@ -478,7 +492,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
                 writeFileSync(file, scratch.objects.get(target)!.bytes);
             };
         }, f.api);
-        if (scenario === "success") {
+        if (scenario === "success" || scenario === "rotated signer") {
             const result = await run;
             expect(result.draft).toMatchObject(pr);
             expect(result.sequence.stopReason).toBe("INDEPENDENT_VERIFICATION_REQUIRED");
@@ -488,6 +502,14 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
             expect(f.api.create).toHaveBeenCalledOnce();
             expect(scratch.objects.has(target + ".lock")).toBe(false);
         } else {
+            if (scenario === "retired recovery signer") {
+                await expect(run).rejects.toThrow("RECOVERY_AUTHORIZATION");
+                expect(deps.acquireFencedLease).not.toHaveBeenCalled();
+                expect(deps.recordApprovalNonce).not.toHaveBeenCalled();
+                expect(f.api.create).not.toHaveBeenCalled();
+                expect(github.createBranch).not.toHaveBeenCalled();
+                return;
+            }
             await expect(run).rejects.toThrow(scenario === "wrong system" ? "RECOVERY_CHECKPOINT" : scenario === "replayed approval" ? "RECOVERY_NONCE_USED" :
                 scenario === "lost fence during transfer" ? "RECOVERY_FENCE_OR_EXPIRY" : /checkpoint|RECOVERY_OUTPUT_UNAVAILABLE/i);
             expect(github.createBranch).not.toHaveBeenCalled();

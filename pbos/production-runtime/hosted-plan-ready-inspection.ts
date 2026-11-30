@@ -1,4 +1,5 @@
 import { inspectPlanReadyCheckpoint, preparePlanReadyLeaseHandoff, type PlanReadyHandoff } from "./plan-ready-lease-handoff";
+import { isDeepStrictEqual } from "node:util";
 import { hostname } from "node:os";
 import type { ProductionRun } from "./contracts";
 import type { HostedExecutionLease } from "./hosted-approved-mission";
@@ -14,6 +15,16 @@ export const interruptedPlan = Object.freeze({
     oldLeaseId: "a68c42ff-1fb1-4ef0-8bda-9a2de7a28863", stateGeneration: "1795592163288446",
     lockGeneration: "1795592163888106", stateSha256: "af20df38688ae221e41e7c1d3c4124933dd41dc84238cdfcb2a3a722fa8789b0"
 } satisfies PlanReadyHandoff);
+
+// PR #140 registered this public key. It may authenticate only the consumed
+// approval in the pinned checkpoint. Current admission uses the active key.
+export function originalPlanReadyPublicKey(pin: PlanReadyHandoff, activePublicKey: string): string {
+    if (pin.runId !== interruptedPlan.runId && pin.nonce !== interruptedPlan.nonce) return activePublicKey;
+    if (!isDeepStrictEqual(pin, interruptedPlan)) throw Error("RECOVERY_HISTORICAL_PIN");
+    return `-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEA5vfqXy6ITxCLla7GgUMOdGSCsusHyzPJl95hd98E8WA=
+-----END PUBLIC KEY-----`;
+}
 
 const job = "pbos-mb03-playbook-codex";
 const execution = `projects/pbos-genesis-staging/locations/us-west1/jobs/${job}/executions/${job}-2bffn`;

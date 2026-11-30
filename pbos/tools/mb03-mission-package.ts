@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { originalPlanReadyPublicKey } from "../production-runtime/hosted-plan-ready-inspection";
 import type { PlanReadyHandoff } from "../production-runtime/plan-ready-lease-handoff";
 import type { ProductionRun } from "../production-runtime/contracts";
 import type { GitHubAppPlaybookPrApi } from "../production-runtime/github-app-playbook-pr-api";
@@ -129,7 +130,7 @@ export async function inspectOriginalRecoveryPackage(file: ProtectedPlaybookMiss
         original.payload.operatorId !== lineage.operatorId || original.payload.commit !== pin.commit ||
         original.payload.scopeDigest !== pin.scopeDigest || run.disposableAttempt?.approvalDigest !== digest(original.signatureBase64))
         throw Error("RECOVERY_ORIGINAL_APPROVAL_LINEAGE");
-    validateProtectedPlaybookMissionFile(file, operatorPublicKey, new Date(original.payload.issuedAt));
+    validateProtectedPlaybookMissionFile(file, originalPlanReadyPublicKey(pin, operatorPublicKey), new Date(original.payload.issuedAt));
     await github.assertRecoveryPublicationBase(pin.repository, pin.commit, publicationBase);
     const before = Buffer.from(file.target.before, "utf8");
     const expectedBlob = createHash("sha1").update("blob " + before.length + "\0").update(before).digest("hex");

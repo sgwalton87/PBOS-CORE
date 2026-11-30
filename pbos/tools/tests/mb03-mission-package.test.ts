@@ -1,7 +1,8 @@
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { createRemotePlaybookMission } from "../../master-builder/playbook-remote-mission";
 import { hostedMissionScopeDigest, type SignedHostedMissionApproval } from "../../production-runtime/hosted-signed-mission-approval";
+import * as history from "../../production-runtime/hosted-plan-ready-inspection";
 import { recoveryPreview } from "../mb03-sign-mission";
 import type { ProductionRun } from "../../production-runtime/contracts";
 import { inspectOriginalRecoveryPackage, MB03_PROTECTED_PACKAGE_BINDINGS, validateProtectedPlaybookMissionFile, type ProtectedPlaybookMissionFile } from "../mb03-mission-package";
@@ -94,7 +95,7 @@ describe("read-only recovery package inspection", () => {
         const { keys, packageFile } = fixture();
         const { approval, scope, target } = packageFile;
         const preview = recoveryPreview();
-        const review = { ...preview, lineage: { ...preview.lineage, scope, commit: approval.payload.commit }, pin: { ...preview.pin, nonce: approval.payload.nonce,
+        const review = { ...preview, lineage: { ...preview.lineage, scope, commit: approval.payload.commit }, pin: { ...preview.pin, runId: "22222222-2222-4222-8222-222222222222", nonce: approval.payload.nonce,
             scopeDigest: approval.payload.scopeDigest, commit: approval.payload.commit } };
         const run = { runId: review.pin.runId, actorId: review.lineage.operatorId, startingBranch: scope.branch,
             disposableAttempt: { approvalDigest: createHash("sha256").update(approval.signatureBase64).digest("hex") } } as ProductionRun;
@@ -103,8 +104,39 @@ describe("read-only recovery package inspection", () => {
         const github = { assertRecoveryPublicationBase: vi.fn(async () => {}), getTrackedFileBlob: vi.fn(async () => blob) };
         const check = (file = packageFile) => inspectOriginalRecoveryPackage(file, run,
             keys.publicKey.export({ type: "spki", format: "pem" }).toString(), github, review);
-        return { check, github, packageFile };
+        return { check, github, packageFile, keys, run, review };
     }
+    it("pins the retired public key only to the complete reviewed checkpoint", () => {
+        const { pin } = recoveryPreview();
+        const active = "active verification key";
+        const key = createPublicKey(history.originalPlanReadyPublicKey({ ...pin }, active));
+        expect(key.asymmetricKeyType).toBe("ed25519");
+        expect(createHash("sha256").update(key.export({ type: "spki", format: "der" })).digest("hex"))
+            .toBe("db04246cbc743ba2c75652de473ea3aba8e558f954826dd6e30d8bd0425bcff0");
+        for (const field of Object.keys(pin)) {
+            expect(() => history.originalPlanReadyPublicKey({ ...pin, [field]: "changed" }, active))
+                .toThrow("RECOVERY_HISTORICAL_PIN");
+        }
+        expect(history.originalPlanReadyPublicKey({ ...pin, runId: "another-run", nonce: "another-nonce" }, active))
+            .toBe(active);
+    });
+
+    it("inspects the consumed signature after rotation using only its historical registration", async () => {
+        const { keys, packageFile, run, github, review } = inspection();
+        const active = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+        const archived = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
+        const lookup = vi.spyOn(history, "originalPlanReadyPublicKey").mockReturnValue(archived);
+        try {
+            await inspectOriginalRecoveryPackage(packageFile, run, active, github, review);
+            expect(lookup).toHaveBeenCalledWith(review.pin, active);
+            expect(github.getTrackedFileBlob).toHaveBeenCalledOnce();
+            lookup.mockReturnValue(active);
+            await expect(inspectOriginalRecoveryPackage(packageFile, run, active, github, review))
+                .rejects.toThrow("signature");
+            expect(github.assertRecoveryPublicationBase).toHaveBeenCalledTimes(1);
+        } finally { lookup.mockRestore(); }
+    });
+
     it("checks package signature, interrupted attempt, current publication base and Git blob", async () => {
         const { check, github } = inspection();
         await expect(check()).resolves.toBeUndefined();
