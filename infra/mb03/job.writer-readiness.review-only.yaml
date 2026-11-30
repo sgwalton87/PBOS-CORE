@@ -1,5 +1,5 @@
-# Review template for the existing staging readiness job. Resolve the image digest
-# after the separate reviewed build. Supply the numbered grant only at execution.
+# Run 46384516959, Core cdb8e5bb5a81b6200f727793a5fc6a873b6e60a6.
+# Pinned Linux AMD64 image. Supply the numbered writer grant only at execution.
 apiVersion: run.googleapis.com/v1
 kind: Job
 metadata:
@@ -18,7 +18,7 @@ spec:
           maxRetries: 0
           timeoutSeconds: 60
           containers:
-          - image: us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:REPLACE_WITH_REVIEWED_WRITER_PROBE_IMAGE_DIGEST
+          - image: us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:ec8eafc2befec568b77825fe88e0793b3c0dd82948ff1dddd621bf0bc5cad516
             command:
             - /usr/local/bin/mb03-stage-secrets
             args:

@@ -1,0 +1,121 @@
+import copy
+import hashlib
+import runpy
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+w = runpy.run_path(str(Path(__file__).resolve().parents[1] / "writer-readiness.py"))
+
+
+class WriterReadinessTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "writer-readiness.yaml"
+        self.raw = w["MANIFEST"].read_bytes()
+        self.path.write_bytes(self.raw)
+        self.manifest, self.spec = w["manifest_for_review"](self.path, w["MANIFEST_SHA"])
+        self.task = {"containers": copy.deepcopy(self.spec["containers"]), "serviceAccount": self.spec["serviceAccountName"],
+                     "timeout": "60s", "maxRetries": 0}
+        self.uid, self.previous = w["UID"], w["PREVIOUS"]
+        self.old = {"metadata": {"uid": self.uid, "generation": 4, "resourceVersion": "rv", "namespace": "211508256780"},
+                    "status": {"observedGeneration": 4, "executionCount": 4, "latestCreatedExecution": {"name": self.previous}}}
+        self.job = {"uid": self.uid, "generation": "5", "observedGeneration": "5", "executionCount": 4, "etag": "current",
+                    "terminalCondition": {"state": "CONDITION_SUCCEEDED"}, "latestCreatedExecution": {"name": self.previous},
+                    "template": {"taskCount": 1, "template": self.task}}
+        self.signed = {"generation": "35", "observedGeneration": "35", "executionCount": 29,
+                       "latestCreatedExecution": {"name": w["SIGNED"] + "-zt4pd"}}
+        self.execution = w["JOB"] + "-12345"
+        self.resource = w["V2"][4:] + "/executions/" + self.execution
+        self.op = {"metadata": {"name": self.resource}}
+        self.result = {"name": self.resource, "taskCount": 1, "template": copy.deepcopy(self.task),
+                       "completionTime": "time", "succeededCount": 1}
+        self.result["template"]["containers"][0]["env"].append(w["writer_env"]("4"))
+        self.after = dict(self.job, executionCount=5, latestCreatedExecution={"name": self.execution})
+        self.receipt = Mock(side_effect=lambda execution, expected: expected)
+
+    def check(self, request, version="4"):
+        return w["probe"](self.spec, version, request, self.receipt, lambda _: None)
+
+    def test_deployment_is_conditional_and_never_starts_a_task(self):
+        request = Mock(side_effect=[self.signed, self.old, {"permissions": ["run.jobs.runWithOverrides", "run.executions.get"]}, {}, self.job, self.signed])
+        self.assertEqual(w["update"](self.manifest, self.spec, request)["readinessExecutions"], 4)
+        calls = [c.args for c in request.call_args_list]
+        self.assertEqual([c[0] for c in calls], ["GET", "GET", "POST", "PUT", "GET", "GET"])
+        self.assertEqual(calls[3][2]["metadata"]["resourceVersion"], "rv")
+
+    def test_missing_override_permission_is_detected_before_put(self):
+        request = Mock(side_effect=[self.signed, self.old, {"permissions": ["run.executions.get"]}])
+        with self.assertRaisesRegex(ValueError, "lacks permission"):
+            w["update"](self.manifest, self.spec, request)
+        self.assertEqual(request.call_args.args[1], w["V2"] + ":testIamPermissions")
+
+    def test_interrupted_observation_resumes_using_gets_only(self):
+        request = Mock(side_effect=[self.result, self.after, self.signed])
+        self.assertEqual(w["inspect_execution"](self.spec, "4", self.execution, request, self.receipt)["execution"],
+                         self.execution)
+        self.assertTrue(all(c.args[0] == "GET" for c in request.call_args_list))
+
+    def test_current_job_state_must_match_before_deployment(self):
+        self.old["status"]["executionCount"] = 5
+        request = Mock(side_effect=[self.signed, self.old])
+        with self.assertRaisesRegex(ValueError, "state moved"):
+            w["update"](self.manifest, self.spec, request)
+        self.assertEqual(request.call_count, 2)
+
+    def test_success_requires_execution_readback_and_specific_receipt(self):
+        request = Mock(side_effect=[self.signed, self.job, self.op, self.result, self.after, self.signed])
+        self.assertEqual(self.check(request)["execution"], self.execution)
+        self.assertEqual([c.args[0] for c in request.call_args_list], ["GET", "GET", "POST", "GET", "GET", "GET"])
+        self.assertEqual(request.call_args_list[2].args[2], {"etag": "current", "overrides": {
+            "containerOverrides": [{"env": [w["writer_env"]("4")]}]}})
+        self.assertEqual(request.call_args_list[3].args[1], "/v2/" + self.resource)
+        self.receipt.assert_called_once()
+
+    def test_lost_create_response_is_never_retried(self):
+        request = Mock(side_effect=[self.signed, self.job, TimeoutError()])
+        with self.assertRaises(TimeoutError):
+            self.check(request)
+        self.assertEqual(request.call_count, 3)
+        self.receipt.assert_not_called()
+
+    def test_refuse_old_version_replay_wrong_image_or_mission_mode(self):
+        for version in ("1", "2", "3", "latest", "-1"):
+            request = Mock()
+            with self.assertRaises(ValueError):
+                self.check(request, version)
+            request.assert_not_called()
+        for mutation in ("already ran", "mission", "image", "mount"):
+            with self.subTest(mutation=mutation):
+                job = copy.deepcopy(self.job)
+                c = job["template"]["template"]["containers"][0]
+                if mutation == "already ran":
+                    job["executionCount"] = 5
+                if mutation == "mission":
+                    c["env"][0]["value"] = "true"
+                if mutation == "image":
+                    c["image"] += "0"
+                if mutation == "mount":
+                    c["volumeMounts"] = [{"name": "state"}]
+                request = Mock(side_effect=[self.signed, job])
+                with self.assertRaises(ValueError):
+                    self.check(request)
+                self.assertEqual(request.call_count, 2)
+
+    def test_wrong_execution_or_wrong_reference_cannot_produce_receipt(self):
+        self.result["template"]["containers"][0]["env"][-1] = w["writer_env"]("8")
+        for op in (self.op, {"metadata": {"name": "unrelated"}}, {}):
+            with self.assertRaises(ValueError):
+                self.check(Mock(side_effect=[self.signed, self.job, op, self.result]))
+            self.receipt.assert_not_called()
+
+    def test_tampered_artifact_even_with_matching_caller_hash(self):
+        self.path.write_bytes(self.raw.replace(b'--verify-recovery-writer', b'--recover-plan-ready'))
+        with self.assertRaisesRegex(ValueError, "manifest digest mismatch"):
+            w["manifest_for_review"](self.path, hashlib.sha256(self.path.read_bytes()).hexdigest())
+
+    def test_reviewed_manifest_matches_published_amd64_child(self):
+        self.assertEqual(self.spec["containers"][0]["image"], w["IMAGE"] +
+                         "ec8eafc2befec568b77825fe88e0793b3c0dd82948ff1dddd621bf0bc5cad516")
