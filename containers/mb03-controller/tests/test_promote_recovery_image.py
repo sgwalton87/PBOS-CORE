@@ -168,3 +168,70 @@ class WriterValidationTests(unittest.TestCase):
                              ("terminalCondition", {"state": "CONDITION_FAILED"})):
             with self.subTest(field=field), patch.dict(self.job, {field: value}), self.assertRaises(ValueError):
                 p.writer_validation_request(self.job, "2")
+
+
+class VerifiedPackageTests(unittest.TestCase):
+    def setUp(self):
+        self.live = p.reviewed_manifest()
+        self.live["metadata"].update(uid=p.UID, generation=36, resourceVersion="original", namespace="211508256780")
+        self.live["status"] = {"observedGeneration": 36, "executionCount": 30,
+                               "latestCreatedExecution": {"name": p.JOB + "-pkp4j", "completionStatus": "EXECUTION_FAILED"},
+                               "conditions": [{"type": "Ready", "status": "True"}]}
+        self.target = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:a680b7df4db897f27378f0d5ff17790a357e4878dcafa2066d3f42bdad26d7bf"
+        spec = copy.deepcopy(self.live["spec"])
+        baseline = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()
+        p.container(spec)["image"] = self.target
+        candidate = {"apiVersion": "run.googleapis.com/v1", "kind": "Job", "metadata": {"name": p.JOB}, "spec": spec}
+        encoded = (json.dumps(candidate, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        for name, value in (("PACKAGE_BASELINE_SHA", baseline), ("PACKAGE_MANIFEST_SHA", encoded)):
+            mock = patch.object(p, name, hashlib.sha256(value).hexdigest())
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.writes = 0
+
+    def api(self, method, path, body=None):
+        if method == "GET":
+            self.assertEqual(path, p.ENDPOINT)
+            return copy.deepcopy(self.live)
+        self.assertEqual(method, "PUT")
+        self.assertEqual(body["metadata"]["resourceVersion"], "original")
+        expected = copy.deepcopy(self.live["spec"])
+        p.container(expected)["image"] = self.target
+        self.assertEqual(body["spec"], expected)
+        if path == p.ENDPOINT + "?dryRun=all":
+            return copy.deepcopy(body)
+        self.assertEqual(path, p.ENDPOINT)
+        self.writes += 1
+        self.live["spec"] = expected
+        self.live["metadata"]["generation"] = self.live["status"]["observedGeneration"] = 37
+        raise ConnectionResetError("ambiguous response")
+
+    def test_image_only_with_reconciled_lost_response_and_no_replay(self):
+        self.assertEqual(p.promote_package("--preview", self.api), "SERVER_PREVIEW_VERIFIED")
+        self.assertEqual(self.writes, 0)
+        self.assertEqual(p.promote_package("--apply", self.api), "RECOVERY_CONTROLLER_DEPLOYED")
+        with self.assertRaises(ValueError):
+            p.promote_package("--apply", self.api)
+        self.assertEqual(self.writes, 1)
+
+    def test_drift_before_write(self):
+        for obj, key, changed in ((self.live["metadata"], "generation", 35), (self.live["metadata"], "uid", "other"),
+                                  (self.live["status"], "executionCount", 31),
+                                  (self.live["status"]["latestCreatedExecution"], "name", "other"),
+                                  (self.live["status"]["conditions"][0], "status", "False"),
+                                  (p.container(self.live["spec"]), "args", ["other"])):
+            with self.subTest(key=key), patch.dict(obj, {key: changed}), self.assertRaises(ValueError):
+                p.promote_package("--apply", self.api)
+        with patch.object(p, "PACKAGE_MANIFEST_SHA", "wrong"), self.assertRaisesRegex(ValueError, "digest"):
+            p.promote_package("--apply", self.api)
+        self.assertEqual(self.writes, 0)
+
+    def test_preview_change_prevents_update(self):
+        def changed(method, path, body=None):
+            result = self.api(method, path, body)
+            if "dryRun" in path:
+                p.container(result["spec"])["args"] = ["other"]
+            return result
+        with self.assertRaisesRegex(ValueError, "Server preview"):
+            p.promote_package("--apply", changed)
+        self.assertEqual(self.writes, 0)
