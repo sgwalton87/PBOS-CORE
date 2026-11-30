@@ -32,6 +32,8 @@ on:
       - .github/workflows/mb03-playbook-controller-image.yml
       - containers/mb03-controller/verify-existing-readiness.py
       - containers/mb03-controller/tests/test_existing_readiness.py
+      - containers/mb03-controller/writer-readiness.py
+      - containers/mb03-controller/tests/test_writer_readiness.py
   workflow_dispatch:
     inputs:
       publish_image_source_sha:
@@ -42,17 +44,28 @@ on:
         description: Exact authorized manifest for one update and check of the existing staging readiness job (leave both inputs blank for build only)
         required: false
         type: string
+      writer_action:
+        description: Separate protected action on the existing readiness job
+        type: choice
+        options: [none, update, check]
+        default: none
+      writer_manifest_sha256:
+        description: Approved writer manifest SHA-256 from that publication
+        type: string
+      writer_secret_version:
+        description: Fresh numbered version for check only (never a credential)
+        type: string
 
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.readiness_manifest_sha256 && 'mb03-existing-readiness' || format('mb03-cloudrun-controller-image-{0}', github.ref) }}
-  cancel-in-progress: ${{ !inputs.readiness_manifest_sha256 }}
+  group: ${{ (inputs.readiness_manifest_sha256 || (inputs.writer_action && inputs.writer_action != 'none')) && 'mb03-existing-readiness' || format('mb03-cloudrun-controller-image-{0}', github.ref) }}
+  cancel-in-progress: ${{ !inputs.readiness_manifest_sha256 && (!inputs.writer_action || inputs.writer_action == 'none') }}
 
 jobs:
   offline-build:
     name: Build and test protected controller image — no mission
-    if: github.repository == 'sgwalton87/PBOS-CORE' && (!inputs.readiness_manifest_sha256 || inputs.publish_image_source_sha)
+    if: github.repository == 'sgwalton87/PBOS-CORE' && (!inputs.writer_action || inputs.writer_action == 'none') && (!inputs.readiness_manifest_sha256 || inputs.publish_image_source_sha)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -73,6 +86,8 @@ jobs:
           persist-credentials: false
       - name: Exercise the one-shot readiness guards without cloud credentials
         run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_existing_readiness.py
+      - name: Test writer readiness handoff offline
+        run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_writer_readiness.py
       - name: Verify source and build non-root controller
         shell: bash
         run: |
@@ -112,7 +127,7 @@ jobs:
   update-existing-readiness:
     name: Check the interrupted Mission 001 recovery package once
     if: >-
-      github.event_name == 'workflow_dispatch' && !inputs.publish_image_source_sha && github.run_attempt == '1' &&
+      github.event_name == 'workflow_dispatch' && (!inputs.writer_action || inputs.writer_action == 'none') && !inputs.publish_image_source_sha && github.run_attempt == '1' &&
       github.repository == 'sgwalton87/PBOS-CORE' && github.ref == 'refs/heads/main' &&
       inputs.readiness_manifest_sha256 == '2dc4bd249634807ccc6b6418011713d9814a6c1bdc5829e3b53280eb74aa452c'
     runs-on: ubuntu-latest
@@ -140,13 +155,52 @@ jobs:
           set -euo pipefail
           python3 -u containers/mb03-controller/verify-existing-readiness.py "infra/mb03/job.recovery-package.review-only.yaml" | tee -a "$GITHUB_STEP_SUMMARY"
 
+  writer-readiness:
+    name: Writer readiness ${{ inputs.writer_action }} only
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      (inputs.writer_action == 'update' || inputs.writer_action == 'check') &&
+      !inputs.publish_image_source_sha && !inputs.readiness_manifest_sha256 &&
+      github.repository == 'sgwalton87/PBOS-CORE' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: pbos-genesis-staging
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MODE: ${{ inputs.writer_action }}
+      MANIFEST_SHA: ${{ inputs.writer_manifest_sha256 }}
+      VERSION: ${{ inputs.writer_secret_version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify reviewed writer manifest before cloud authentication
+        run: |
+          set -euo pipefail
+          test "$MANIFEST_SHA" = "4193f009fe11cd68e1f6742ac510546a50e28872bdb1d7737ecec6d831125de8"
+          if [[ "$MODE" == update ]]; then test -z "$VERSION"; else [[ "$VERSION" =~ ^[1-9][0-9]{0,17}$ && "$VERSION" -gt 3 ]]; fi
+          echo "$MANIFEST_SHA  infra/mb03/job.writer-readiness.review-only.yaml" | sha256sum --check
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Apply exactly the independently approved readiness action
+        run: |
+          set -euo pipefail
+          args=("$MODE" "$MANIFEST_SHA")
+          if [[ "$MODE" == check ]]; then args+=("$VERSION"); fi
+          python3 -u containers/mb03-controller/writer-readiness.py "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+
   publish-staging-image:
     name: Publish controller image to existing pbos-executor — no Cloud Run deploy
     needs: offline-build
     if: >-
       (github.event_name == 'push' ||
        (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
-        !inputs.readiness_manifest_sha256 && inputs.publish_image_source_sha == github.sha)) &&
+        (!inputs.writer_action || inputs.writer_action == 'none') && !inputs.readiness_manifest_sha256 && inputs.publish_image_source_sha == github.sha)) &&
       github.repository == 'sgwalton87/PBOS-CORE' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest

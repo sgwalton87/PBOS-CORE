@@ -59,16 +59,10 @@ workflow inputs, logs and review records.
 
 The staging job is deployed without the short-lived writer grant. Verify the new
 controller is Ready at generation 35 and that its execution count is still 29
-before issuing a grant. The tokens for versions 1 and 2 were revoked. Under separate provisioning
-approval, record the new enabled version and verify the GitHub grant has enough
-lifetime for the entire recovery approval window. In a reviewed checkout, run
-`python3 containers/mb03-controller/promote-recovery-image.py --render-writer-validation NUMBER`
-with the actual version number. The command reads job metadata and renders a
-validation-only Cloud Run v2 request containing its etag and a Secret Manager
-reference. It never sends a run request. A protected caller must obtain provider
-validation of the exact reference before asking the custodian to sign. If validation
-fails, stop, revoke the token and disable its version. A dry run cannot verify
-the payload or certify mission execution.
+before issuing a grant. Versions 1–3 have been retired. Use the writer readiness check below before
+asking for a recovery signature. The historical Cloud Run dry run remains
+available for diagnostics. Its operation lookup is no longer a prerequisite
+for this independently reviewed runtime check.
 
 For a separately authorized execution, bind the same numbered reference in the
 execution's container environment override alongside the protected recovery
@@ -83,7 +77,7 @@ A lost response or failed mutation requires read-only reconciliation of the exis
 run, lock, journal, checkpoint and GitHub branch/PR before further action. The
 returned draft and worker evidence still require independent verification and CI.
 
-For an authorized writer-reference dry run, the protected caller invokes
+For historical reproduction of a separately authorized writer-reference dry run, the protected caller invokes
 `python3 containers/mb03-controller/validate-writer-reference.py NUMBER` once **in place
 of** posting the rendered request itself. Capture stdout in the private check
 receipt as it is emitted. The checker performs one validation-only POST and
@@ -108,20 +102,34 @@ receipt establishes runtime authentication and visible repository selection.
 A GitHub write, mission approval and successful draft publication each require
 their own evidence.
 
-For separate protected review, render
-`infra/mb03/job.writer-readiness.review-only.yaml` with the reviewed immutable
-controller image containing this command. Capture the current readiness job
-configuration and generation for rollback, compare the complete replacement
-and obtain approval for that exact manifest before changing the job. This
-temporarily replaces the recovery-package readiness mode. The template omits
-the disabled reader version, all permanent credentials and all state mounts.
-Verify the deployed image, job identity, execution-disabled flag, zero retries,
-and unchanged execution count before provisioning a fresh writer grant.
+Use the existing protected publication of PR #200 from
+`cdb8e5bb5a81b6200f727793a5fc6a873b6e60a6` in [run 46384516959](https://github.com/sgwalton87/PBOS-CORE/actions/runs/46384516959).
+The original registry index is pinned at `sha256:52c21720ebd9486332ca7fa8e473b7ebb8d396a7e30fbb68ece39f6c09626e0e`. The
+reviewed manifest targets its Linux AMD64 child `sha256:ec8eafc2befec568b77825fe88e0793b3c0dd82948ff1dddd621bf0bc5cad516`.
+Manifest SHA-256: `4193f009fe11cd68e1f6742ac510546a50e28872bdb1d7737ecec6d831125de8`. Its bytes and the registry index are
+verified before use. No second image publication is required.
 
-An authorized check is one **real readiness task** with only the numbered
-Secret Manager reference for `PBOS_GITHUB_APP_WRITER_GRANT_JSON` in the
-execution override. Supply no literal token or signed approval. Expect one new
-readiness execution and zero new signed-job executions. Require task success
-and a `RECOVERY_WRITER_GRANT_VERIFIED` receipt matching that exact execution
-and source. On failure or an inconclusive result, revoke the grant and disable its numbered
-version. Do not redispatch. Expiry and scope must still be rechecked at actual recovery.
+Use **MB-03 Protected Cloud Run Controller Image** on main. Leave the
+historical readiness and publication inputs blank. Both live actions use
+the existing protected staging environment.
+
+1. Set `writer_action=update` and `writer_manifest_sha256` to the approved digest.
+   Leave `writer_secret_version` empty. This replaces only the existing readiness
+   job, conditionally on generation 4 and four
+   executions, and verifies generation 5 with the same count. Before the update it tests the protected caller’s permission
+   to run with an override and read the resulting execution. It removes the retired
+   reader binding and all mounts. The signed job must remain at generation 35 with
+   29 executions. Preserve the previous manifest for a separately reviewed rollback.
+2. After successful read-back and separate grant authorization, choose `writer_action=check`
+   with the same manifest digest and the exact fresh numbered `writer_secret_version`.
+   Only the Secret Manager reference goes in the override. The workflow makes one
+   real request to the readiness job, with zero task retries. It verifies the execution
+   identity, image, service account, environment, version, exit outcome, execution
+   counts and the execution-specific `RECOVERY_WRITER_GRANT_VERIFIED` log receipt.
+3. A lost response or incomplete receipt requires read-only reconciliation.
+   For a known execution ID, the existing authorized observer can run
+   `python3 containers/mb03-controller/writer-readiness.py inspect MANIFEST_SHA VERSION EXECUTION_ID`
+   from the same reviewed checkout to read the task and receipt without creating a task
+   or accessing the token. Follow the grant custodian's revocation and version disablement procedure. Never
+   repeat the check based solely on a missing operation. A successful probe does
+   not authorize a signed recovery or prove GitHub accepted a draft PR write.
