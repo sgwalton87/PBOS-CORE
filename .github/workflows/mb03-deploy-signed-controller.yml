@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - .github/workflows/mb03-deploy-signed-controller.yml
+      - containers/mb03-controller/rotate-operator-trust.py
+      - containers/mb03-controller/tests/test_rotate_operator_trust.py
+      - pbos/tools/mb03-sign-mission.ts
       - containers/mb03-controller/promote-recovery-image.py
       - containers/mb03-controller/validate-writer-reference.py
       - containers/mb03-controller/tests/test_validate_writer_reference.py
@@ -11,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm_staging_only:
-        description: DEPLOY-SIGNED-CONTROLLER-STAGING for a rebuild, or PROMOTE-RECOVERY-IMAGE-STAGING for the reviewed image
+        description: DEPLOY-SIGNED-CONTROLLER-STAGING, PROMOTE-RECOVERY-IMAGE-STAGING, or ROTATE-STAGING-OPERATOR-V2
         required: true
         type: string
       playbook_source_sha:
@@ -43,6 +46,7 @@ jobs:
         with:
           persist-credentials: false
       - run: |
+          python3 -m unittest discover -s containers/mb03-controller/tests -p test_rotate_operator_trust.py -v
           python3 -m unittest discover -s containers/mb03-controller/tests -p test_promote_recovery_image.py -v
           python3 -m unittest discover -s containers/mb03-controller/tests -p test_validate_writer_reference.py -v
 
@@ -77,7 +81,8 @@ jobs:
     if: >-
       github.repository == 'sgwalton87/PBOS-CORE' &&
       github.ref == 'refs/heads/main' &&
-      inputs.confirm_staging_only == 'DEPLOY-SIGNED-CONTROLLER-STAGING' && !inputs.recovery_manifest_sha256 &&
+      (inputs.confirm_staging_only == 'DEPLOY-SIGNED-CONTROLLER-STAGING' ||
+       (inputs.confirm_staging_only == 'ROTATE-STAGING-OPERATOR-V2' && github.run_attempt == 1)) && !inputs.recovery_manifest_sha256 &&
       inputs.playbook_source_sha == 'b2c2259d67f30ca068f32cd1889542991f294e42'
     runs-on: ubuntu-latest
     environment: pbos-genesis-staging
@@ -86,14 +91,20 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Check rotation source against current main
+        if: inputs.confirm_staging_only == 'ROTATE-STAGING-OPERATOR-V2'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
       - name: Verify exact source and offline controller tests
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m unittest discover -s containers/mb03-controller/tests -p test_rotate_operator_trust.py -v
           npm ci --ignore-scripts
           npx tsc --noEmit
-          npx vitest run pbos/tools/tests/mb03-mission-package.test.ts pbos/production-runtime/tests/hosted-playbook-codex-composition.test.ts pbos/production-runtime/tests/hosted-remote-worker-mission.test.ts
+          npx vitest run pbos/tools/tests/mb03-sign-mission.test.ts pbos/tools/tests/mb03-mission-package.test.ts pbos/production-runtime/tests/hosted-playbook-codex-composition.test.ts pbos/production-runtime/tests/hosted-remote-worker-mission.test.ts
           test "$(git show HEAD:infra/mb03/job.signed-mission.review-only.yaml >/dev/null; echo ok)" = ok
       - name: Authenticate to staging with protected workload identity
         uses: google-github-actions/auth@v2
@@ -103,6 +114,8 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
       - name: Build and publish immutable controller image
         id: image
+        env:
+          ROLLOUT_MODE: ${{ inputs.confirm_staging_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -113,13 +126,26 @@ jobs:
           gcloud artifacts repositories describe pbos-executor --project="$project" --location="$region" --format='value(name)'
           gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
           docker build --pull --file Dockerfile.mb03-playbook-controller --tag "$image" .
+          if [[ "$ROLLOUT_MODE" == ROTATE-STAGING-OPERATOR-V2 ]]; then
+            docker run --rm --network none --entrypoint ./node_modules/.bin/tsx "$image" \
+              pbos/tools/mb03-sign-mission.ts --preview-plan-ready | \
+              jq -e '.operatorPublicKeySha256 == "44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a"' >/dev/null
+          fi
           docker push "$image"
           digest="$(gcloud artifacts docker images describe "$image" --format='value(image_summary.digest)')"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           pinned="$repo/mb03-playbook-controller@$digest"
           echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
           echo "- Immutable controller image: $pinned" >> "$GITHUB_STEP_SUMMARY"
+      - name: Activate reviewed staging operator key on the current recovery job (no execution)
+        if: inputs.confirm_staging_only == 'ROTATE-STAGING-OPERATOR-V2'
+        env:
+          IMAGE: ${{ steps.image.outputs.pinned }}
+        run: |
+          set -euo pipefail
+          python3 containers/mb03-controller/rotate-operator-trust.py "$IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Render and validate signed-job manifest (no execution)
+        if: inputs.confirm_staging_only == 'DEPLOY-SIGNED-CONTROLLER-STAGING'
         env:
           IMAGE: ${{ steps.image.outputs.pinned }}
         shell: bash
@@ -148,6 +174,7 @@ jobs:
           cp "$manifest" "$RUNNER_TEMP/mb03-signed-job-reviewed.yaml"
           echo "- Manifest rendered and validated; no Cloud Run execution" >> "$GITHUB_STEP_SUMMARY"
       - name: Replace signed controller job after protected approval
+        if: inputs.confirm_staging_only == 'DEPLOY-SIGNED-CONTROLLER-STAGING'
         shell: bash
         run: |
           set -euo pipefail
@@ -170,6 +197,7 @@ jobs:
           NODE
           echo "- Signed controller job replaced and read back; no mission executed" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload reviewed manifest evidence
+        if: inputs.confirm_staging_only == 'DEPLOY-SIGNED-CONTROLLER-STAGING'
         uses: actions/upload-artifact@v4
         with:
           name: mb03-signed-controller-manifest-${{ github.sha }}

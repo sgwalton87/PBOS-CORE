@@ -30,7 +30,7 @@ export function makeUnsignedMissionPayload(missionId: keyof typeof MISSIONS, ope
 }
 
 export const recoveryPublicationBase = "c556c418ec453a866cbec266922f394edeab6fb6";
-export const recoveryKeyFingerprint = "db04246cbc743ba2c75652de473ea3aba8e558f954826dd6e30d8bd0425bcff0";
+export const recoveryKeyFingerprint = "44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a";
 export const recoveryLineage = Object.freeze({
   missionId: interruptedPlan.missionId, repository: REPOSITORY, commit: SOURCE,
   operatorId: "viveca-walton", scope: MISSIONS["MB03-MISSION-001"]
@@ -91,6 +91,13 @@ async function hidden(prompt: string): Promise<string> {
   });
 }
 
+export function assertRegisteredStagingKey(publicPem: string): void {
+  const key = createPublicKey(publicPem);
+  if (key.asymmetricKeyType !== "ed25519" ||
+      createHash("sha256").update(key.export({ type: "spki", format: "der" })).digest("hex") !== recoveryKeyFingerprint)
+    throw Error("RECOVERY_PUBLIC_KEY_PIN");
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === "--preview-plan-ready") {
@@ -102,15 +109,10 @@ async function main(): Promise<void> {
   const [missionId, operatorId, privatePath, publicPath] = args;
   if (args.length !== 4 || !Object.hasOwn(MISSIONS, missionId) || !operatorId || !privatePath || !publicPath)
     throw Error("Expected a supported mission, operator ID, private-key path and public-key path.");
-  if (recovery && (missionId !== recoveryLineage.missionId || operatorId !== recoveryLineage.operatorId)) throw Error("RECOVERY_OPERATOR_OR_MISSION");
+  if (operatorId !== recoveryLineage.operatorId || (recovery && missionId !== recoveryLineage.missionId)) throw Error("RECOVERY_OPERATOR_OR_MISSION");
   if (!input.isTTY || !output.isTTY) throw Error("Signing requires the custodian's interactive terminal.");
   const publicPem = readProtected(publicPath).toString("utf8");
-  if (recovery) {
-    const key = createPublicKey(publicPem);
-    if (key.asymmetricKeyType !== "ed25519" ||
-        createHash("sha256").update(key.export({ type: "spki", format: "der" })).digest("hex") !== recoveryKeyFingerprint)
-      throw Error("RECOVERY_PUBLIC_KEY_PIN");
-  }
+  assertRegisteredStagingKey(publicPem);
   const id = missionId as keyof typeof MISSIONS;
   const payload = recovery ? makeRecoveryPayload() : makeUnsignedMissionPayload(id, operatorId);
   console.error(JSON.stringify({ reviewRequired: true, ...MISSIONS[id], ...(recovery ? recoveryPreview() : {}), ...payload }, null, 2));

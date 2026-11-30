@@ -1,12 +1,19 @@
 import { generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { makeUnsignedMissionPayload, signMissionPayload, makeRecoveryPayload, signRecoveryPayload, recoveryPreview, recoveryLineage } from "../mb03-sign-mission";
+import { assertRegisteredStagingKey, makeUnsignedMissionPayload, signMissionPayload, makeRecoveryPayload, signRecoveryPayload, recoveryPreview, recoveryLineage } from "../mb03-sign-mission";
 import { verifyHostedMissionApproval, verifyPlanReadyRecoveryApproval } from "../../production-runtime/hosted-signed-mission-approval";
 
 describe("MB-03 custodian signer", () => {
   const keys = generateKeyPairSync("ed25519");
   const privatePem = Buffer.from(keys.privateKey.export({ format: "pem", type: "pkcs8" }) as string);
   const publicPem = keys.publicKey.export({ format: "pem", type: "spki" }).toString();
+  it("checks the registered replacement PEM before prompting for a mission signature", () => {
+    const reviewed = readFileSync("docs/reviews/mb03-staging-signer-rotation-20261130/public.pem", "utf8");
+    expect(() => assertRegisteredStagingKey(reviewed)).not.toThrow();
+    expect(() => assertRegisteredStagingKey(publicPem)).toThrow("RECOVERY_PUBLIC_KEY_PIN");
+    expect(recoveryPreview().operatorPublicKeySha256).toBe("44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a");
+  });
   it.each(["MB03-MISSION-001", "MB03-MISSION-002"] as const)("signs and verifies %s", missionId => {
     const payload = makeUnsignedMissionPayload(missionId, "viveca-walton", new Date("2026-11-24T20:00:00.000Z"), "11111111-1111-4111-8111-111111111111");
     const envelope = signMissionPayload(payload, privatePem, "", publicPem);
