@@ -17,13 +17,16 @@ readiness = runpy.run_path(str(HERE / "writer-readiness.py"))
 request_cloud = readiness["common"]["cloud_request"]
 JOB = readiness["SIGNED_PATH"]
 APPROVAL = "mb03-mission-001-recovery-approval"
-APPROVAL_VERSION = "1"
-# Deployment 46466091550. Cloud Run may resolve the registry index to its Linux AMD64 child.
-GENERATION = 36
+APPROVAL_VERSION = "2"
+# Deployment 46512436335. Cloud Run may resolve the registry index to its Linux AMD64 child.
+GENERATION = 37
+EXECUTIONS = 30
+LAST_SIGNED = promotion["JOB"] + "-pkp4j"
+PACKAGE_EXECUTION = readiness["JOB"] + "-5jh5m"
 CONTROLLER = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:"
-IMAGE = CONTROLLER + "e69e8837cd457b05f5ab6eac79d9e541c46c7caec1d333c61e8699dfc1a294f5"
-AMD64_IMAGE = CONTROLLER + "400d40bfb583739135d99616175150fc0be7fbf31c9ceb8e424ea59a388462e1"
-SPEC_HASH = "adfb123dd93e3455332cd97260252d07cc5f3d7b72c9d671968bba9277efda88"
+IMAGE = CONTROLLER + "a680b7df4db897f27378f0d5ff17790a357e4878dcafa2066d3f42bdad26d7bf"
+AMD64_IMAGE = CONTROLLER + "36b9dc179dcb1e32792a7cfb24dd28de390330ef4b8ac874631d7054c2d9d56e"
+SPEC_HASH = "36fe2fd7a95a1c0fbae9d13b05ddecee83efdabaa12cacffa68b595feeb981a4"
 PIN = "f634c6a2-57ca-41f2-8f02-1975ac8f7ef2"
 DIGEST = "d4335325a0aad6bad5e6327e03a6f5ebed26562a41b4950c4b4b55e1873401e1"
 BASE = "c556c418ec453a866cbec266922f394edeab6fb6"
@@ -35,7 +38,7 @@ NAME = "Recover interrupted Mission 001 once"
 
 def checked_writer_version(version):
     require(isinstance(version, str) and re.fullmatch(r"[1-9][0-9]{0,18}", version)
-            and int(version) >= 7, "Expected an explicitly approved writer version after retired version 6")
+            and int(version) >= 8, "Expected an explicitly approved writer version after retired version 7")
     return version
 
 
@@ -53,17 +56,37 @@ def approved(bound):
 
 def baseline(request, version):
     v1 = request("GET", promotion["ENDPOINT"])
-    promotion["lifecycle"](v1, GENERATION)
+    promotion["package_lifecycle"](v1, GENERATION)
     raw = json.dumps(v1["spec"], sort_keys=True, separators=(",", ":")).encode()
     require(hashlib.sha256(raw).hexdigest() == SPEC_HASH, "Effective signed job spec changed")
     job = request("GET", JOB)
     require(not job.get("reconciling"), "Signed job is reconciling")
     # Also verifies UID, generation, image, mode, previous execution and empty permanent bindings.
-    preview = promotion["writer_validation_request"](job, checked_writer_version(version), generation=GENERATION, image=IMAGE)
+    preview = promotion["writer_validation_request"](job, checked_writer_version(version), generation=GENERATION, image=IMAGE,
+                                                      executions=EXECUTIONS, previous=LAST_SIGNED)
     override, = preview["overrides"]["containerOverrides"]
     override["env"].append({"name": "PBOS_RECOVERY_APPROVAL_JSON", "valueSource": {"secretKeyRef": {
         "secret": APPROVAL, "version": APPROVAL_VERSION}}})
     return {"etag": preview["etag"], "overrides": preview["overrides"]}
+
+
+def verified_readiness_receipts(request, receipt):
+    common = readiness["common"]
+    package = common["load_manifest"](HERE.parents[1] / "infra/mb03/job.recovery-package.review-only.yaml")
+    package_spec = package["spec"]["template"]["spec"]["template"]["spec"]
+    job = request("GET", readiness["V2"])
+    require(job["uid"] == readiness["UID"] and int(job["generation"]) == int(job["observedGeneration"]) == 6
+            and not job.get("reconciling") and job["terminalCondition"]["state"] == "CONDITION_SUCCEEDED"
+            and int(job["template"]["taskCount"]) == 1 and readiness["history"](job) == (7, PACKAGE_EXECUTION),
+            "Readiness package verification history changed")
+    common["verify_task_bindings"](job["template"]["template"], package_spec)
+    package_task = readiness["completed_task"](PACKAGE_EXECUTION, request)
+    common["verify_task_bindings"](package_task, package_spec, executed=True)
+    writer = readiness["COMPLETED_WRITER"]
+    _, writer_spec = readiness["manifest_for_review"](readiness["MANIFEST"], readiness["MANIFEST_SHA"])
+    readiness["verify_task"](readiness["completed_task"](writer, request), writer_spec, "5")
+    return {"priorWriterReceipt": receipt(writer, readiness["writer_receipt"](writer)),
+            "packageReceipt": receipt(PACKAGE_EXECUTION, common["RECOVERY_RECEIPT"])}
 
 
 def live_ticket(bound, start, now, api):
@@ -108,7 +131,7 @@ def submit(bound, start, request, api, now=time.time, pause=time.sleep):
             require("error" not in op and isinstance(resource, str) and re.fullmatch(
                 readiness["common"]["LOCATION_PATTERN"] + "/jobs/" + promotion["JOB"] +
                 "/executions/" + promotion["JOB"] + "-[a-z0-9]+", resource)
-                and resource.split("/")[-1] != promotion["PREVIOUS"], "Reconcile the existing execution")
+                and resource.split("/")[-1] not in (LAST_SIGNED, promotion["PREVIOUS"]), "Reconcile the existing execution")
             return resource
         pause(4)
     raise ValueError("Confirmation window closed before submission")
@@ -142,7 +165,7 @@ def observe(resource, request, version, pause=time.sleep):
             verify_executed_refs(info["template"], version)
             current = request("GET", JOB)
             require(current["uid"] == promotion["UID"] and int(current["generation"]) == int(current["observedGeneration"]) == GENERATION and
-                    readiness["history"](current) == (30, resource.split("/")[-1]), "Execution history changed")
+                    readiness["history"](current) == (EXECUTIONS + 1, resource.split("/")[-1]), "Execution history changed")
             print("Single task completed; draft, receipts and independent certification still require verification.")
             return
         pause(5)
@@ -157,11 +180,9 @@ if __name__ == "__main__":
         perms = {"run.jobs.runWithOverrides", "run.executions.get"}
         result = request_cloud("POST", JOB + ":testIamPermissions", {"permissions": sorted(perms)})
         require(perms.issubset(result.get("permissions", [])), "Missing protected caller permissions")
-        _, spec = readiness["manifest_for_review"](readiness["MANIFEST"], readiness["MANIFEST_SHA"])
-        receipt = readiness["inspect_completed"](spec, request_cloud, readiness["scoped_receipt"],
-                                                 signed_generation=GENERATION)
-        print(json.dumps({"status": "RECOVERY_HANDOFF_PREFLIGHT_PASSED", "priorWriterReceipt": receipt,
-                          "signedGeneration": GENERATION, "executionsBefore": 29, "missionSubmitted": False}))
+        receipts = verified_readiness_receipts(request_cloud, readiness["scoped_receipt"])
+        print(json.dumps({"status": "RECOVERY_HANDOFF_PREFLIGHT_PASSED", **receipts,
+                          "signedGeneration": GENERATION, "executionsBefore": EXECUTIONS, "missionSubmitted": False}))
     elif mode == "handoff":
         bound = binding(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_SHA"], version)
         require(os.environ["GITHUB_RUN_ATTEMPT"] == "1", "Repeated protected run")

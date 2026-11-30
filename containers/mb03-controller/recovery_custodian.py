@@ -59,7 +59,7 @@ class RecoveryCustody:
             require(path.is_absolute() and path.resolve(strict=True) == path and stat.S_ISREG(meta.st_mode)
                     and meta.st_uid == os.getuid() and not meta.st_mode & 0o077 and 0 < meta.st_size <= 65536,
                     "Protected signer path or permissions differ")
-        require(writer.cloud(["secrets", "versions", "list", h.APPROVAL]) == [], "Approval inventory changed")
+        writer.disabled_predecessors(h.APPROVAL_VERSION, h.APPROVAL, RESOURCE)
         access = writer.preflight_access_token()
         needs = {"secretmanager.versions." + verb for verb in ("list", "get", "add", "disable")}
         status, iam = writer.request("secretmanager.googleapis.com", "/v1/projects/" + writer.PROJECT +
@@ -94,7 +94,7 @@ class RecoveryCustody:
                 "Owner did not confirm this nonce")
         require(timestamp(payload["expiresAt"]) >= time.time() + 680 and h.approved(bound),
                 "Handoff too late; do not submit")
-        require(writer.cloud(["secrets", "versions", "list", h.APPROVAL]) == [], "Approval slot already used")
+        writer.disabled_predecessors(h.APPROVAL_VERSION, h.APPROVAL, RESOURCE)
         self.add_sent = True
         status, result = writer.request("secretmanager.googleapis.com", "/v1/projects/" + writer.PROJECT +
                                         "/secrets/" + h.APPROVAL + ":addVersion", "POST", access,

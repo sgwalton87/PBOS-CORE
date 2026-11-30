@@ -152,10 +152,9 @@ def probe(spec, version, request, receipt, confirm_grant, pause=time.sleep):
     return inspect_execution(spec, version, resource.split("/")[-1], request, receipt, pause)
 
 
-def inspect_execution(spec, version, execution, request, receipt, pause=time.sleep, *, signed_generation=35):
+def completed_task(execution, request, pause=time.sleep):
     require(re.fullmatch(re.escape(JOB) + "-[a-z0-9]+", execution), "Unexpected readiness execution ID")
     resource = V2[4:] + "/executions/" + execution
-    require(execution != PREVIOUS and (version == "4" or execution != FAILED_START), "Old execution returned")
     print("Readiness execution:", execution, flush=True)
     for _ in range(100):
         result = request("GET", "/v2/" + resource)
@@ -169,14 +168,22 @@ def inspect_execution(spec, version, execution, request, receipt, pause=time.sle
             break
         pause(3)
     require(result.get("completionTime") and int(result.get("succeededCount", 0)) == 1, "Missing successful task")
-    verify_task(result["template"], spec, version)
+    return result["template"]
+
+
+def writer_receipt(execution):
+    return {"status": "RECOVERY_WRITER_GRANT_VERIFIED", "execution": execution, "missionId": "MB03-MISSION-001",
+            "sourceSha": common["SOURCE"], "repository": "sgwalton87/playbook-platform", "missionExecutionAuthorized": False}
+
+
+def inspect_execution(spec, version, execution, request, receipt, pause=time.sleep, *, signed_generation=35):
+    require(execution != PREVIOUS and (version == "4" or execution != FAILED_START), "Old execution returned")
+    verify_task(completed_task(execution, request, pause), spec, version)
     current = request("GET", V2)
     ready(current, spec)
     require(history(current) == (5 if version == "4" else 6, execution), "Readiness execution history mismatch")
     signed_unchanged(request, signed_generation)
-    expected = {"status": "RECOVERY_WRITER_GRANT_VERIFIED", "execution": execution, "missionId": "MB03-MISSION-001",
-                "sourceSha": common["SOURCE"], "repository": "sgwalton87/playbook-platform", "missionExecutionAuthorized": False}
-    return receipt(execution, expected)
+    return receipt(execution, writer_receipt(execution))
 
 
 if __name__ == "__main__":
