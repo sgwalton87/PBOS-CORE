@@ -1,5 +1,5 @@
 import { originalPlanReadyPublicKey } from "./hosted-plan-ready-inspection";
-import { hostname } from "node:os";
+import { disposableLeaseHost } from "./disposable-lease-host";
 import type { HostedExecutionDependencies, HostedExecutionLease } from "./hosted-approved-mission";
 import {
     verifyHostedMissionApproval, verifyPlanReadyRecoveryApproval, type PlanReadyRecoveryAuthorization,
@@ -133,7 +133,7 @@ export class ProductionMissionRunner {
             if (historical?.runId !== pin.runId || historical.status !== "STALE" || historical.releaseMethod !== "RECOVERED" ||
                 historical.actorId !== run.actorId || historical.commit !== pin.commit || historical.repository !== run.repository ||
                 historical.branch !== scope.branch || leases.length !== 1 || lease.runId !== pin.runId || lease.actorId !== run.actorId ||
-                lease.commit !== pin.commit || lease.branch !== request.branch || lease.host !== hostname() ||
+                lease.commit !== pin.commit || lease.branch !== request.branch || lease.host !== disposableLeaseHost() ||
                 lease.processId !== process.pid || !(Date.parse(lease.expiresAt) > Date.now()) ||
                 !prior || prior.previousLeaseId !== pin.oldLeaseId || prior.previousStateGeneration !== pin.stateGeneration ||
                 prior.previousLockGeneration !== pin.lockGeneration || prior.previousStateSha256 !== pin.stateSha256 ||

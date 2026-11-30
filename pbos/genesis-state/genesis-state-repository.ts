@@ -8,6 +8,7 @@ import { JsonStateStore } from "./json-state-store";
 import { lstatSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { hostname } from "node:os";
+import { disposableLeaseHost } from "../production-runtime/disposable-lease-host";
 import { createHash, randomUUID } from "node:crypto";
 import { DISPOSABLE_EVIDENCE_STAGES, TERMINAL_PRODUCTION_STATUSES } from "../production-runtime/contracts";
 import type { RemediationRun } from "../validation-automation/contracts";
@@ -234,7 +235,7 @@ export class GenesisStateRepository {
             }
             if (stage === "BUILD") {
                 const lease = state.executionLeases?.find(item => item.runId === runId && item.status === "ACTIVE");
-                if (!lease || lease.leaseId !== fence || lease.host !== hostname() || lease.processId !== process.pid ||
+                if (!lease || lease.leaseId !== fence || lease.host !== disposableLeaseHost() || lease.processId !== process.pid ||
                     run.status !== "RUNNING" || !(Date.parse(lease.expiresAt) > Date.now())) {
                     throw new Error("BUILD evidence rejected by the active execution fence.");
                 }

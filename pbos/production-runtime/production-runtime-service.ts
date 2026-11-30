@@ -1,4 +1,5 @@
 import { hostname } from "os";
+import { disposableLeaseHost } from "./disposable-lease-host";
 import { randomUUID } from "crypto";
 import { GenesisStateRepository } from "../genesis-state";
 import { ApplicationAcceptanceEvidence, ApplicationDeliveryProof, DisposableProductionAttempt, ExecutionLease, FunctionalAcceptancePlan, MissionControlApplicationPreview, MissionControlSnapshot, MissionQueueItem,
@@ -72,7 +73,7 @@ export class ProductionRuntimeService {
     }
 
     checkpointDisposableWorker(runId: string, phase: "started" | "finished"): void {
-        this.state.markDisposableWorker(runId, phase, hostname(), process.pid, this.now());
+        this.state.markDisposableWorker(runId, phase, disposableLeaseHost(), process.pid, this.now());
     }
 
     transition(runId: string, status: ProductionStatus, summary: string, payload: Readonly<Record<string, unknown>> = {}): ProductionRun {
@@ -144,7 +145,7 @@ export class ProductionRuntimeService {
         const run = this.requireRun(runId); const timestamp = this.now().toISOString();
         if (run.disposableAttempt) {
             const now = this.now();
-            return this.state.renewDisposableLease(runId, hostname(), process.pid, now,
+            return this.state.renewDisposableLease(runId, disposableLeaseHost(), process.pid, now,
                 new Date(now.getTime() + this.leaseTtlMs).toISOString(), fence);
         }
         const updated = { ...run, lastHeartbeatAt: timestamp };
@@ -960,7 +961,7 @@ export class ProductionRuntimeService {
 
     private newLease(run: ProductionRun): ExecutionLease {
         const timestamp = this.now().toISOString();
-        return { leaseId: randomUUID(), runId: run.runId, processId: process.pid, host: hostname(), actorId: run.actorId,
+        return { leaseId: randomUUID(), runId: run.runId, processId: process.pid, host: run.disposableAttempt ? disposableLeaseHost() : hostname(), actorId: run.actorId,
             acquiredAt: timestamp, lastRenewedAt: timestamp, expiresAt: new Date(this.now().getTime() + this.leaseTtlMs).toISOString(),
             scope: `repository:${run.repository}`, repository: run.repository, branch: run.currentBranch, commit: run.currentCommit, status: "ACTIVE" };
     }

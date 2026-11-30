@@ -8,6 +8,7 @@
  *
  * Never initializes state, signs approvals, creates cloud resources, or deploys.
  */
+import { signedControllerJob as CANONICAL_WORKER_JOB } from "../production-runtime/disposable-lease-host";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
@@ -68,7 +69,6 @@ const READINESS_REQUIRED = REQUIRED.filter(name => ![
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const SHA40 = /^[a-f0-9]{40}$/;
-const CANONICAL_WORKER_JOB = "pbos-mb03-playbook-codex";
 const CANONICAL_READINESS_JOB = "pbos-mb03-playbook-readiness";
 const JOURNAL_BUCKET = "pbos-genesis-staging-mb03-dispatch-journal";
 
