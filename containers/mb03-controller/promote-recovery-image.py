@@ -16,8 +16,9 @@ BASE_SHA = "68247231cff68c5315aeef2e950615fd9bbab25f69b1c8fb8e67a2f6e013e285"
 MANIFEST_SHA = "816503c657ac78460ea753a96b976eb6fbe03020b4d1148fc962852932fbb5f6"
 LIVE_SPEC_SHA = "c4783f9e5034b3cc1ac45490a5456ff5c099a22537892f946ceb89a764ee42b8"
 IMAGE = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:f6615396a91ec24df159f19d0c5a6d9c450bb52e0d28467b991d09d24564b296"
-PACKAGE_BASELINE_SHA = "adfb123dd93e3455332cd97260252d07cc5f3d7b72c9d671968bba9277efda88"
-PACKAGE_MANIFEST_SHA = "6a6ce6c0efbdba560c13b318b8fc95d61e2756cf5e9ad078c88835f8b6eebc4b"
+PACKAGE_BASELINE_SHA = "36fe2fd7a95a1c0fbae9d13b05ddecee83efdabaa12cacffa68b595feeb981a4"
+PACKAGE_MANIFEST_SHA = "49e2e6f75ac2b362577339aa012b96f7be589c03f3a4a45c1811d8e802d5f390"
+PACKAGE_IMAGE = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:c743c6acaf42d0db6562900b6290b261794dae2a364c1895f929f03a15801971"
 JOB = "pbos-mb03-playbook-codex"
 UID = "573e3868-7259-4621-bae3-329ebbb44079"
 PREVIOUS = JOB + "-zt4pd"
@@ -101,20 +102,18 @@ def package_lifecycle(job, generation):
             and meta.get("resourceVersion") and int(meta["generation"]) == generation
             and int(status["observedGeneration"]) == generation, "Signed job identity or generation changed")
     last = status["latestCreatedExecution"]
-    require(int(status["executionCount"]) == 30 and last["name"] == JOB + "-pkp4j"
+    require(int(status["executionCount"]) == 31 and last["name"] == JOB + "-22slb"
             and last["completionStatus"] == "EXECUTION_FAILED", "Signed execution history changed")
     ready, = [condition for condition in status["conditions"] if condition["type"] == "Ready"]
     require(ready.get("status") == "True", "Signed job is not ready")
 
 
 def package_manifest(live):
-    package_lifecycle(live, 36)
+    package_lifecycle(live, 37)
     spec = copy.deepcopy(live["spec"])
     baseline = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()
     require(hashlib.sha256(baseline).hexdigest() == PACKAGE_BASELINE_SHA, "Signed job spec drift")
-    verifier = runpy.run_path(str(HERE / "verify-existing-readiness.py"))
-    readiness = verifier["load_manifest"](BASE.with_name("job.recovery-package.review-only.yaml"))
-    container(spec)["image"] = container(readiness["spec"])["image"]
+    container(spec)["image"] = PACKAGE_IMAGE
     manifest = {"apiVersion": "run.googleapis.com/v1", "kind": "Job", "metadata": {"name": JOB}, "spec": spec}
     encoded = (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode()
     require(hashlib.sha256(encoded).hexdigest() == PACKAGE_MANIFEST_SHA, "Image-only manifest digest mismatch")
@@ -125,7 +124,7 @@ def promote_package(mode, request, pause=time.sleep):
     require(mode in ("--preview", "--apply"), "Unknown rollout mode")
     live = request("GET", ENDPOINT)
     manifest = package_manifest(live)
-    return apply_reviewed(mode, request, pause, live, manifest, effective_spec(manifest["spec"]), package_lifecycle, 36)
+    return apply_reviewed(mode, request, pause, live, manifest, effective_spec(manifest["spec"]), package_lifecycle, 37)
 
 
 def apply_reviewed(mode, request, pause, live, manifest, expected, check_lifecycle, generation):

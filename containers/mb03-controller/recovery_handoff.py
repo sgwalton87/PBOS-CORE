@@ -17,16 +17,16 @@ readiness = runpy.run_path(str(HERE / "writer-readiness.py"))
 request_cloud = readiness["common"]["cloud_request"]
 JOB = readiness["SIGNED_PATH"]
 APPROVAL = "mb03-mission-001-recovery-approval"
-APPROVAL_VERSION = "2"
-# Deployment 46512436335. Cloud Run may resolve the registry index to its Linux AMD64 child.
-GENERATION = 37
-EXECUTIONS = 30
-LAST_SIGNED = promotion["JOB"] + "-pkp4j"
+APPROVAL_VERSION = "3"
+# Image publication 46522607209. Verify the rollout before accepting a handoff.
+GENERATION = 38
+EXECUTIONS = 31
+LAST_SIGNED = promotion["JOB"] + "-22slb"
 PACKAGE_EXECUTION = readiness["JOB"] + "-5jh5m"
 CONTROLLER = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:"
-IMAGE = CONTROLLER + "a680b7df4db897f27378f0d5ff17790a357e4878dcafa2066d3f42bdad26d7bf"
-AMD64_IMAGE = CONTROLLER + "36b9dc179dcb1e32792a7cfb24dd28de390330ef4b8ac874631d7054c2d9d56e"
-SPEC_HASH = "36fe2fd7a95a1c0fbae9d13b05ddecee83efdabaa12cacffa68b595feeb981a4"
+IMAGE = promotion["PACKAGE_IMAGE"]
+AMD64_IMAGE = CONTROLLER + "799576a1036371428e3beb5867dc0316ffd1be989e5202648d40ffe28e81865c"
+SPEC_HASH = "a6835b2bea93cb8a89f40df553392cd9fbdeba04fe8a9e8a0212742d383918f9"
 PIN = "f634c6a2-57ca-41f2-8f02-1975ac8f7ef2"
 DIGEST = "d4335325a0aad6bad5e6327e03a6f5ebed26562a41b4950c4b4b55e1873401e1"
 BASE = "c556c418ec453a866cbec266922f394edeab6fb6"
@@ -38,7 +38,7 @@ NAME = "Recover interrupted Mission 001 once"
 
 def checked_writer_version(version):
     require(isinstance(version, str) and re.fullmatch(r"[1-9][0-9]{0,18}", version)
-            and int(version) >= 8, "Expected an explicitly approved writer version after retired version 7")
+            and int(version) >= 9, "Expected an explicitly approved writer version after retired version 8")
     return version
 
 
