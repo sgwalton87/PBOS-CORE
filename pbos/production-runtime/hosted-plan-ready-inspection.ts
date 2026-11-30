@@ -1,6 +1,6 @@
 import { inspectPlanReadyCheckpoint, preparePlanReadyLeaseHandoff, type PlanReadyHandoff } from "./plan-ready-lease-handoff";
 import { isDeepStrictEqual } from "node:util";
-import { hostname } from "node:os";
+import { hostedLeaseHost, signedControllerJob } from "./disposable-lease-host";
 import type { ProductionRun } from "./contracts";
 import type { HostedExecutionLease } from "./hosted-approved-mission";
 import type { NeonLeaseSql } from "./neon-fenced-lease-provider";
@@ -26,7 +26,7 @@ MCowBQYDK2VwAyEA5vfqXy6ITxCLla7GgUMOdGSCsusHyzPJl95hd98E8WA=
 -----END PUBLIC KEY-----`;
 }
 
-const job = "pbos-mb03-playbook-codex";
+const job = signedControllerJob;
 const execution = `projects/pbos-genesis-staging/locations/us-west1/jobs/${job}/executions/${job}-2bffn`;
 const originalExecution = { name: execution, uid: "df196491-571b-4f36-a68e-d960c4f990f4" };
 export const reviewedRecovery = Object.freeze({ pin: interruptedPlan, execution: Object.freeze(originalExecution) });
@@ -112,6 +112,6 @@ export async function prepareHostedPlanReadyHandoff(deps: RecoveryReads, fence: 
     if (inspectPackage) await inspectPackage(inspectPlanReadyCheckpoint(state.bytes, pin, new Date()).run);
     const now = new Date();
     return preparePlanReadyLeaseHandoff(state.bytes, pin, {
-        host: hostname(), pid: process.pid, now, expiresAt: new Date(now.getTime() + 30_000), fence
+        host: hostedLeaseHost(review.execution.name), pid: process.pid, now, expiresAt: new Date(now.getTime() + 30_000), fence
     }, { terminatedController: true, journal: "absent", checkpointCount: 0, consumedNonce: pin.nonce, fenceCurrent: true });
 }

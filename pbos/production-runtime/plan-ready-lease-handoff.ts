@@ -69,9 +69,11 @@ export function preparePlanReadyLeaseHandoff(bytes: string, pin: PlanReadyHandof
         evidence.consumedNonce !== pin.nonce || evidence.fenceCurrent !== true) throw Error("RECOVERY_EXTERNAL_EVIDENCE");
     const { snapshot, run, old, digest } = inspectPlanReadyCheckpoint(bytes, pin, owner.now);
     if (owner.fence.resource !== "pbos:mission:" + pin.repository + ":" + pin.missionId ||
-        owner.fence.fencingToken < 1n || !owner.fence.ownerId || !owner.host || (owner.host === old.host && owner.pid === old.processId) ||
-        !Number.isSafeInteger(owner.pid) || owner.pid < 1 || !(owner.expiresAt > owner.now) ||
-        owner.expiresAt.getTime() - owner.now.getTime() > 300_000) throw Error("RECOVERY_NEW_LEASE");
+        owner.fence.fencingToken < 1n || !owner.fence.ownerId) throw Error("RECOVERY_NEW_LEASE_FENCE");
+    if (!owner.host || !Number.isSafeInteger(owner.pid) || owner.pid < 1) throw Error("RECOVERY_NEW_LEASE_PROCESS");
+    if (owner.host === old.host && owner.pid === old.processId) throw Error("RECOVERY_NEW_LEASE_SAME_PROCESS");
+    const lifetime = owner.expiresAt.getTime() - owner.now.getTime();
+    if (!Number.isFinite(lifetime) || lifetime <= 0 || lifetime > 300_000) throw Error("RECOVERY_NEW_LEASE_LIFETIME");
     const acquiredAt = owner.now.toISOString();
     const next: ExecutionLease = {
         runId: run.runId, leaseId: randomUUID(), actorId: old.actorId, scope: old.scope, repository: old.repository,

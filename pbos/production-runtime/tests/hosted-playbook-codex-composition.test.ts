@@ -32,6 +32,7 @@ import { runHostedApprovedMission, type HostedExecutionDependencies } from "../h
 
 const temporary: string[] = [];
 afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     vi.useRealTimers();
     for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true });
@@ -316,7 +317,39 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         reads.journal.assertUnreserved.mockRejectedValueOnce(Error("RECOVERY_DISPATCH_RESERVED"));
         await expect(prepareHostedPlanReadyHandoff(reads, owner.fence, review)).rejects.toThrow("RECOVERY_DISPATCH_RESERVED");
         expect(scratch.http.mock.calls.every(([, options]) => options.method === "GET")).toBe(true);
+        vi.stubEnv("CLOUD_RUN_JOB", "pbos-mb03-playbook-codex");
+        vi.stubEnv("CLOUD_RUN_TASK_COUNT", "1");
+        vi.stubEnv("CLOUD_RUN_TASK_INDEX", "0");
+        vi.stubEnv("CLOUD_RUN_TASK_ATTEMPT", "0");
+        vi.stubEnv("CLOUD_RUN_EXECUTION", "pbos-mb03-playbook-codex-fixture");
+        await expect(prepareHostedPlanReadyHandoff(reads, owner.fence, review)).rejects.toThrow("RECOVERY_SAME_EXECUTION");
+        vi.stubEnv("CLOUD_RUN_EXECUTION", "another-job-123");
+        await expect(prepareHostedPlanReadyHandoff(reads, owner.fence, review)).rejects.toThrow("RECOVERY_EXECUTION_IDENTITY");
+        vi.stubEnv("CLOUD_RUN_EXECUTION", "pbos-mb03-playbook-codex-new");
         const prepared = await prepareHostedPlanReadyHandoff(reads, owner.fence, review);
+        expect(prepared.lease.host).toBe("cloud-run:pbos-mb03-playbook-codex-new");
+
+        // Simulate containers reusing both the legacy host and PID, without
+        // changing the interrupted child fixture used by the rest of this test.
+        const collision = JSON.parse(before.toString());
+        collision.executionLeases[0].processId = process.pid;
+        const samePidBytes = JSON.stringify(collision);
+        const samePidPin = { ...pin, stateSha256: createHash("sha256").update(samePidBytes).digest("hex") };
+        expect(() => preparePlanReadyLeaseHandoff(samePidBytes, samePidPin, owner, observations))
+            .toThrow("RECOVERY_NEW_LEASE_SAME_PROCESS");
+        for (const [candidate, reason] of [
+            [{ ...owner, host: "" }, "RECOVERY_NEW_LEASE_PROCESS"],
+            [{ ...owner, fence: { ...owner.fence, fencingToken: 0n } }, "RECOVERY_NEW_LEASE_FENCE"],
+            [{ ...owner, expiresAt: new Date(NaN) }, "RECOVERY_NEW_LEASE_LIFETIME"],
+            [{ ...owner, expiresAt: new Date(+owner.now + 300_001) }, "RECOVERY_NEW_LEASE_LIFETIME"]
+        ] as const) {
+            expect(() => preparePlanReadyLeaseHandoff(before.toString(), pin, candidate, observations)).toThrow(reason);
+        }
+        const reused = await prepareHostedPlanReadyHandoff({ ...reads,
+            readPinnedPair: async () => ({ generation: pin.stateGeneration, bytes: samePidBytes })
+        }, owner.fence, { ...review, pin: samePidPin });
+        expect(reused.lease).toMatchObject({ host: prepared.lease.host, processId: process.pid });
+
         expect(query.mock.lastCall).toEqual([expect.stringContaining("owner_id=$4::uuid AND fencing_token=$5::bigint"),
             [pin.nonce, pin.missionId, owner.fence.resource, owner.fence.ownerId, owner.fence.fencingToken.toString()]]);
         const receipt = await scratch.transfer(prepared.bytes);
@@ -331,7 +364,9 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         expect(recovered.executionLeases()).toEqual([{ ...old, status: "STALE", releaseMethod: "RECOVERED" }, prepared.lease]);
         expect(() => recovered.renewDisposableLease(run.runId, old.host, child.pid!, owner.now,
             owner.expiresAt.toISOString(), old.leaseId)).toThrow(/lost or expired/);
-        expect(recovered.renewDisposableLease(run.runId, owner.host, owner.pid, owner.now,
+        expect(() => recovered.renewDisposableLease(run.runId, old.host, owner.pid, owner.now,
+            owner.expiresAt.toISOString(), prepared.lease.leaseId)).toThrow(/lost or expired/);
+        expect(recovered.renewDisposableLease(run.runId, prepared.lease.host, owner.pid, owner.now,
             owner.expiresAt.toISOString(), prepared.lease.leaseId).runId).toBe(run.runId);
         expect(readFileSync(join(f.root, "nonce.fixture"), "utf8")).toBe(pin.nonce);
         expect(existsSync(join(f.root, "worker-started.fixture"))).toBe(false);
