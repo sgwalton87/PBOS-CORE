@@ -29,18 +29,31 @@ def command(argv, data=None, *, timeout=30):
     return subprocess.check_output(argv, input=data, stderr=subprocess.DEVNULL, timeout=timeout)
 
 
+def preflight_command(argv, label):
+    # Allow for local CLI startup; no retries and no change to any write deadline.
+    try:
+        return command(argv, timeout=90)
+    except subprocess.TimeoutExpired:
+        raise HandoffError(f"{label} timed out after 90 seconds") from None
+    except (OSError, subprocess.CalledProcessError):
+        raise HandoffError(f"{label} unavailable") from None
+
+
+def preflight_access_token():
+    return preflight_command(["gcloud", "auth", "print-access-token"],
+                             "Local staging authentication").decode().strip()
+
+
 def cloud(argv, data=None):
     args = ["gcloud", *argv, "--project=" + PROJECT, "--quiet", "--format=json"]
     if argv[:3] == ["secrets", "versions", "list"] and len(argv) == 4:
-        # Include CLI startup and authentication in the metadata-only deadline.
-        label = "writer" if argv[3] == SECRET else "approval"
+        label = "Writer" if argv[3] == SECRET else "Approval"
+        raw = preflight_command(args, f"{label} secret version inventory")
         try:
-            versions = json.loads(command(args, data, timeout=90))
-        except subprocess.TimeoutExpired:
-            raise HandoffError(f"{label.capitalize()} secret version inventory timed out after 90 seconds") from None
-        except (subprocess.CalledProcessError, OSError, ValueError):
-            raise HandoffError(f"{label.capitalize()} secret version inventory unavailable") from None
-        require(isinstance(versions, list), f"Invalid {label} secret version inventory")
+            versions = json.loads(raw)
+        except ValueError:
+            raise HandoffError(f"Invalid {label.lower()} secret version inventory") from None
+        require(isinstance(versions, list), f"Invalid {label.lower()} secret version inventory")
         return versions
     out = command(args, data)
     return json.loads(out) if out.strip() else None
@@ -116,7 +129,7 @@ def verify_receipt(version):
 def check_writer_access(version):
     require(gh_json("user")["id"] == OWNER_ID, "Expected the authorized GitHub custodian account")
     disabled_predecessors(version)
-    access = command(["gcloud", "auth", "print-access-token"]).decode().strip()
+    access = preflight_access_token()
     needed = {"secretmanager.versions.add", "secretmanager.versions.get",
               "secretmanager.versions.list", "secretmanager.versions.disable"}
     status, iam = request("secretmanager.googleapis.com", "/v1/projects/" + PROJECT + "/secrets/" + SECRET

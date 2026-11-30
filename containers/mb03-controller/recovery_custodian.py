@@ -60,7 +60,7 @@ class RecoveryCustody:
                     and meta.st_uid == os.getuid() and not meta.st_mode & 0o077 and 0 < meta.st_size <= 65536,
                     "Protected signer path or permissions differ")
         require(writer.cloud(["secrets", "versions", "list", h.APPROVAL]) == [], "Approval inventory changed")
-        access = writer.command(["gcloud", "auth", "print-access-token"]).decode().strip()
+        access = writer.preflight_access_token()
         needs = {"secretmanager.versions." + verb for verb in ("list", "get", "add", "disable")}
         status, iam = writer.request("secretmanager.googleapis.com", "/v1/projects/" + writer.PROJECT +
                                      "/secrets/" + h.APPROVAL + ":testIamPermissions", "POST", access,

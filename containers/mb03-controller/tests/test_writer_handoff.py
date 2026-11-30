@@ -58,6 +58,12 @@ class WriterHandoffTests(unittest.TestCase):
                 with patch.object(local, "command", return_value=output), self.assertRaises(h.HandoffError):
                     local.cloud(args)
 
+    def test_authentication_timeout_is_reported_without_secret_values_or_retry(self):
+        with patch.object(local, "command", side_effect=subprocess.TimeoutExpired("secret fixture", 90)) as call:
+            with self.assertRaisesRegex(h.HandoffError, "^Local staging authentication timed out after 90 seconds$"):
+                local.preflight_access_token()
+            call.assert_called_once_with(["gcloud", "auth", "print-access-token"], timeout=90)
+
     def test_secret_mutation_keeps_existing_timeout_and_single_attempt(self):
         with patch.object(subprocess, "check_output", side_effect=subprocess.TimeoutExpired("fixture", 30)) as call:
             with self.assertRaises(subprocess.TimeoutExpired):
