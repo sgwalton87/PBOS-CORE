@@ -12,6 +12,7 @@ import recovery_custodian as custodian
 import writer_handoff as handoff
 
 START = 1796047200
+DEPLOYED_SPEC_HASH = h.SPEC_HASH
 BOUND = h.binding("123", "a" * 40)
 def utc(t):
     return h.datetime.fromtimestamp(t, h.timezone.utc).isoformat()
@@ -25,14 +26,14 @@ def confirmation(**updates):
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
         p = h.promotion
-        self.v1 = {"metadata": {"name": p["JOB"], "uid": p["UID"], "generation": 35, "resourceVersion": "r"},
-                   "spec": {"fixture": 1}, "status": {"observedGeneration": 35, "executionCount": 29,
+        self.v1 = {"metadata": {"name": p["JOB"], "uid": p["UID"], "generation": 36, "resourceVersion": "r"},
+                   "spec": {"fixture": 1}, "status": {"observedGeneration": 36, "executionCount": 29,
                    "latestCreatedExecution": {"name": p["PREVIOUS"], "completionStatus": "EXECUTION_SUCCEEDED"},
                    "conditions": [{"type": "Ready", "status": "True"}]}}
-        self.v2 = {"uid": p["UID"], "generation": 35, "observedGeneration": 35, "etag": "reviewed",
+        self.v2 = {"uid": p["UID"], "generation": 36, "observedGeneration": 36, "etag": "reviewed",
                    "latestCreatedExecution": {"name": p["PREVIOUS"]}, "executionCount": 29,
                    "terminalCondition": {"state": "CONDITION_SUCCEEDED"},
-                   "template": {"template": {"containers": [{"image": p["IMAGE"], "args": ["--recover-plan-ready"],
+                   "template": {"template": {"containers": [{"image": h.IMAGE, "args": ["--recover-plan-ready"],
                                                              "env": [], "name": "controller"}]}}}
         digest = hashlib.sha256(b'{"fixture":1}').hexdigest()
         self.addCleanup(patch.stopall)
@@ -95,20 +96,44 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.posts, [])
 
     def test_live_spec_history_and_generation_drift_block_before_post(self):
-        for target, changes in ((self.v2, {"generation": 36}), (self.v2, {"executionCount":30}),
+        for target, changes in ((self.v1["metadata"], {"generation": 35}), (self.v2, {"generation": 35}), (self.v2, {"executionCount":30}),
                                 (self.v1, {"spec":{"fixture":2}}), (self.v2, {"reconciling":True})):
             with self.subTest(changes=changes), patch.dict(target, changes), self.assertRaises(ValueError):
                 self.submit()
+        self.assertEqual(self.posts, [])
+
+    def test_retired_image_blocks_before_post(self):
+        container, = self.v2["template"]["template"]["containers"]
+        with patch.dict(container, image=h.promotion["IMAGE"]), self.assertRaises(ValueError):
+            self.submit()
         self.assertEqual(self.posts, [])
 
     def test_execution_readback_requires_both_exact_secret_references(self):
         c, = h.baseline(self.cloud)["overrides"]["containerOverrides"]
         c["args"] = ["--recover-plan-ready"]
         task = {"containers":[c], "maxRetries":0}
-        h.verify_executed_refs(task)
+        for image in (h.IMAGE, h.AMD64_IMAGE):
+            c["image"] = image
+            h.verify_executed_refs(task)
+        c["image"] = h.promotion["IMAGE"]
+        with self.assertRaises(handoff.HandoffError):
+            h.verify_executed_refs(task)
+        c["image"] = h.AMD64_IMAGE
         c["env"].pop()
         with self.assertRaises(handoff.HandoffError):
             h.verify_executed_refs(task)
+
+    def test_completion_requires_rotated_controller_and_single_new_execution(self):
+        overrides = h.baseline(self.cloud)["overrides"]["containerOverrides"]
+        container, = overrides
+        container.update(args=["--recover-plan-ready"], image=h.AMD64_IMAGE)
+        completed = {"name": self.execution, "taskCount": 1, "succeededCount": 1, "completionTime": utc(START),
+                     "template": {"containers": overrides, "maxRetries": 0}}
+        current = dict(self.v2, latestCreatedExecution={"name": self.execution}, executionCount=30)
+        h.observe(self.execution, Mock(side_effect=[completed, current]), self.fail)
+        for change in ({"generation": 35}, {"observedGeneration": 35}, {"executionCount": 31}):
+            with self.subTest(change=change), self.assertRaises(handoff.HandoffError):
+                h.observe(self.execution, Mock(side_effect=[completed, dict(current, **change)]), self.fail)
 
     def test_custodian_waits_for_protected_run_and_verified_writer_before_signing(self):
         custody = custodian.RecoveryCustody("unused","unused")
@@ -135,7 +160,7 @@ class RecoveryTests(unittest.TestCase):
         job = workflow.split("\n  recover-mission-001:\n")[1].split("\n  publish-staging-image:\n")[0]
         for required in (h.NAME, h.WAIT, h.PRECHECK, "environment: pbos-genesis-staging",
                          "github.run_attempt == '1'", "github.actor_id == '294628948'", "refs/heads/main",
-                         h.promotion["MANIFEST_SHA"]):
+                         DEPLOYED_SPEC_HASH):
             self.assertIn(required, job)
 
     def test_signer_and_owner_confirm_before_any_approval_is_stored(self):

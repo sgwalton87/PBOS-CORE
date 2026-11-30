@@ -161,7 +161,7 @@ the existing protected staging environment.
 
 ### Paired handoff for the interrupted Mission 001
 
-The staging job stays at generation 35. Its recovery command consumes a fresh
+The protected signer rotation in [run 46466091550](https://github.com/sgwalton87/PBOS-CORE/actions/runs/46466091550) established generation 36 with 29 prior executions. The recovery input pins the effective Cloud Run job spec. Its recovery command consumes a fresh
 writer grant and a fresh recovery approval in the same execution. The single-use
 pair for this handoff is writer version 6 and approval version 1. If either
 slot already exists, stop and reconcile. Neither the operator nor the reviewer
@@ -169,7 +169,7 @@ needs a live signature to review the workflow.
 
 1. After separate live authorization, the owner dispatches the existing controller-image
    workflow on reviewed Core main with `writer_action=recover-mission-001` and
-   `writer_manifest_sha256=816503c657ac78460ea753a96b976eb6fbe03020b4d1148fc962852932fbb5f6`.
+   `writer_manifest_sha256=adfb123dd93e3455332cd97260252d07cc5f3d7b72c9d671968bba9277efda88`.
    Leave other inputs empty. The independent environment reviewer approves that
    particular recovery run. Dispatch and review alone cannot start the Cloud Run task.
 2. On the clean reviewed checkout with locked dependencies installed, the App
