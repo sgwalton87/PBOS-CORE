@@ -59,7 +59,7 @@ on:
         description: Approved writer manifest SHA-256, or the deployed signed job spec SHA-256 for recovery
         type: string
       writer_secret_version:
-        description: Fresh numbered version for check only (never a credential)
+        description: Approved unused writer version for check or recovery (never a credential)
         type: string
 
 permissions:
@@ -222,13 +222,15 @@ jobs:
           python3 -u containers/mb03-controller/writer-readiness.py update "$MANIFEST_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
 
   recover-mission-001:
-    name: Recover interrupted Mission 001 once
+    name: Recover interrupted Mission 001 once / writer ${{ inputs.writer_secret_version }}
+    env:
+      RECOVERY_WRITER_VERSION: ${{ inputs.writer_secret_version }}
     if: >-
       github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
       github.actor_id == '294628948' && github.repository == 'sgwalton87/PBOS-CORE' &&
       github.ref == 'refs/heads/main' && inputs.writer_action == 'recover-mission-001' &&
       inputs.writer_manifest_sha256 == 'adfb123dd93e3455332cd97260252d07cc5f3d7b72c9d671968bba9277efda88' &&
-      !inputs.writer_secret_version && !inputs.publish_image_source_sha && !inputs.readiness_manifest_sha256
+      inputs.writer_secret_version && !inputs.publish_image_source_sha && !inputs.readiness_manifest_sha256
     runs-on: ubuntu-latest
     environment: pbos-genesis-staging
     timeout-minutes: 35

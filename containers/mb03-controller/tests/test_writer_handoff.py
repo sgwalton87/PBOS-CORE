@@ -124,6 +124,18 @@ class WriterHandoffTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"unavailable"):
             confirm()
 
+    def test_ambiguous_disable_is_read_back_without_a_second_write(self):
+        name = local.RESOURCE + "7"
+        for metadata in ({"name": name, "state": "DISABLED"}, {"name": name, "state": "ENABLED"},
+                         {"name": local.RESOURCE + "6", "state": "DISABLED"}):
+            with patch.object(local, "cloud", side_effect=[subprocess.TimeoutExpired("fixture", 30), metadata]) as api:
+                if metadata == {"name": name, "state": "DISABLED"}:
+                    local.disable_verified(local.SECRET, "7", local.RESOURCE)
+                else:
+                    with self.assertRaises(h.HandoffError):
+                        local.disable_verified(local.SECRET, "7", local.RESOURCE)
+                self.assertEqual([c.args[0][2] for c in api.call_args_list], ["disable", "describe"])
+
     def test_scope_mismatch_revokes_before_storage_and_marker_prevents_second_mint(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(local, "KEY", Path(folder)/"fake.pem"), \
              patch.object(local,"gh_json",return_value={"id":h.OWNER_ID}), patch.object(local,"command",return_value=b"test"), \
@@ -143,7 +155,7 @@ class WriterHandoffTests(unittest.TestCase):
         grant = {"token": "offline-fixture", "permissions": local.PERMISSIONS, "repositories": listing,
                  "expires_at": EXPIRY}
         metadata = {"name": local.RESOURCE + "5", "state": "ENABLED"}
-        for outcome in ("success", "failure", "inconclusive", "lost acknowledgement"):
+        for outcome in ("success", "failure", "inconclusive", "lost acknowledgement", "metadata timeout"):
             status_reads = []
             def api(endpoint, *, body=None):
                 if endpoint == "user":
@@ -159,13 +171,22 @@ class WriterHandoffTests(unittest.TestCase):
                 return {"head_sha": BOUND["sha"], "run_attempt": 1, "status": "completed",
                         "conclusion": "failure" if outcome == "failure" else "success"}
 
+            def secret_api(host, path, method, bearer, body=None):
+                if method == "GET":
+                    self.assertEqual(path, "/v1/" + metadata["name"])
+                    if outcome == "metadata timeout":
+                        raise TimeoutError("private-fixture")
+                    return 200, metadata
+                if path.endswith(":addVersion"):
+                    return 200, metadata
+                return 200, body
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as folder, \
                  patch.object(local,"KEY",Path(folder)/"fake.pem"), patch.object(local,"gh_json",side_effect=api), \
                  patch.object(local,"command",return_value=b"fixture"), patch.object(local,"time") as clock, \
                  patch.object(local,"disabled_predecessors"), patch.object(local,"approved_step",return_value=True), \
                  patch.object(local,"wait_for_approval"), patch.object(local,"app_jwt",return_value="fixture"), \
-                 patch.object(local,"request",side_effect=lambda *a:(200, a[-1] if "permissions" in a[-1] else metadata)), \
-                 patch.object(local,"cloud",side_effect=[metadata,{},dict(metadata,state="DISABLED")]) as cloud, \
+                 patch.object(local,"request",side_effect=secret_api), \
+                 patch.object(local,"cloud",side_effect=[{},dict(metadata,state="DISABLED")]) as cloud, \
                  patch.object(local,"github",side_effect=[(201,grant),(200,{"total_count":1,"repositories":listing}),(204,{})]) as github, \
                  patch.object(local,"verify_receipt",side_effect=ValueError("missing receipt") if outcome=="inconclusive" else None) as receipt:
                 clock.time.return_value = NOW
@@ -176,5 +197,8 @@ class WriterHandoffTests(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         local.issue_and_watch(BOUND)
+                if outcome == "metadata timeout":
+                    self.assertEqual(status_reads, [])
+                    receipt.assert_not_called()
                 self.assertEqual([c.args[0] for c in github.call_args_list], ["POST","GET","DELETE"])
-                self.assertEqual([c.args[0][2] for c in cloud.call_args_list], ["describe","disable","describe"])
+                self.assertEqual([c.args[0][2] for c in cloud.call_args_list], ["disable","describe"])

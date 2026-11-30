@@ -55,8 +55,32 @@ def cloud(argv, data=None):
             raise HandoffError(f"Invalid {label.lower()} secret version inventory") from None
         require(isinstance(versions, list), f"Invalid {label.lower()} secret version inventory")
         return versions
+    if argv[:3] == ["secrets", "versions", "describe"]:
+        return json.loads(preflight_command(args, "Secret cleanup metadata"))
     out = command(args, data)
     return json.loads(out) if out.strip() else None
+
+
+def verify_version_state(access, name, expected):
+    # Reuse the authenticated HTTPS path used to store the grant, without accessing its payload.
+    try:
+        status, meta = request("secretmanager.googleapis.com", "/v1/" + name, "GET", access)
+    except (OSError, http.client.HTTPException, ValueError):
+        raise HandoffError("Secret version metadata read was inconclusive") from None
+    require(status == 200 and isinstance(meta, dict) and meta.get("name") == name
+            and meta.get("state") == expected, "Exact secret version state unconfirmed")
+
+
+def disable_verified(secret, version, resource):
+    # A lost acknowledgement may follow a successful disable. Inspect once in either case.
+    try:
+        cloud(["secrets", "versions", "disable", version, "--secret=" + secret])
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    meta = cloud(["secrets", "versions", "describe", version, "--secret=" + secret])
+    require(isinstance(meta, dict) and meta.get("name") == resource + version
+            and meta.get("state") == "DISABLED", "Secret disablement unconfirmed; reconcile exact version")
+    print("Verified disabled " + secret + " version " + version, flush=True)
 
 
 def disabled_predecessors(version):
@@ -135,10 +159,12 @@ def check_writer_access(version):
     status, iam = request("secretmanager.googleapis.com", "/v1/projects/" + PROJECT + "/secrets/" + SECRET
                           + ":testIamPermissions", "POST", access, {"permissions": sorted(needed)})
     require(status == 200 and needed.issubset(iam.get("permissions", [])), "Custodian secret permissions incomplete")
+    return access
 
 
 def issue_and_watch(bound, recovery=None):
     version = bound["version"]
+    print("Checking writer inventory and custody before issuance.", flush=True)
     check_writer_access(version)
     if recovery:
         recovery.preflight()
@@ -150,6 +176,10 @@ def issue_and_watch(bound, recovery=None):
     require(active(bound), "Run no longer accepts a grant")
     # A durable local exclusive marker prevents another issue after cancellation or an ambiguous response.
     marker = KEY.parent / ("writer-check-" + version + ".issued")
+    access = preflight_access_token()
+    if recovery:
+        verify_version_state(access, RESOURCE + str(int(version) - 1), "DISABLED")
+        require(active(bound), "Protected handoff closed during metadata preflight")
     jwt = app_jwt()
     os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     token = None
@@ -170,7 +200,6 @@ def issue_and_watch(bound, recovery=None):
         disabled_predecessors(version)
         require(active(bound), "Protected handoff window has closed")
         # Exactly one add request. Never put grant bytes in argv, environment, files or command output.
-        access = command(["gcloud", "auth", "print-access-token"]).decode().strip()
         payload = base64.b64encode(json.dumps(grant).encode()).decode()
         add_sent = True
         status, saved = request("secretmanager.googleapis.com", "/v1/projects/" + PROJECT + "/secrets/" +
@@ -179,9 +208,9 @@ def issue_and_watch(bound, recovery=None):
                 and saved["name"][len(RESOURCE):].isdigit(), "Secret creation ambiguous; reconcile metadata")
         stored = saved["name"][len(RESOURCE):]
         require(stored == version and saved["state"] == "ENABLED", "Unexpected new secret version")
-        metadata = cloud(["secrets", "versions", "describe", version, "--secret=" + SECRET])
-        require(metadata["name"] == RESOURCE + version and metadata["state"] == "ENABLED"
-                and active(bound), "Grant unavailable or run stopped")
+        print("Writer version " + stored + " created. Checking metadata before handoff.", flush=True)
+        verify_version_state(access, RESOURCE + stored, "ENABLED")
+        require(active(bound), "Protected handoff closed after grant storage")
         if recovery:
             body = recovery.confirm(bound, grant, token)
         else:
@@ -214,10 +243,7 @@ def issue_and_watch(bound, recovery=None):
                 require(status == 204, "Token revocation unconfirmed")
         finally:
             if stored:
-                cloud(["secrets", "versions", "disable", stored, "--secret=" + SECRET])
-                require(cloud(["secrets", "versions", "describe", stored, "--secret=" + SECRET])["state"] == "DISABLED",
-                        "Secret disablement unconfirmed")
-                print("Verified disabled version " + stored, flush=True)
+                disable_verified(SECRET, stored, RESOURCE)
             elif add_sent:
                 print("Check the secret version inventory for an unacknowledged add before any further action.", file=sys.stderr)
 
