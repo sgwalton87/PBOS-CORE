@@ -5,6 +5,8 @@ on:
     paths:
       - .github/workflows/mb03-deploy-signed-controller.yml
       - containers/mb03-controller/promote-recovery-image.py
+      - containers/mb03-controller/validate-writer-reference.py
+      - containers/mb03-controller/tests/test_validate_writer_reference.py
       - containers/mb03-controller/tests/test_promote_recovery_image.py
   workflow_dispatch:
     inputs:
@@ -40,7 +42,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_promote_recovery_image.py -v
+      - run: |
+          python3 -m unittest discover -s containers/mb03-controller/tests -p test_promote_recovery_image.py -v
+          python3 -m unittest discover -s containers/mb03-controller/tests -p test_validate_writer_reference.py -v
 
   promote-recovery:
     name: Promote published recovery controller to staging (no execution)
