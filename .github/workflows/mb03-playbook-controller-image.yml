@@ -50,7 +50,7 @@ on:
       writer_action:
         description: Separate protected action on the existing readiness job
         type: choice
-        options: [none, update, check]
+        options: [none, update, check, inspect-completed]
         default: none
       writer_manifest_sha256:
         description: Approved writer manifest SHA-256 from that publication
@@ -162,7 +162,7 @@ jobs:
     name: Writer readiness ${{ inputs.writer_action }} only ${{ inputs.writer_secret_version }}
     if: >-
       github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
-      (inputs.writer_action == 'update' || inputs.writer_action == 'check') &&
+      (inputs.writer_action == 'update' || inputs.writer_action == 'check' || inputs.writer_action == 'inspect-completed') &&
       !inputs.publish_image_source_sha && !inputs.readiness_manifest_sha256 &&
       github.repository == 'sgwalton87/PBOS-CORE' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -184,13 +184,17 @@ jobs:
         run: |
           set -euo pipefail
           test "$MANIFEST_SHA" = "4193f009fe11cd68e1f6742ac510546a50e28872bdb1d7737ecec6d831125de8"
-          if [[ "$MODE" == update ]]; then test -z "$VERSION"; else [[ "$VERSION" =~ ^[1-9][0-9]{0,17}$ && "$VERSION" -gt 4 ]]; fi
+          if [[ "$MODE" == check ]]; then [[ "$VERSION" =~ ^[1-9][0-9]{0,17}$ && "$VERSION" -gt 4 ]]; else test -z "$VERSION"; fi
           echo "$MANIFEST_SHA  infra/mb03/job.writer-readiness.review-only.yaml" | sha256sum --check
       - uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@v2
+      - name: Read the completed writer execution and its receipt only
+        if: inputs.writer_action == 'inspect-completed'
+        shell: bash
+        run: python3 -u containers/mb03-controller/writer-readiness.py inspect-completed "$MANIFEST_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Verify interrupted readiness baseline
         if: inputs.writer_action == 'check'
         env:
