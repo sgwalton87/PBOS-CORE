@@ -101,7 +101,7 @@ def verify_receipt(version):
     print(json.dumps(receipt), flush=True)
 
 
-def issue_and_watch(bound):
+def issue_and_watch(bound, recovery=None):
     version = bound["version"]
     require(gh_json("user")["id"] == OWNER_ID, "Expected the authorized GitHub custodian account")
     disabled_predecessors(version)
@@ -111,9 +111,14 @@ def issue_and_watch(bound):
     status, iam = request("secretmanager.googleapis.com", "/v1/projects/" + PROJECT + "/secrets/" + SECRET
                           + ":testIamPermissions", "POST", access, {"permissions": sorted(needed)})
     require(status == 200 and needed.issubset(iam.get("permissions", [])), "Custodian secret permissions incomplete")
-    wait_for_approval(bound)
+    if recovery:
+        recovery.preflight()
+        wait_for_approval(bound, recovery.approved)
+    else:
+        wait_for_approval(bound)
+    active = recovery.approved if recovery else approved_step
     disabled_predecessors(version)
-    require(approved_step(bound), "Run no longer accepts a grant")
+    require(active(bound), "Run no longer accepts a grant")
     # A durable local exclusive marker prevents another issue after cancellation or an ambiguous response.
     marker = KEY.parent / ("writer-check-" + version + ".issued")
     jwt = app_jwt()
@@ -134,7 +139,7 @@ def issue_and_watch(bound):
         require(status == 200 and listing["total_count"] == 1 and selected(listing["repositories"]),
                 "Installation repository mismatch")
         disabled_predecessors(version)
-        require(approved_step(bound), "Protected handoff window has closed")
+        require(active(bound), "Protected handoff window has closed")
         # Exactly one add request. Never put grant bytes in argv, environment, files or command output.
         access = command(["gcloud", "auth", "print-access-token"]).decode().strip()
         payload = base64.b64encode(json.dumps(grant).encode()).decode()
@@ -147,8 +152,11 @@ def issue_and_watch(bound):
         require(stored == version and saved["state"] == "ENABLED", "Unexpected new secret version")
         metadata = cloud(["secrets", "versions", "describe", version, "--secret=" + SECRET])
         require(metadata["name"] == RESOURCE + version and metadata["state"] == "ENABLED"
-                and approved_step(bound), "Grant unavailable or run stopped")
-        body = PREFIX + json.dumps({**bound, "expiresAt": grant["expires_at"]}, sort_keys=True)
+                and active(bound), "Grant unavailable or run stopped")
+        if recovery:
+            body = recovery.confirm(bound, grant, token)
+        else:
+            body = PREFIX + json.dumps({**bound, "expiresAt": grant["expires_at"]}, sort_keys=True)
         try:
             posted = gh_json(ISSUE, body={"body": body})
             require(posted["body"] == body and posted["user"]["id"] == OWNER_ID, "Handoff not confirmed")
@@ -165,7 +173,8 @@ def issue_and_watch(bound):
             require(run["head_sha"] == bound["sha"] and run["run_attempt"] == 1, "Run scope changed")
             if run["status"] == "completed":
                 require(run["conclusion"] == "success", "Protected receipt check did not pass")
-                verify_receipt(version)
+                if not recovery:
+                    verify_receipt(version)
                 return
             time.sleep(5)
         raise ValueError("Readiness outcome inconclusive")

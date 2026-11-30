@@ -1,0 +1,156 @@
+"""One protected handoff for the interrupted Mission 001. Only numbered references leave custody."""
+import hashlib
+import json
+import os
+import re
+import runpy
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from writer_handoff import (ISSUE, OWNER_ID, approved_step, gh_json, require, timestamp)
+
+HERE = Path(__file__).resolve().parent
+promotion = runpy.run_path(str(HERE / "promote-recovery-image.py"))
+readiness = runpy.run_path(str(HERE / "writer-readiness.py"))
+request_cloud = readiness["common"]["cloud_request"]
+JOB = readiness["SIGNED_PATH"]
+APPROVAL = "mb03-mission-001-recovery-approval"
+WRITER_VERSION = "6"
+APPROVAL_VERSION = "1"
+SPEC_HASH = "c6fdf4816dd1c6c63584e66da0be34c2c1b1461a474f95e17c0a7a40c36319e1"
+PIN = "f634c6a2-57ca-41f2-8f02-1975ac8f7ef2"
+DIGEST = "d4335325a0aad6bad5e6327e03a6f5ebed26562a41b4950c4b4b55e1873401e1"
+BASE = "c556c418ec453a866cbec266922f394edeab6fb6"
+PREFIX = "PBOS Mission 001 paired recovery handoff v1\n"
+PRECHECK = "Verify signed job and prior writer receipt"
+WAIT = "Await exact recovery authorization and submit once"
+NAME = "Recover interrupted Mission 001 once"
+
+
+def binding(run, sha):
+    require(re.fullmatch(r"[1-9][0-9]*", run) and re.fullmatch(r"[0-9a-f]{40}", sha),
+            "Invalid protected run binding")
+    return {"run": run, "sha": sha, "attempt": 1, "version": WRITER_VERSION,
+            "approvalVersion": APPROVAL_VERSION, "recovery": PIN, "scopeDigest": DIGEST}
+
+
+def approved(bound):
+    return approved_step(bound, job_name=NAME, step=WAIT, baseline=PRECHECK, window=12 * 60)
+
+
+def baseline(request):
+    v1 = request("GET", promotion["ENDPOINT"])
+    promotion["lifecycle"](v1, 35)
+    raw = json.dumps(v1["spec"], sort_keys=True, separators=(",", ":")).encode()
+    require(hashlib.sha256(raw).hexdigest() == SPEC_HASH, "Effective signed job spec changed")
+    job = request("GET", JOB)
+    require(not job.get("reconciling"), "Signed job is reconciling")
+    # Also verifies UID, generation, image, mode, previous execution and empty permanent bindings.
+    preview = promotion["writer_validation_request"](job, WRITER_VERSION)
+    override, = preview["overrides"]["containerOverrides"]
+    override["env"].append({"name": "PBOS_RECOVERY_APPROVAL_JSON", "valueSource": {"secretKeyRef": {
+        "secret": APPROVAL, "version": APPROVAL_VERSION}}})
+    return {"etag": preview["etag"], "overrides": preview["overrides"]}
+
+
+def live_ticket(bound, start, now, api):
+    since = datetime.fromtimestamp(start - 2, timezone.utc).isoformat()
+    comments = api(ISSUE, "--method", "GET", "-f", "since=" + since, "-F", "per_page=100")
+    require(len(comments) < 100, "Ambiguous handoff window")
+    matches = []
+    for c in comments:
+        if c["user"]["id"] != OWNER_ID or not (c.get("body") or "").startswith(PREFIX):
+            continue
+        data = json.loads(c["body"][len(PREFIX):])
+        if data["run"] != bound["run"]:
+            continue
+        require(set(data) == set(bound) | {"nonce", "issuedAt", "expiresAt", "grantExpiresAt"}
+                and all(data[k] == v for k, v in bound.items())
+                and c["created_at"] == c["updated_at"]
+                and start - 2 <= timestamp(c["created_at"]) <= now + 2
+                and re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", data["nonce"]),
+                "Mismatched or edited recovery confirmation")
+        issued, expiry, grant_expiry = (timestamp(data[k]) for k in ("issuedAt", "expiresAt", "grantExpiresAt"))
+        require(start - 2 <= issued <= now and 0 < expiry - issued <= 900
+                and expiry - now >= 660 and grant_expiry > expiry,
+                "Insufficient recovery approval or writer lifetime")
+        matches.append(data)
+    require(len(matches) <= 1, "Duplicate recovery confirmation")
+    return matches[0] if matches else None
+
+
+def submit(bound, start, request, api, now=time.time, pause=time.sleep):
+    while 0 <= now() - start < 15 * 60:
+        ticket = live_ticket(bound, start, now(), api)
+        if ticket:
+            body = baseline(request)
+            require(now() - start < 15 * 60 and live_ticket(bound, start, now(), api) == ticket,
+                    "Recovery confirmation changed")
+            checked_at = now()
+            require(checked_at - start < 15 * 60 and timestamp(ticket["expiresAt"]) - checked_at >= 660,
+                    "Protected preflight consumed the dispatch margin")
+            # This transport sends exactly one request. A lost response is reconciliation-only.
+            op = request("POST", JOB + ":run", body)
+            resource = op.get("metadata", {}).get("name") or op.get("response", {}).get("name")
+            require("error" not in op and isinstance(resource, str) and re.fullmatch(
+                readiness["common"]["LOCATION_PATTERN"] + "/jobs/" + promotion["JOB"] +
+                "/executions/" + promotion["JOB"] + "-[a-z0-9]+", resource)
+                and resource.split("/")[-1] != promotion["PREVIOUS"], "Reconcile the existing execution")
+            return resource
+        pause(4)
+    raise ValueError("Confirmation window closed before submission")
+
+
+def verify_executed_refs(task):
+    c, = task["containers"]
+    require(int(task["maxRetries"]) == 0 and c["args"][-1] == "--recover-plan-ready",
+            "Executed recovery task options differ")
+    for key, secret, version in (("PBOS_GITHUB_APP_WRITER_GRANT_JSON", readiness["SECRET"], WRITER_VERSION),
+                                ("PBOS_RECOVERY_APPROVAL_JSON", APPROVAL, APPROVAL_VERSION)):
+        matches = [e for e in c["env"] if e.get("name") == key]
+        require(len(matches) == 1 and any(matches[0] == {"name": key, "valueSource": {"secretKeyRef": {
+            "secret": prefix + secret, "version": version}}} for prefix in
+            ("", "projects/pbos-genesis-staging/secrets/", "projects/211508256780/secrets/")),
+            "Executed secret reference differs")
+
+
+def observe(resource, request, pause=time.sleep):
+    print("Cloud Run execution:", resource, flush=True)
+    for _ in range(160):
+        info = request("GET", "/v2/" + resource)
+        require(info["name"].split("/locations/")[-1] == resource.split("/locations/")[-1]
+                and int(info["taskCount"]) == 1
+                and not any(int(info.get(k, 0)) for k in ("failedCount", "retriedCount", "cancelledCount"))
+                and not any(c.get("type") == "Completed" and c.get("state") == "CONDITION_FAILED"
+                            for c in info.get("conditions", [])), "Recovery execution unsuccessful; reconcile only")
+        if info.get("completionTime"):
+            require(int(info.get("succeededCount", 0)) == 1, "Recovery success unconfirmed")
+            verify_executed_refs(info["template"])
+            current = request("GET", JOB)
+            require(current["uid"] == promotion["UID"] and int(current["generation"]) == 35 and
+                    readiness["history"](current) == (30, resource.split("/")[-1]), "Execution history changed")
+            print("Single task completed; draft, receipts and independent certification still require verification.")
+            return
+        pause(5)
+    raise ValueError("Recovery result inconclusive; reconcile only")
+
+
+if __name__ == "__main__":
+    mode, = sys.argv[1:]
+    if mode == "preflight":
+        baseline(request_cloud)
+        perms = {"run.jobs.runWithOverrides", "run.executions.get"}
+        result = request_cloud("POST", JOB + ":testIamPermissions", {"permissions": sorted(perms)})
+        require(perms.issubset(result.get("permissions", [])), "Missing protected caller permissions")
+        _, spec = readiness["manifest_for_review"](readiness["MANIFEST"], readiness["MANIFEST_SHA"])
+        receipt = readiness["inspect_completed"](spec, request_cloud, readiness["scoped_receipt"])
+        print(json.dumps({"status": "RECOVERY_HANDOFF_PREFLIGHT_PASSED", "priorWriterReceipt": receipt,
+                          "signedGeneration": 35, "executionsBefore": 29, "missionSubmitted": False}))
+    elif mode == "handoff":
+        bound = binding(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_SHA"])
+        require(os.environ["GITHUB_RUN_ATTEMPT"] == "1", "Repeated protected run")
+        observe(submit(bound, int(os.environ["RECOVERY_BASELINE_TIME"]), request_cloud, gh_json), request_cloud)
+    else:
+        sys.exit("Unsupported recovery action")
