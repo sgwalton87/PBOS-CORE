@@ -25,12 +25,37 @@ RESOURCE = "projects/211508256780/secrets/" + SECRET + "/versions/"
 SCRIPT = Path(__file__).resolve().parent / "writer-readiness.py"
 
 
-def command(argv, data=None):
-    return subprocess.check_output(argv, input=data, stderr=subprocess.DEVNULL, timeout=30)
+def command(argv, data=None, *, timeout=30):
+    return subprocess.check_output(argv, input=data, stderr=subprocess.DEVNULL, timeout=timeout)
+
+
+def preflight_command(argv, label):
+    # Allow for local CLI startup; no retries and no change to any write deadline.
+    try:
+        return command(argv, timeout=90)
+    except subprocess.TimeoutExpired:
+        raise HandoffError(f"{label} timed out after 90 seconds") from None
+    except (OSError, subprocess.CalledProcessError):
+        raise HandoffError(f"{label} unavailable") from None
+
+
+def preflight_access_token():
+    return preflight_command(["gcloud", "auth", "print-access-token"],
+                             "Local staging authentication").decode().strip()
 
 
 def cloud(argv, data=None):
-    out = command(["gcloud", *argv, "--project=" + PROJECT, "--quiet", "--format=json"], data)
+    args = ["gcloud", *argv, "--project=" + PROJECT, "--quiet", "--format=json"]
+    if argv[:3] == ["secrets", "versions", "list"] and len(argv) == 4:
+        label = "Writer" if argv[3] == SECRET else "Approval"
+        raw = preflight_command(args, f"{label} secret version inventory")
+        try:
+            versions = json.loads(raw)
+        except ValueError:
+            raise HandoffError(f"Invalid {label.lower()} secret version inventory") from None
+        require(isinstance(versions, list), f"Invalid {label.lower()} secret version inventory")
+        return versions
+    out = command(args, data)
     return json.loads(out) if out.strip() else None
 
 
@@ -101,16 +126,20 @@ def verify_receipt(version):
     print(json.dumps(receipt), flush=True)
 
 
-def issue_and_watch(bound, recovery=None):
-    version = bound["version"]
+def check_writer_access(version):
     require(gh_json("user")["id"] == OWNER_ID, "Expected the authorized GitHub custodian account")
     disabled_predecessors(version)
-    access = command(["gcloud", "auth", "print-access-token"]).decode().strip()
+    access = preflight_access_token()
     needed = {"secretmanager.versions.add", "secretmanager.versions.get",
               "secretmanager.versions.list", "secretmanager.versions.disable"}
     status, iam = request("secretmanager.googleapis.com", "/v1/projects/" + PROJECT + "/secrets/" + SECRET
                           + ":testIamPermissions", "POST", access, {"permissions": sorted(needed)})
     require(status == 200 and needed.issubset(iam.get("permissions", [])), "Custodian secret permissions incomplete")
+
+
+def issue_and_watch(bound, recovery=None):
+    version = bound["version"]
+    check_writer_access(version)
     if recovery:
         recovery.preflight()
         wait_for_approval(bound, recovery.approved)

@@ -195,6 +195,25 @@ class RecoveryTests(unittest.TestCase):
                 signer.assert_called_once()
                 target.assert_called_once_with("fixture")
 
+    def test_preflight_only_requires_clean_source_and_never_enters_issuance(self):
+        sha = "a" * 40
+        for marker, dirty in ((False, False), (True, False), (False, True)):
+            with self.subTest(marker=marker, dirty=dirty), patch.object(custodian.os, "chdir"), \
+                 patch.object(custodian.writer, "command", side_effect=[sha.encode(), b" M file" if dirty else b""]), \
+                 patch.object(custodian.writer, "check_writer_access") as access, \
+                 patch.object(custodian.RecoveryCustody, "preflight") as preflight, \
+                 patch.object(custodian.os.path, "lexists", return_value=marker), \
+                 patch.object(custodian.writer, "issue_and_watch") as issue:
+                args = ("--preflight-only", sha, "private-fixture", "public-fixture")
+                if marker or dirty:
+                    with self.assertRaises(handoff.HandoffError):
+                        custodian.main(*args)
+                else:
+                    custodian.main(*args)
+                    access.assert_called_once_with(h.WRITER_VERSION)
+                    preflight.assert_called_once_with()
+                issue.assert_not_called()
+
     def test_github_base_movement_stops_before_signer(self):
         custody = custodian.RecoveryCustody("unused", "unused")
         with patch.object(custodian.writer, "github", return_value=(200, {"object":{"sha":"other"}})), \
