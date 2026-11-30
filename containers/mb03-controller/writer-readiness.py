@@ -17,6 +17,7 @@ MANIFEST_SHA = "4193f009fe11cd68e1f6742ac510546a50e28872bdb1d7737ecec6d831125de8
 REGISTRY_INDEX_SHA = "52c21720ebd9486332ca7fa8e473b7ebb8d396a7e30fbb68ece39f6c09626e0e"
 MANIFEST = HERE.parents[1] / "infra/mb03/job.writer-readiness.review-only.yaml"
 PREVIOUS = JOB + "-cmgds"
+FAILED_START = JOB + "-x47gl"
 SIGNED = "pbos-mb03-playbook-codex"
 SIGNED_PATH = V2.rsplit("/", 1)[0] + "/" + SIGNED
 WRITER = "PBOS_GITHUB_APP_WRITER_GRANT_JSON"
@@ -101,12 +102,28 @@ def update(manifest, spec, request, pause=time.sleep):
     raise ValueError("Update not observed; reconcile generation")
 
 
-def probe(spec, version, request, receipt, pause=time.sleep):
-    override = {"env": [writer_env(version)]}
+def check_baseline(spec, version, request):
+    require(re.fullmatch(r"[1-9][0-9]{0,17}", version) and int(version) > 4, "Expected next unused writer version")
     signed_unchanged(request)
     job = request("GET", V2)
     ready(job, spec)
-    require(history(job) == (4, PREVIOUS), "Existing readiness execution; reconcile only")
+    require(history(job) == (5, FAILED_START), "Readiness history moved; reconcile only")
+    failed = request("GET", V2 + "/executions/" + FAILED_START)
+    expected_name = V2[4:] + "/executions/" + FAILED_START
+    require(failed.get("name") in (expected_name, expected_name.replace("/pbos-genesis-staging/", "/211508256780/", 1))
+            and int(failed["taskCount"]) == 1 and not failed.get("startTime")
+            and all(int(failed.get(k, 0)) == 0 for k in ("runningCount", "cancelledCount", "retriedCount", "succeededCount", "failedCount"))
+            and any(c.get("type") == "Completed" and c.get("state") == "CONDITION_FAILED"
+                    and ("secrets/" + SECRET + "/versions/4] is in DISABLED state") in c.get("message", "")
+                    for c in failed.get("conditions", [])), "Previous writer startup failure differs; reconcile only")
+    verify_task(failed["template"], spec, "4")
+    return job
+
+
+def probe(spec, version, request, receipt, confirm_grant, pause=time.sleep):
+    job = check_baseline(spec, version, request)
+    confirm_grant()
+    override = {"env": [writer_env(version)]}
     name = job["template"]["template"]["containers"][0].get("name")
     if name:
         override["name"] = name
@@ -121,13 +138,16 @@ def probe(spec, version, request, receipt, pause=time.sleep):
 def inspect_execution(spec, version, execution, request, receipt, pause=time.sleep):
     require(re.fullmatch(re.escape(JOB) + "-[a-z0-9]+", execution), "Unexpected readiness execution ID")
     resource = V2[4:] + "/executions/" + execution
-    require(execution != PREVIOUS, "Old execution returned")
+    require(execution != PREVIOUS and (version == "4" or execution != FAILED_START), "Old execution returned")
     print("Readiness execution:", execution, flush=True)
     for _ in range(100):
         result = request("GET", "/v2/" + resource)
         require(result["name"] in (resource, resource.replace("/pbos-genesis-staging/", "/211508256780/", 1)) and int(result["taskCount"]) == 1 and
                 not any(int(result.get(k, 0)) for k in ("failedCount", "cancelledCount", "retriedCount")),
                 "Readiness execution failed or retried")
+        if any(c.get("type") == "Completed" and c.get("state") == "CONDITION_FAILED"
+               for c in result.get("conditions", [])):
+            raise ValueError("Cloud Run reported terminal readiness failure; reconcile this execution only")
         if result.get("completionTime"):
             break
         pause(3)
@@ -135,7 +155,7 @@ def inspect_execution(spec, version, execution, request, receipt, pause=time.sle
     verify_task(result["template"], spec, version)
     current = request("GET", V2)
     ready(current, spec)
-    require(history(current) == (5, execution), "Readiness execution history mismatch")
+    require(history(current) == (5 if version == "4" else 6, execution), "Readiness execution history mismatch")
     signed_unchanged(request)
     expected = {"status": "RECOVERY_WRITER_GRANT_VERIFIED", "execution": execution, "missionId": "MB03-MISSION-001",
                 "sourceSha": common["SOURCE"], "repository": "sgwalton87/playbook-platform", "missionExecutionAuthorized": False}
@@ -144,7 +164,7 @@ def inspect_execution(spec, version, execution, request, receipt, pause=time.sle
 
 if __name__ == "__main__":
     action, *args = sys.argv[1:]
-    action_args = {"update": 1, "check": 2, "inspect": 3}
+    action_args = {"update": 1, "preflight": 2, "check": 2, "inspect": 3}
     require(action in action_args and len(args) == action_args[action], "Invalid writer readiness invocation")
     manifest, spec = manifest_for_review(MANIFEST, args[0])
     request = common["cloud_request"]
@@ -152,6 +172,11 @@ if __name__ == "__main__":
         result = update(manifest, spec, request)
     elif action == "inspect":
         result = inspect_execution(spec, args[1], args[2], request, common["read_receipt"])
+    elif action == "preflight":
+        check_baseline(spec, args[1], request)
+        result = {"status": "WRITER_BASELINE_VERIFIED", "readinessExecutions": 5}
     else:
-        result = probe(spec, args[1], request, common["read_receipt"])
+        from writer_handoff import wait_for_grant
+        confirm = wait_for_grant(args[1])
+        result = probe(spec, args[1], request, common["read_receipt"], confirm)
     print(json.dumps(result))

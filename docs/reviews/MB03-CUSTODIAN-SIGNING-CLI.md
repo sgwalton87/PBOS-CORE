@@ -120,12 +120,37 @@ the existing protected staging environment.
    to run with an override and read the resulting execution. It removes the retired
    reader binding and all mounts. The signed job must remain at generation 35 with
    29 executions. Preserve the previous manifest for a separately reviewed rollback.
-2. After successful read-back and separate grant authorization, choose `writer_action=check`
-   with the same manifest digest and the exact fresh numbered `writer_secret_version`.
-   Only the Secret Manager reference goes in the override. The workflow makes one
-   real request to the readiness job, with zero task retries. It verifies the execution
-   identity, image, service account, environment, version, exit outcome, execution
-   counts and the execution-specific `RECOVERY_WRITER_GRANT_VERIFIED` log receipt.
+2. The generation-5 update already passed. The first writer check, execution
+   `pbos-mb03-playbook-readiness-x47gl`, ended before task startup because version 4
+   was disabled. Keep that execution as the baseline (readiness count 5, signed
+   count 29). For a separately authorized check, dispatch from reviewed main with
+   `writer_action=check`, the manifest digest above and the authorized next unused
+   version number. Dispatch while the grant is still absent.
+
+   On the App custodian's machine, from a clean checkout of the reviewed Core
+   commit, run the following **after substituting the authorized run ID, full Core
+   SHA and version number**. This is the local issuer for that already-dispatched
+   run. It needs the custodian's authenticated GitHub and staging gcloud sessions.
+   Keep the process online through cleanup.
+
+   ```sh
+   python3 containers/mb03-controller/writer_custodian.py "$RUN_ID" "$APPROVED_CORE_SHA" "$GRANT_VERSION"
+   ```
+
+   The issuer waits for PlaybookNoReply's protected approval and successful baseline
+   inspection before opening the local App key. It verifies the installed repository,
+   exact permissions, remaining lifetime and enabled version. Its only coordination
+   write is a nonsecret confirmation on Core issue #95 identifying the run, SHA,
+   attempt, version, manifest and expiration. The Actions job reads that confirmation,
+   checks its author, freshness and scope, and rechecks the live baseline. Only then
+   can it request one readiness task. Missing confirmation times out after five minutes
+   with zero task requests. The broker and staging deployment identity need no new IAM.
+
+   The issuer independently reads back the receipt, revokes the token, disables the
+   numbered version and checks its state. A local exclusive marker prevents another
+   mint for that version. If the local machine loses power or the add response is
+   lost, reconcile GitHub and Secret Manager cleanup before proceeding. A timeout,
+   failure or inconclusive result never authorizes a retry.
 3. A lost response or incomplete receipt requires read-only reconciliation.
    For a known execution ID, the existing authorized observer can run
    `python3 containers/mb03-controller/writer-readiness.py inspect MANIFEST_SHA VERSION EXECUTION_ID`
