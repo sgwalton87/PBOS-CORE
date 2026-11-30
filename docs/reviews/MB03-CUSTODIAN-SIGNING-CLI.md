@@ -163,14 +163,18 @@ the existing protected staging environment.
 
 The protected signer rotation in [run 46466091550](https://github.com/sgwalton87/PBOS-CORE/actions/runs/46466091550) established generation 36 with 29 prior executions. The recovery input pins the effective Cloud Run job spec. Its recovery command consumes a fresh
 writer grant and a fresh recovery approval in the same execution. The single-use
-pair for this handoff is writer version 6 and approval version 1. If either
-slot already exists, stop and reconcile. Neither the operator nor the reviewer
+pair consists of the explicitly authorized writer version and recovery approval version 1.
+Run 46482767320 consumed writer slot 6. Version numbers are permanent even after disablement.
+Specify the same unused writer number (7 or later) in the dispatch and local command.
+The protected job displays it to the reviewer and uses it for confirmation, task override
+and execution read-back. Every earlier writer version must exist and be disabled.
+If the slot or issuance marker already exists, close the attempt and reconcile. Neither the operator nor the reviewer
 needs a live signature to review the workflow.
 
 Before opening the protected run, the custodians can run this local check from the
 exact reviewed checkout, with its locked dependencies and the replacement vault mounted:
 
-    python3 containers/mb03-controller/recovery_custodian.py --preflight-only "$CORE_SHA" "$PRIVATE_PEM_PATH" "$PUBLIC_PEM_PATH"
+    python3 containers/mb03-controller/recovery_custodian.py --preflight-only "$CORE_SHA" "$WRITER_VERSION" "$PRIVATE_PEM_PATH" "$PUBLIC_PEM_PATH"
 
 This reads secret-version metadata, checks custodian permissions, verifies the public
 fingerprint and signer preview, and checks for a previous local issuance marker.
@@ -181,15 +185,15 @@ and the issuance marker before any later handoff.
 1. After separate live authorization, the owner dispatches the existing controller-image
    workflow on reviewed Core main with `writer_action=recover-mission-001` and
    `writer_manifest_sha256=adfb123dd93e3455332cd97260252d07cc5f3d7b72c9d671968bba9277efda88`.
-   Leave other inputs empty. The independent environment reviewer approves that
+   Set `writer_secret_version` to the exact separately authorized number. Leave unrelated inputs empty. The independent environment reviewer approves that
    particular recovery run. Dispatch and review alone cannot start the Cloud Run task.
 2. On the clean reviewed checkout with locked dependencies installed, the App
    custodian starts the local command below. Supply the actual GitHub Actions run ID
-   and full Core commit as the first two arguments. Viveca controls the encrypted
+   and full Core commit followed by the approved writer number. Viveca controls the encrypted
    volume and enters her own passphrase locally. The procedure requires both custodians
    to participate in the same trusted local session; never transfer a key for this purpose.
 
-       python3 containers/mb03-controller/recovery_custodian.py "$RUN_ID" "$CORE_SHA" "$PRIVATE_PEM_PATH" "$PUBLIC_PEM_PATH"
+       python3 containers/mb03-controller/recovery_custodian.py "$RUN_ID" "$CORE_SHA" "$WRITER_VERSION" "$PRIVATE_PEM_PATH" "$PUBLIC_PEM_PATH"
 
 3. The protected job reads the existing readiness receipt and verifies the signed
    job, execution history and caller permissions. The local issuer waits for that

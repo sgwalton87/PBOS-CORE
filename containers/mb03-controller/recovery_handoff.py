@@ -17,7 +17,6 @@ readiness = runpy.run_path(str(HERE / "writer-readiness.py"))
 request_cloud = readiness["common"]["cloud_request"]
 JOB = readiness["SIGNED_PATH"]
 APPROVAL = "mb03-mission-001-recovery-approval"
-WRITER_VERSION = "6"
 APPROVAL_VERSION = "1"
 # Deployment 46466091550. Cloud Run may resolve the registry index to its Linux AMD64 child.
 GENERATION = 36
@@ -34,18 +33,25 @@ WAIT = "Await exact recovery authorization and submit once"
 NAME = "Recover interrupted Mission 001 once"
 
 
-def binding(run, sha):
+def checked_writer_version(version):
+    require(isinstance(version, str) and re.fullmatch(r"[1-9][0-9]{0,18}", version)
+            and int(version) >= 7, "Expected an explicitly approved writer version after retired version 6")
+    return version
+
+
+
+def binding(run, sha, version):
     require(re.fullmatch(r"[1-9][0-9]*", run) and re.fullmatch(r"[0-9a-f]{40}", sha),
             "Invalid protected run binding")
-    return {"run": run, "sha": sha, "attempt": 1, "version": WRITER_VERSION,
+    return {"run": run, "sha": sha, "attempt": 1, "version": checked_writer_version(version),
             "approvalVersion": APPROVAL_VERSION, "recovery": PIN, "scopeDigest": DIGEST}
 
 
 def approved(bound):
-    return approved_step(bound, job_name=NAME, step=WAIT, baseline=PRECHECK, window=12 * 60)
+    return approved_step(bound, job_name=NAME + " / writer " + bound["version"], step=WAIT, baseline=PRECHECK, window=12 * 60)
 
 
-def baseline(request):
+def baseline(request, version):
     v1 = request("GET", promotion["ENDPOINT"])
     promotion["lifecycle"](v1, GENERATION)
     raw = json.dumps(v1["spec"], sort_keys=True, separators=(",", ":")).encode()
@@ -53,7 +59,7 @@ def baseline(request):
     job = request("GET", JOB)
     require(not job.get("reconciling"), "Signed job is reconciling")
     # Also verifies UID, generation, image, mode, previous execution and empty permanent bindings.
-    preview = promotion["writer_validation_request"](job, WRITER_VERSION, generation=GENERATION, image=IMAGE)
+    preview = promotion["writer_validation_request"](job, checked_writer_version(version), generation=GENERATION, image=IMAGE)
     override, = preview["overrides"]["containerOverrides"]
     override["env"].append({"name": "PBOS_RECOVERY_APPROVAL_JSON", "valueSource": {"secretKeyRef": {
         "secret": APPROVAL, "version": APPROVAL_VERSION}}})
@@ -90,7 +96,7 @@ def submit(bound, start, request, api, now=time.time, pause=time.sleep):
     while 0 <= now() - start < 15 * 60:
         ticket = live_ticket(bound, start, now(), api)
         if ticket:
-            body = baseline(request)
+            body = baseline(request, bound["version"])
             require(now() - start < 15 * 60 and live_ticket(bound, start, now(), api) == ticket,
                     "Recovery confirmation changed")
             checked_at = now()
@@ -108,12 +114,12 @@ def submit(bound, start, request, api, now=time.time, pause=time.sleep):
     raise ValueError("Confirmation window closed before submission")
 
 
-def verify_executed_refs(task):
+def verify_executed_refs(task, version):
     c, = task["containers"]
     require(int(task["maxRetries"]) == 0 and c["args"][-1] == "--recover-plan-ready"
             and c["image"] in (IMAGE, AMD64_IMAGE),
             "Executed recovery task options differ")
-    for key, secret, version in (("PBOS_GITHUB_APP_WRITER_GRANT_JSON", readiness["SECRET"], WRITER_VERSION),
+    for key, secret, version in (("PBOS_GITHUB_APP_WRITER_GRANT_JSON", readiness["SECRET"], checked_writer_version(version)),
                                 ("PBOS_RECOVERY_APPROVAL_JSON", APPROVAL, APPROVAL_VERSION)):
         matches = [e for e in c["env"] if e.get("name") == key]
         require(len(matches) == 1 and any(matches[0] == {"name": key, "valueSource": {"secretKeyRef": {
@@ -122,7 +128,7 @@ def verify_executed_refs(task):
             "Executed secret reference differs")
 
 
-def observe(resource, request, pause=time.sleep):
+def observe(resource, request, version, pause=time.sleep):
     print("Cloud Run execution:", resource, flush=True)
     for _ in range(160):
         info = request("GET", "/v2/" + resource)
@@ -133,7 +139,7 @@ def observe(resource, request, pause=time.sleep):
                             for c in info.get("conditions", [])), "Recovery execution unsuccessful; reconcile only")
         if info.get("completionTime"):
             require(int(info.get("succeededCount", 0)) == 1, "Recovery success unconfirmed")
-            verify_executed_refs(info["template"])
+            verify_executed_refs(info["template"], version)
             current = request("GET", JOB)
             require(current["uid"] == promotion["UID"] and int(current["generation"]) == int(current["observedGeneration"]) == GENERATION and
                     readiness["history"](current) == (30, resource.split("/")[-1]), "Execution history changed")
@@ -145,8 +151,9 @@ def observe(resource, request, pause=time.sleep):
 
 if __name__ == "__main__":
     mode, = sys.argv[1:]
+    version = checked_writer_version(os.environ.get("RECOVERY_WRITER_VERSION"))
     if mode == "preflight":
-        baseline(request_cloud)
+        baseline(request_cloud, version)
         perms = {"run.jobs.runWithOverrides", "run.executions.get"}
         result = request_cloud("POST", JOB + ":testIamPermissions", {"permissions": sorted(perms)})
         require(perms.issubset(result.get("permissions", [])), "Missing protected caller permissions")
@@ -156,8 +163,8 @@ if __name__ == "__main__":
         print(json.dumps({"status": "RECOVERY_HANDOFF_PREFLIGHT_PASSED", "priorWriterReceipt": receipt,
                           "signedGeneration": GENERATION, "executionsBefore": 29, "missionSubmitted": False}))
     elif mode == "handoff":
-        bound = binding(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_SHA"])
+        bound = binding(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_SHA"], version)
         require(os.environ["GITHUB_RUN_ATTEMPT"] == "1", "Repeated protected run")
-        observe(submit(bound, int(os.environ["RECOVERY_BASELINE_TIME"]), request_cloud, gh_json), request_cloud)
+        observe(submit(bound, int(os.environ["RECOVERY_BASELINE_TIME"]), request_cloud, gh_json), request_cloud, version)
     else:
         sys.exit("Unsupported recovery action")

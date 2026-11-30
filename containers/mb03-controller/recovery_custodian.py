@@ -77,6 +77,8 @@ class RecoveryCustody:
         self.preflight()
         require(h.approved(bound) and timestamp(grant["expires_at"]) > time.time() + 900,
                 "Protected preflight or writer lifetime changed")
+        access = writer.preflight_access_token()
+        require(h.approved(bound), "Protected handoff closed before signing")
         print("Writer scope and protected preflight passed. Viveca may now review the recovery signer.", flush=True)
         raw = subprocess.check_output([*SIGNER, "--recover-plan-ready", "MB03-MISSION-001", "viveca-walton",
                                        self.private, self.public], cwd=ROOT, timeout=180)
@@ -93,7 +95,6 @@ class RecoveryCustody:
         require(timestamp(payload["expiresAt"]) >= time.time() + 680 and h.approved(bound),
                 "Handoff too late; do not submit")
         require(writer.cloud(["secrets", "versions", "list", h.APPROVAL]) == [], "Approval slot already used")
-        access = writer.command(["gcloud", "auth", "print-access-token"]).decode().strip()
         self.add_sent = True
         status, result = writer.request("secretmanager.googleapis.com", "/v1/projects/" + writer.PROJECT +
                                         "/secrets/" + h.APPROVAL + ":addVersion", "POST", access,
@@ -103,24 +104,21 @@ class RecoveryCustody:
                 "Approval add ambiguous; reconcile only")
         self.stored = name[len(RESOURCE):]
         require(self.stored == h.APPROVAL_VERSION and result["state"] == "ENABLED", "Unexpected approval version")
-        meta = writer.cloud(["secrets", "versions", "describe", self.stored, "--secret=" + h.APPROVAL])
-        require(meta["name"] == name and meta["state"] == "ENABLED" and h.approved(bound),
-                "Protected run or approval version changed")
+        writer.verify_version_state(access, name, "ENABLED")
+        require(h.approved(bound) and timestamp(payload["expiresAt"]) >= time.time() + 680,
+                "Handoff closed or approval lifetime insufficient after storage")
         return h.PREFIX + json.dumps({**bound, **{k: payload[k] for k in ("nonce", "issuedAt", "expiresAt")},
                                       "grantExpiresAt": grant["expires_at"]}, sort_keys=True)
 
     def cleanup(self):
         if self.stored:
-            writer.cloud(["secrets", "versions", "disable", self.stored, "--secret=" + h.APPROVAL])
-            meta = writer.cloud(["secrets", "versions", "describe", self.stored, "--secret=" + h.APPROVAL])
-            require(meta["name"] == RESOURCE + self.stored and meta["state"] == "DISABLED",
-                    "Approval disablement unconfirmed")
-            print("Verified disabled recovery approval version " + self.stored)
+            writer.disable_verified(h.APPROVAL, self.stored, RESOURCE)
         elif self.add_sent:
             print("Approval version creation ambiguous. Reconcile metadata before proceeding.", file=sys.stderr)
 
 
-def main(run, sha, private, public):
+def main(run, sha, version, private, public):
+    h.checked_writer_version(version)
     if sys.platform == "darwin":
         os.environ.setdefault("SSL_CERT_FILE", "/etc/ssl/cert.pem")
     os.chdir(ROOT)
@@ -129,13 +127,14 @@ def main(run, sha, private, public):
             "Use clean tracked source at the reviewed SHA")
     custody = RecoveryCustody(private, public)
     if run == "--preflight-only":
-        writer.check_writer_access(h.WRITER_VERSION)
+        access = writer.check_writer_access(version)
+        writer.verify_version_state(access, writer.RESOURCE + str(int(version) - 1), "DISABLED")
         custody.preflight()
-        require(not os.path.lexists(writer.KEY.parent / ("writer-check-" + h.WRITER_VERSION + ".issued")),
+        require(not os.path.lexists(writer.KEY.parent / ("writer-check-" + version + ".issued")),
                 "Writer issuance marker already exists; reconcile only")
         print("Local recovery preflight passed. No grant issued or signature requested.")
         return
-    bound = h.binding(run, sha)
+    bound = h.binding(run, sha, version)
     def terminate(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, terminate)
@@ -147,6 +146,7 @@ def main(run, sha, private, public):
 
 if __name__ == "__main__":
     try:
+        require(len(sys.argv) == 6, "Usage: recovery_custodian.py RUN_OR_--preflight-only CORE_SHA WRITER_VERSION PRIVATE_PEM PUBLIC_PEM")
         main(*sys.argv[1:])
     except (Exception, KeyboardInterrupt) as exc:
         print(str(exc) if isinstance(exc, HandoffError) else "Recovery stopped; reconcile run and secret versions.",

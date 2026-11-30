@@ -13,7 +13,7 @@ import writer_handoff as handoff
 
 START = 1796047200
 DEPLOYED_SPEC_HASH = h.SPEC_HASH
-BOUND = h.binding("123", "a" * 40)
+BOUND = h.binding("123", "a" * 40, "7")
 def utc(t):
     return h.datetime.fromtimestamp(t, h.timezone.utc).isoformat()
 
@@ -52,13 +52,32 @@ class RecoveryTests(unittest.TestCase):
     def submit(self):
         return h.submit(BOUND, START, self.cloud, self.api, lambda: START, self.fail)
 
+    def test_retired_or_implicit_writer_never_reaches_cloud(self):
+        for version in ("6", "latest", "07", "", None, "7;anything"):
+            with self.subTest(version=version), self.assertRaises(handoff.HandoffError):
+                h.binding("123", "a" * 40, version)
+
+    def test_future_number_is_bound_through_ticket_override_and_task(self):
+        bound = h.binding("123", "a" * 40, "8")
+        with self.assertRaises(handoff.HandoffError):
+            h.submit(bound, START, self.cloud, self.api, lambda: START, self.fail)
+        self.assertEqual(self.posts, [])
+        self.api.return_value = [confirmation(version="8")]
+        h.submit(bound, START, self.cloud, self.api, lambda: START, self.fail)
+        container, = self.posts[0]["overrides"]["containerOverrides"]
+        container.update(image=h.AMD64_IMAGE, args=["--recover-plan-ready"])
+        task = {"containers": [container], "maxRetries": 0}
+        h.verify_executed_refs(task, "8")
+        with self.assertRaises(handoff.HandoffError):
+            h.verify_executed_refs(task, "7")
+
     def test_exactly_one_paired_override_and_no_inline_values(self):
         self.assertEqual(self.submit(), self.execution)
         self.assertEqual(len(self.posts), 1)
         self.assertEqual(self.posts[0], {"etag":"reviewed", "overrides":{"containerOverrides":[{
             "name":"controller", "env":[
                 {"name":"PBOS_GITHUB_APP_WRITER_GRANT_JSON", "valueSource":{"secretKeyRef":{
-                    "secret":"mb03-staging-writer-grant","version":"6"}}},
+                    "secret":"mb03-staging-writer-grant","version":"7"}}},
                 {"name":"PBOS_RECOVERY_APPROVAL_JSON","valueSource":{"secretKeyRef":{
                     "secret":h.APPROVAL, "version":"1"}}}]}]}})
         self.assertEqual(self.api.call_count, 2)
@@ -109,31 +128,31 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.posts, [])
 
     def test_execution_readback_requires_both_exact_secret_references(self):
-        c, = h.baseline(self.cloud)["overrides"]["containerOverrides"]
+        c, = h.baseline(self.cloud, "7")["overrides"]["containerOverrides"]
         c["args"] = ["--recover-plan-ready"]
         task = {"containers":[c], "maxRetries":0}
         for image in (h.IMAGE, h.AMD64_IMAGE):
             c["image"] = image
-            h.verify_executed_refs(task)
+            h.verify_executed_refs(task, "7")
         c["image"] = h.promotion["IMAGE"]
         with self.assertRaises(handoff.HandoffError):
-            h.verify_executed_refs(task)
+            h.verify_executed_refs(task, "7")
         c["image"] = h.AMD64_IMAGE
         c["env"].pop()
         with self.assertRaises(handoff.HandoffError):
-            h.verify_executed_refs(task)
+            h.verify_executed_refs(task, "7")
 
     def test_completion_requires_rotated_controller_and_single_new_execution(self):
-        overrides = h.baseline(self.cloud)["overrides"]["containerOverrides"]
+        overrides = h.baseline(self.cloud, "7")["overrides"]["containerOverrides"]
         container, = overrides
         container.update(args=["--recover-plan-ready"], image=h.AMD64_IMAGE)
         completed = {"name": self.execution, "taskCount": 1, "succeededCount": 1, "completionTime": utc(START),
                      "template": {"containers": overrides, "maxRetries": 0}}
         current = dict(self.v2, latestCreatedExecution={"name": self.execution}, executionCount=30)
-        h.observe(self.execution, Mock(side_effect=[completed, current]), self.fail)
+        h.observe(self.execution, Mock(side_effect=[completed, current]), "7", self.fail)
         for change in ({"generation": 35}, {"observedGeneration": 35}, {"executionCount": 31}):
             with self.subTest(change=change), self.assertRaises(handoff.HandoffError):
-                h.observe(self.execution, Mock(side_effect=[completed, dict(current, **change)]), self.fail)
+                h.observe(self.execution, Mock(side_effect=[completed, dict(current, **change)]), "7", self.fail)
 
     def test_custodian_waits_for_protected_run_and_verified_writer_before_signing(self):
         custody = custodian.RecoveryCustody("unused","unused")
@@ -155,7 +174,7 @@ class RecoveryTests(unittest.TestCase):
     def test_recovery_uses_independent_review_and_recovery_step_only(self):
         with patch.object(h, "approved_step") as check:
             h.approved(BOUND)
-            check.assert_called_once_with(BOUND, job_name=h.NAME, step=h.WAIT, baseline=h.PRECHECK, window=720)
+            check.assert_called_once_with(BOUND, job_name=h.NAME + " / writer 7", step=h.WAIT, baseline=h.PRECHECK, window=720)
         workflow = (h.HERE.parents[1]/".github/workflows/mb03-playbook-controller-image.yml").read_text()
         job = workflow.split("\n  recover-mission-001:\n")[1].split("\n  publish-staging-image:\n")[0]
         for required in (h.NAME, h.WAIT, h.PRECHECK, "environment: pbos-genesis-staging",
@@ -179,7 +198,7 @@ class RecoveryTests(unittest.TestCase):
                  patch.object(custodian.sys, "stdin", response), patch.object(custodian.time, "time", return_value=START), \
                  patch.object(custodian.writer, "command", return_value=b"fixture"), \
                  patch.object(custodian.subprocess, "check_output", return_value=raw) as signer, \
-                 patch.object(custodian.writer, "cloud",side_effect=[[],meta,{},dict(meta,state="DISABLED")]), \
+                 patch.object(custodian.writer, "cloud",side_effect=[[],{},dict(meta,state="DISABLED")]), \
                  patch.object(custodian.writer, "request", return_value=(200,meta)) as store:
                 if consent == "DECLINE":
                     with self.assertRaises(handoff.HandoffError):
@@ -190,7 +209,7 @@ class RecoveryTests(unittest.TestCase):
                     self.assertEqual(json.loads(message[len(h.PREFIX):]), data)
                     self.assertNotIn("fixture-signature", message)
                     self.assertEqual(custody.stored, "1")
-                    self.assertEqual(store.call_count, 1)
+                    self.assertEqual([c.args[2] for c in store.call_args_list], ["POST", "GET"])
                     custody.cleanup()
                 signer.assert_called_once()
                 target.assert_called_once_with("fixture")
@@ -200,17 +219,18 @@ class RecoveryTests(unittest.TestCase):
         for marker, dirty in ((False, False), (True, False), (False, True)):
             with self.subTest(marker=marker, dirty=dirty), patch.object(custodian.os, "chdir"), \
                  patch.object(custodian.writer, "command", side_effect=[sha.encode(), b" M file" if dirty else b""]), \
+                 patch.object(custodian.writer, "verify_version_state"), patch.object(custodian.writer, "preflight_access_token"), \
                  patch.object(custodian.writer, "check_writer_access") as access, \
                  patch.object(custodian.RecoveryCustody, "preflight") as preflight, \
                  patch.object(custodian.os.path, "lexists", return_value=marker), \
                  patch.object(custodian.writer, "issue_and_watch") as issue:
-                args = ("--preflight-only", sha, "private-fixture", "public-fixture")
+                args = ("--preflight-only", sha, "7", "private-fixture", "public-fixture")
                 if marker or dirty:
                     with self.assertRaises(handoff.HandoffError):
                         custodian.main(*args)
                 else:
                     custodian.main(*args)
-                    access.assert_called_once_with(h.WRITER_VERSION)
+                    access.assert_called_once_with("7")
                     preflight.assert_called_once_with()
                 issue.assert_not_called()
 
