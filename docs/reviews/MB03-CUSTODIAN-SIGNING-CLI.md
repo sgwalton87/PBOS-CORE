@@ -59,7 +59,7 @@ workflow inputs, logs and review records.
 
 The staging job is deployed without the short-lived writer grant. Verify the new
 controller is Ready at generation 35 and that its execution count is still 29
-before issuing a grant. Version 1 was revoked. Under separate provisioning
+before issuing a grant. The tokens for versions 1 and 2 were revoked. Under separate provisioning
 approval, record the new enabled version and verify the GitHub grant has enough
 lifetime for the entire recovery approval window. In a reviewed checkout, run
 `python3 containers/mb03-controller/promote-recovery-image.py --render-writer-validation NUMBER`
@@ -82,3 +82,16 @@ the worker and publishes the acknowledged checkpoint output under one Neon fence
 A lost response or failed mutation requires read-only reconciliation of the existing
 run, lock, journal, checkpoint and GitHub branch/PR before further action. The
 returned draft and worker evidence still require independent verification and CI.
+
+For an authorized writer-reference dry run, the protected caller invokes
+`python3 containers/mb03-controller/validate-writer-reference.py NUMBER` once **in place
+of** posting the rendered request itself. Capture stdout in the private check
+receipt as it is emitted. The checker performs one validation-only POST and
+read-only reconciliation. The initial JSON line records allowlisted comparisons
+before looking up the operation. A matching metadata preview proves what the
+provider echoed. Terminal success requires a completed operation with a matching
+Execution response and unchanged job history. A lost response, missing fields,
+404 or nonzero exit leaves the grant unusable for this gate. The caller must
+revoke the token and disable its numbered version on failure, including timeout
+or interruption. The checker has no GitHub credential or Secret Manager write
+access requirement. Even a successful dry run does not test a live secret read.
