@@ -167,6 +167,17 @@ pair for this handoff is writer version 6 and approval version 1. If either
 slot already exists, stop and reconcile. Neither the operator nor the reviewer
 needs a live signature to review the workflow.
 
+Before opening the protected run, the custodians can run this local check from the
+exact reviewed checkout, with its locked dependencies and the replacement vault mounted:
+
+    python3 containers/mb03-controller/recovery_custodian.py --preflight-only "$CORE_SHA" "$PRIVATE_PEM_PATH" "$PUBLIC_PEM_PATH"
+
+This reads secret-version metadata, checks custodian permissions, verifies the public
+fingerprint and signer preview, and checks for a previous local issuance marker.
+It does not open a private key, mint a grant, sign, post a confirmation, or submit a task.
+The live handoff repeats its own checks. If an inventory times out, reconcile metadata
+and the issuance marker before any later handoff.
+
 1. After separate live authorization, the owner dispatches the existing controller-image
    workflow on reviewed Core main with `writer_action=recover-mission-001` and
    `writer_manifest_sha256=adfb123dd93e3455332cd97260252d07cc5f3d7b72c9d671968bba9277efda88`.

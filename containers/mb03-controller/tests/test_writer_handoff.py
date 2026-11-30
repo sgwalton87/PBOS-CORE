@@ -40,6 +40,31 @@ class WriterHandoffTests(unittest.TestCase):
         responses = [self.run, {"jobs": [self.job]}, [self.approval] if reviews is None else reviews]
         return h.approved_step(BOUND, Mock(side_effect=responses), lambda: now)
 
+    def test_local_inventory_reads_once_with_separate_deadline(self):
+        for secret, label in ((local.SECRET, "Writer"), ("mb03-mission-001-recovery-approval", "Approval")):
+            args = ["secrets", "versions", "list", secret]
+            with self.subTest(secret=secret), patch.object(local, "command", return_value=b"[]") as call:
+                self.assertEqual(local.cloud(args), [])
+                self.assertEqual(call.call_args.kwargs, {"timeout": 90})
+                for failure in (subprocess.TimeoutExpired("sensitive fixture", 90),
+                                subprocess.CalledProcessError(1, "sensitive fixture")):
+                    call.reset_mock()
+                    call.side_effect = failure
+                    with self.assertRaisesRegex(h.HandoffError, label + " secret version inventory") as raised:
+                        local.cloud(args)
+                    self.assertNotIn("sensitive fixture", str(raised.exception))
+                    call.assert_called_once()
+            for output in (b"", b"null", b"{}", b"invalid"):
+                with patch.object(local, "command", return_value=output), self.assertRaises(h.HandoffError):
+                    local.cloud(args)
+
+    def test_secret_mutation_keeps_existing_timeout_and_single_attempt(self):
+        with patch.object(subprocess, "check_output", side_effect=subprocess.TimeoutExpired("fixture", 30)) as call:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                local.cloud(["secrets", "versions", "disable", "6", "--secret=" + local.SECRET])
+            self.assertEqual(call.call_args.kwargs["timeout"], 30)
+            call.assert_called_once()
+
     def test_requires_matching_run_review_and_successful_preflight(self):
         self.assertTrue(self.approved())
         for key, bad in (("head_sha", "b"*40), ("run_attempt", 2), ("status", "completed"), ("head_branch", "dev")):

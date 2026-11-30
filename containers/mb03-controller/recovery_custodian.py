@@ -120,24 +120,34 @@ class RecoveryCustody:
             print("Approval version creation ambiguous. Reconcile metadata before proceeding.", file=sys.stderr)
 
 
+def main(run, sha, private, public):
+    if sys.platform == "darwin":
+        os.environ.setdefault("SSL_CERT_FILE", "/etc/ssl/cert.pem")
+    os.chdir(ROOT)
+    require(writer.command(["git", "rev-parse", "HEAD"]).decode().strip() == sha
+            and not writer.command(["git", "status", "--porcelain", "--untracked-files=no"]),
+            "Use clean tracked source at the reviewed SHA")
+    custody = RecoveryCustody(private, public)
+    if run == "--preflight-only":
+        writer.check_writer_access(h.WRITER_VERSION)
+        custody.preflight()
+        require(not os.path.lexists(writer.KEY.parent / ("writer-check-" + h.WRITER_VERSION + ".issued")),
+                "Writer issuance marker already exists; reconcile only")
+        print("Local recovery preflight passed. No grant issued or signature requested.")
+        return
+    bound = h.binding(run, sha)
+    def terminate(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        writer.issue_and_watch(bound, custody)
+    finally:
+        custody.cleanup()
+
+
 if __name__ == "__main__":
     try:
-        run, sha, private, public = sys.argv[1:]
-        bound = h.binding(run, sha)
-        if sys.platform == "darwin":
-            os.environ.setdefault("SSL_CERT_FILE", "/etc/ssl/cert.pem")
-        os.chdir(ROOT)
-        require(writer.command(["git", "rev-parse", "HEAD"]).decode().strip() == sha
-                and not writer.command(["git", "status", "--porcelain", "--untracked-files=no"]),
-                "Use clean tracked source at the reviewed SHA")
-        custody = RecoveryCustody(private, public)
-        def terminate(*_):
-            raise KeyboardInterrupt
-        signal.signal(signal.SIGTERM, terminate)
-        try:
-            writer.issue_and_watch(bound, custody)
-        finally:
-            custody.cleanup()
+        main(*sys.argv[1:])
     except (Exception, KeyboardInterrupt) as exc:
         print(str(exc) if isinstance(exc, HandoffError) else "Recovery stopped; reconcile run and secret versions.",
               file=sys.stderr)
