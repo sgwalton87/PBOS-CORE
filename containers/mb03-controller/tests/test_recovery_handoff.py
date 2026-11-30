@@ -1,0 +1,194 @@
+import copy
+import hashlib
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recovery_handoff as h
+import recovery_custodian as custodian
+import writer_handoff as handoff
+
+START = 1796047200
+BOUND = h.binding("123", "a" * 40)
+def utc(t):
+    return h.datetime.fromtimestamp(t, h.timezone.utc).isoformat()
+
+def confirmation(**updates):
+    fields = {**BOUND, "nonce": "9ab94732-bb86-42d5-9b13-8d04d5c37968",
+              "issuedAt": utc(START), "expiresAt": utc(START + 900), "grantExpiresAt": utc(START + 3600), **updates}
+    return {"user": {"id": h.OWNER_ID}, "created_at": utc(START), "updated_at": utc(START),
+            "body": h.PREFIX + json.dumps(fields)}
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        p = h.promotion
+        self.v1 = {"metadata": {"name": p["JOB"], "uid": p["UID"], "generation": 35, "resourceVersion": "r"},
+                   "spec": {"fixture": 1}, "status": {"observedGeneration": 35, "executionCount": 29,
+                   "latestCreatedExecution": {"name": p["PREVIOUS"], "completionStatus": "EXECUTION_SUCCEEDED"},
+                   "conditions": [{"type": "Ready", "status": "True"}]}}
+        self.v2 = {"uid": p["UID"], "generation": 35, "observedGeneration": 35, "etag": "reviewed",
+                   "latestCreatedExecution": {"name": p["PREVIOUS"]}, "executionCount": 29,
+                   "terminalCondition": {"state": "CONDITION_SUCCEEDED"},
+                   "template": {"template": {"containers": [{"image": p["IMAGE"], "args": ["--recover-plan-ready"],
+                                                             "env": [], "name": "controller"}]}}}
+        digest = hashlib.sha256(b'{"fixture":1}').hexdigest()
+        self.addCleanup(patch.stopall)
+        patch.object(h, "SPEC_HASH", digest).start()
+        self.posts = []
+        self.execution = h.JOB[4:] + "/executions/" + p["JOB"] + "-fresh"
+        self.api = Mock(return_value=[confirmation()])
+
+    def cloud(self, method, path, body=None):
+        if method == "GET":
+            return copy.deepcopy({h.promotion["ENDPOINT"]: self.v1, h.JOB: self.v2}[path])
+        self.assertEqual((method, path), ("POST", h.JOB + ":run"))
+        self.posts.append(body)
+        return {"metadata": {"name": self.execution}}
+
+    def submit(self):
+        return h.submit(BOUND, START, self.cloud, self.api, lambda: START, self.fail)
+
+    def test_exactly_one_paired_override_and_no_inline_values(self):
+        self.assertEqual(self.submit(), self.execution)
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.posts[0], {"etag":"reviewed", "overrides":{"containerOverrides":[{
+            "name":"controller", "env":[
+                {"name":"PBOS_GITHUB_APP_WRITER_GRANT_JSON", "valueSource":{"secretKeyRef":{
+                    "secret":"mb03-staging-writer-grant","version":"6"}}},
+                {"name":"PBOS_RECOVERY_APPROVAL_JSON","valueSource":{"secretKeyRef":{
+                    "secret":h.APPROVAL, "version":"1"}}}]}]}})
+        self.assertEqual(self.api.call_count, 2)
+
+    def test_lost_response_after_submission_never_retransmits(self):
+        def lose(method, path, body=None):
+            result = self.cloud(method, path, body)
+            if method == "POST":
+                raise TimeoutError("lost response")
+            return result
+        with self.assertRaises(TimeoutError):
+            h.submit(BOUND, START, lose, self.api, lambda: START, self.fail)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_invalid_window_binding_and_conflicting_acks(self):
+        for changes in ({"expiresAt": utc(START + 659)}, {"expiresAt": utc(START + 901)},
+                        {"issuedAt": utc(START + 1)}, {"grantExpiresAt": utc(START + 899)},
+                        {"scopeDigest": "wrong"}, {"approvalVersion": "latest"}, {"attempt": 2}):
+            self.api.return_value = [confirmation(**changes)]
+            with self.subTest(changes=changes), self.assertRaises(handoff.HandoffError):
+                self.submit()
+        self.api.return_value = [confirmation(), confirmation()]
+        with self.assertRaises(handoff.HandoffError):
+            self.submit()
+        self.assertEqual(self.posts, [])
+
+    def test_missing_or_withdrawn_authorization_fails_before_post(self):
+        for c in (dict(confirmation(), user={"id": 0}), confirmation(run="124")):
+            self.assertIsNone(h.live_ticket(BOUND, START, START, Mock(return_value=[c])))
+        self.api.side_effect = [[confirmation()], []]
+        with self.assertRaises(handoff.HandoffError):
+            self.submit()
+        with self.assertRaises(ValueError):
+            h.submit(BOUND, START, self.cloud, Mock(return_value=[]), lambda: START+901, self.fail)
+        self.assertEqual(self.posts, [])
+
+    def test_live_spec_history_and_generation_drift_block_before_post(self):
+        for target, changes in ((self.v2, {"generation": 36}), (self.v2, {"executionCount":30}),
+                                (self.v1, {"spec":{"fixture":2}}), (self.v2, {"reconciling":True})):
+            with self.subTest(changes=changes), patch.dict(target, changes), self.assertRaises(ValueError):
+                self.submit()
+        self.assertEqual(self.posts, [])
+
+    def test_execution_readback_requires_both_exact_secret_references(self):
+        c, = h.baseline(self.cloud)["overrides"]["containerOverrides"]
+        c["args"] = ["--recover-plan-ready"]
+        task = {"containers":[c], "maxRetries":0}
+        h.verify_executed_refs(task)
+        c["env"].pop()
+        with self.assertRaises(handoff.HandoffError):
+            h.verify_executed_refs(task)
+
+    def test_custodian_waits_for_protected_run_and_verified_writer_before_signing(self):
+        custody = custodian.RecoveryCustody("unused","unused")
+        gate = Mock(side_effect=[False, False, True, False])
+        wait = custodian.writer.wait_for_approval
+        with patch.object(custodian.writer, "wait_for_approval", side_effect=lambda b, check: wait(b, check, lambda _: None)), \
+             patch.object(custody,"preflight"), patch.object(custody,"approved", side_effect=gate), \
+             patch.object(custodian.writer,"gh_json",return_value={"id": h.OWNER_ID}), \
+             patch.object(custodian.writer,"disabled_predecessors"), patch.object(custodian.writer.time,"sleep"), \
+             patch.object(custodian.writer,"command",return_value=b"fixture"), \
+             patch.object(custodian.writer,"request",side_effect=lambda *a:(200,a[-1])), \
+             patch.object(custody,"confirm") as sign, patch.object(custodian.writer,"app_jwt") as app_key:
+            # A protected step disappearing after the wait must still block issuance.
+            with self.assertRaisesRegex(handoff.HandoffError, "no longer accepts"):
+                custodian.writer.issue_and_watch(BOUND, custody)
+            sign.assert_not_called()
+            app_key.assert_not_called()
+
+    def test_recovery_uses_independent_review_and_recovery_step_only(self):
+        with patch.object(h, "approved_step") as check:
+            h.approved(BOUND)
+            check.assert_called_once_with(BOUND, job_name=h.NAME, step=h.WAIT, baseline=h.PRECHECK, window=720)
+        workflow = (h.HERE.parents[1]/".github/workflows/mb03-playbook-controller-image.yml").read_text()
+        job = workflow.split("\n  recover-mission-001:\n")[1].split("\n  publish-staging-image:\n")[0]
+        for required in (h.NAME, h.WAIT, h.PRECHECK, "environment: pbos-genesis-staging",
+                         "github.run_attempt == '1'", "github.actor_id == '294628948'", "refs/heads/main",
+                         h.promotion["MANIFEST_SHA"]):
+            self.assertIn(required, job)
+
+    def test_signer_and_owner_confirm_before_any_approval_is_stored(self):
+        import io
+        custody = custodian.RecoveryCustody("private-fixture","public-fixture")
+        data = json.loads(confirmation()["body"][len(h.PREFIX):])
+        payload = {k:data[k] for k in ("nonce","scopeDigest","issuedAt","expiresAt")}
+        raw = json.dumps({"pin":{"runId":h.PIN}, "publicationBase":h.BASE, "approval":{"payload":payload,
+                          "signatureBase64":"fixture-signature"}}).encode()
+        meta = {"name":custodian.RESOURCE+"1","state":"ENABLED"}
+        for consent in ("DECLINE", "EXECUTE "+payload["nonce"]):
+            custody.stored = None
+            response = io.StringIO(consent + "\n")
+            with patch.object(custodian, "github_preflight") as target, patch.object(custody, "preflight"), \
+                 patch.object(h, "approved", return_value=True), patch.object(custodian.select, "select",return_value=([1],[],[])), \
+                 patch.object(custodian.sys, "stdin", response), patch.object(custodian.time, "time", return_value=START), \
+                 patch.object(custodian.writer, "command", return_value=b"fixture"), \
+                 patch.object(custodian.subprocess, "check_output", return_value=raw) as signer, \
+                 patch.object(custodian.writer, "cloud",side_effect=[[],meta,{},dict(meta,state="DISABLED")]), \
+                 patch.object(custodian.writer, "request", return_value=(200,meta)) as store:
+                if consent == "DECLINE":
+                    with self.assertRaises(handoff.HandoffError):
+                        custody.confirm(BOUND, {"expires_at":data["grantExpiresAt"]}, "fixture")
+                    store.assert_not_called()
+                else:
+                    message = custody.confirm(BOUND, {"expires_at":data["grantExpiresAt"]}, "fixture")
+                    self.assertEqual(json.loads(message[len(h.PREFIX):]), data)
+                    self.assertNotIn("fixture-signature", message)
+                    self.assertEqual(custody.stored, "1")
+                    self.assertEqual(store.call_count, 1)
+                    custody.cleanup()
+                signer.assert_called_once()
+                target.assert_called_once_with("fixture")
+
+    def test_github_base_movement_stops_before_signer(self):
+        custody = custodian.RecoveryCustody("unused", "unused")
+        with patch.object(custodian.writer, "github", return_value=(200, {"object":{"sha":"other"}})), \
+             patch.object(custodian.subprocess, "check_output") as signer, self.assertRaises(handoff.HandoffError):
+            custody.confirm(BOUND, {}, "fixture")
+        signer.assert_not_called()
+
+    def test_old_execution_id_never_acknowledges_new_submission(self):
+        def old(method, path, body=None):
+            result = self.cloud(method, path, body)
+            if method == "POST":
+                return {"metadata":{"name":h.JOB[4:]+"/executions/"+h.promotion["PREVIOUS"]}}
+            return result
+        with self.assertRaises(handoff.HandoffError):
+            h.submit(BOUND, START, old, self.api, lambda:START, self.fail)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_slow_final_read_cannot_spend_the_dispatch_margin(self):
+        now = Mock(side_effect=[START, START, START, START, START+241])
+        with self.assertRaisesRegex(handoff.HandoffError, "margin"):
+            h.submit(BOUND, START, self.cloud, self.api, now, self.fail)
+        self.assertEqual(self.posts, [])

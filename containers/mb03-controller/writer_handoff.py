@@ -47,7 +47,8 @@ def timestamp(iso):
     return dt.timestamp()
 
 
-def approved_step(bound, api=gh_json, now=time.time):
+def approved_step(bound, api=gh_json, now=time.time, *, job_name=None, step=STEP,
+                  baseline="Verify interrupted readiness baseline", window=180):
     base = "repos/" + REPO + "/actions/runs/" + bound["run"]
     run = api(base)
     require(str(run["id"]) == bound["run"] and run["run_attempt"] == 1 and run["head_sha"] == bound["sha"]
@@ -55,17 +56,17 @@ def approved_step(bound, api=gh_json, now=time.time):
             and run["event"] == "workflow_dispatch" and run["actor"]["id"] == OWNER_ID
             and run["status"] != "completed", "Wrong, repeated or completed protected run")
     jobs = api(base + "/attempts/1/jobs")["jobs"]
-    matches = [j for j in jobs if j["name"] == "Writer readiness check only " + bound["version"]]
+    matches = [j for j in jobs if j["name"] == (job_name or "Writer readiness check only " + bound["version"])]
     if not matches:
         return False
     require(len(matches) == 1 and matches[0]["status"] != "completed", "Writer job has ended or is ambiguous")
     steps = matches[0]["steps"]
-    active = [s for s in steps if s["name"] == STEP and s["status"] == "in_progress"]
+    active = [s for s in steps if s["name"] == step and s["status"] == "in_progress"]
     if not active:
         return False
-    require(len(active) == 1 and -2 <= now() - timestamp(active[0]["started_at"]) < 180,
+    require(len(active) == 1 and -2 <= now() - timestamp(active[0]["started_at"]) < window,
             "Insufficient protected handoff time remaining")
-    require(any(s["name"] == "Verify interrupted readiness baseline" and s["conclusion"] == "success" for s in steps),
+    require(any(s["name"] == baseline and s["conclusion"] == "success" for s in steps),
             "Staging preflight did not pass")
     reviews = api(base + "/approvals")
     require(any(r["user"]["login"] == "PlaybookNoReply" and r["state"] == "approved"

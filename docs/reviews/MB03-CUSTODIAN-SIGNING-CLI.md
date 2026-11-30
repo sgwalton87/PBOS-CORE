@@ -158,3 +158,43 @@ the existing protected staging environment.
    or accessing the token. Follow the grant custodian's revocation and version disablement procedure. Never
    repeat the check based solely on a missing operation. A successful probe does
    not authorize a signed recovery or prove GitHub accepted a draft PR write.
+
+### Paired handoff for the interrupted Mission 001
+
+The staging job stays at generation 35. Its recovery command consumes a fresh
+writer grant and a fresh recovery approval in the same execution. The single-use
+pair for this handoff is writer version 6 and approval version 1. If either
+slot already exists, stop and reconcile. Neither the operator nor the reviewer
+needs a live signature to review the workflow.
+
+1. After separate live authorization, the owner dispatches the existing controller-image
+   workflow on reviewed Core main with `writer_action=recover-mission-001` and
+   `writer_manifest_sha256=816503c657ac78460ea753a96b976eb6fbe03020b4d1148fc962852932fbb5f6`.
+   Leave other inputs empty. The independent environment reviewer approves that
+   particular recovery run. Dispatch and review alone cannot start the Cloud Run task.
+2. On the clean reviewed checkout with locked dependencies installed, the App
+   custodian starts the local command below. Supply the actual GitHub Actions run ID
+   and full Core commit as the first two arguments. Viveca controls the encrypted
+   volume and enters her own passphrase locally. The procedure requires both custodians
+   to participate in the same trusted local session; never transfer a key for this purpose.
+
+       python3 containers/mb03-controller/recovery_custodian.py "$RUN_ID" "$CORE_SHA" "$PRIVATE_PEM_PATH" "$PUBLIC_PEM_PATH"
+
+3. The protected job reads the existing readiness receipt and verifies the signed
+   job, execution history and caller permissions. The local issuer waits for that
+   step and PlaybookNoReply's approval. It verifies the writer token's permissions,
+   repository selection, tracked target, publication base and absence of a prior
+   mission PR or branch before opening the signer. The trigger for the 15-minute
+   clock is the signer's scope preview. Never pre-sign while waiting for review.
+4. Viveca checks the recovery prompt. The owner then confirms the exact nonce for
+   a single submission. The handoff publishes only nonsecret confirmation metadata
+   on issue #95. Cloud Run receives two numbered secret references. The workflow
+   re-reads the job and confirmation, requires at least 11 minutes of approval
+   lifetime for the 10-minute task and checks that the writer outlives the approval.
+   Provider startup time can vary. The controller enforces expiration throughout.
+5. Keep the local helper open until cleanup. It revokes the writer grant and disables
+   the created secret versions on ordinary success and failure. After power loss,
+   an ambiguous add, a missing execution ID, or a failed cleanup, inspect the existing
+   run, credential versions, lease, lock, journal and PR before any other action.
+   No automatic retry. Task completion alone does not certify the mission; verify
+   the execution-specific draft, receipts and exact-head CI independently.
