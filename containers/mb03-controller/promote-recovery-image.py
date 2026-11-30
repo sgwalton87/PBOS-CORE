@@ -122,17 +122,17 @@ def promote(mode, request, pause=time.sleep):
     raise ValueError("Update not confirmed; inspect existing job before further action")
 
 
-def writer_validation_request(job, version):
+def writer_validation_request(job, version, *, generation=35, image=IMAGE):
     """Build a validation-only Cloud Run v2 request. No credential or signature is read."""
     require(re.fullmatch(r"[1-9][0-9]{0,18}", version) and version != "1",
             "Select an exact numbered writer version after revoked version 1")
-    require(job["uid"] == UID and int(job["generation"]) == int(job["observedGeneration"]) == 35
+    require(job["uid"] == UID and int(job["generation"]) == int(job["observedGeneration"]) == generation
             and job["terminalCondition"]["state"] == "CONDITION_SUCCEEDED" and job["etag"]
             and int(job["executionCount"]) == 29 and job["latestCreatedExecution"]["name"].split("/")[-1] == PREVIOUS,
             "Recovery controller identity, readiness, or execution history changed")
     task = job["template"]["template"]
     c, = task["containers"]
-    require(c["image"] == IMAGE and c["args"][-1] == "--recover-plan-ready"
+    require(c["image"] == image and c["args"][-1] == "--recover-plan-ready"
             and not any(v["name"] in ("PBOS_GITHUB_APP_WRITER_GRANT_JSON", "PBOS_RECOVERY_APPROVAL_JSON")
                         for v in c["env"]), "Unexpected permanent recovery bindings")
     env = {"name": "PBOS_GITHUB_APP_WRITER_GRANT_JSON",

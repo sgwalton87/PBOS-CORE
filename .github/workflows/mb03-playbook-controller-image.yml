@@ -56,7 +56,7 @@ on:
         options: [none, update, check, inspect-completed, recover-mission-001]
         default: none
       writer_manifest_sha256:
-        description: Approved writer manifest SHA-256 from that publication
+        description: Approved writer manifest SHA-256, or the deployed signed job spec SHA-256 for recovery
         type: string
       writer_secret_version:
         description: Fresh numbered version for check only (never a credential)
@@ -227,7 +227,7 @@ jobs:
       github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
       github.actor_id == '294628948' && github.repository == 'sgwalton87/PBOS-CORE' &&
       github.ref == 'refs/heads/main' && inputs.writer_action == 'recover-mission-001' &&
-      inputs.writer_manifest_sha256 == '816503c657ac78460ea753a96b976eb6fbe03020b4d1148fc962852932fbb5f6' &&
+      inputs.writer_manifest_sha256 == 'adfb123dd93e3455332cd97260252d07cc5f3d7b72c9d671968bba9277efda88' &&
       !inputs.writer_secret_version && !inputs.publish_image_source_sha && !inputs.readiness_manifest_sha256
     runs-on: ubuntu-latest
     environment: pbos-genesis-staging

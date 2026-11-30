@@ -19,7 +19,12 @@ JOB = readiness["SIGNED_PATH"]
 APPROVAL = "mb03-mission-001-recovery-approval"
 WRITER_VERSION = "6"
 APPROVAL_VERSION = "1"
-SPEC_HASH = "c6fdf4816dd1c6c63584e66da0be34c2c1b1461a474f95e17c0a7a40c36319e1"
+# Deployment 46466091550. Cloud Run may resolve the registry index to its Linux AMD64 child.
+GENERATION = 36
+CONTROLLER = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:"
+IMAGE = CONTROLLER + "e69e8837cd457b05f5ab6eac79d9e541c46c7caec1d333c61e8699dfc1a294f5"
+AMD64_IMAGE = CONTROLLER + "400d40bfb583739135d99616175150fc0be7fbf31c9ceb8e424ea59a388462e1"
+SPEC_HASH = "adfb123dd93e3455332cd97260252d07cc5f3d7b72c9d671968bba9277efda88"
 PIN = "f634c6a2-57ca-41f2-8f02-1975ac8f7ef2"
 DIGEST = "d4335325a0aad6bad5e6327e03a6f5ebed26562a41b4950c4b4b55e1873401e1"
 BASE = "c556c418ec453a866cbec266922f394edeab6fb6"
@@ -42,13 +47,13 @@ def approved(bound):
 
 def baseline(request):
     v1 = request("GET", promotion["ENDPOINT"])
-    promotion["lifecycle"](v1, 35)
+    promotion["lifecycle"](v1, GENERATION)
     raw = json.dumps(v1["spec"], sort_keys=True, separators=(",", ":")).encode()
     require(hashlib.sha256(raw).hexdigest() == SPEC_HASH, "Effective signed job spec changed")
     job = request("GET", JOB)
     require(not job.get("reconciling"), "Signed job is reconciling")
     # Also verifies UID, generation, image, mode, previous execution and empty permanent bindings.
-    preview = promotion["writer_validation_request"](job, WRITER_VERSION)
+    preview = promotion["writer_validation_request"](job, WRITER_VERSION, generation=GENERATION, image=IMAGE)
     override, = preview["overrides"]["containerOverrides"]
     override["env"].append({"name": "PBOS_RECOVERY_APPROVAL_JSON", "valueSource": {"secretKeyRef": {
         "secret": APPROVAL, "version": APPROVAL_VERSION}}})
@@ -105,7 +110,8 @@ def submit(bound, start, request, api, now=time.time, pause=time.sleep):
 
 def verify_executed_refs(task):
     c, = task["containers"]
-    require(int(task["maxRetries"]) == 0 and c["args"][-1] == "--recover-plan-ready",
+    require(int(task["maxRetries"]) == 0 and c["args"][-1] == "--recover-plan-ready"
+            and c["image"] in (IMAGE, AMD64_IMAGE),
             "Executed recovery task options differ")
     for key, secret, version in (("PBOS_GITHUB_APP_WRITER_GRANT_JSON", readiness["SECRET"], WRITER_VERSION),
                                 ("PBOS_RECOVERY_APPROVAL_JSON", APPROVAL, APPROVAL_VERSION)):
@@ -129,7 +135,7 @@ def observe(resource, request, pause=time.sleep):
             require(int(info.get("succeededCount", 0)) == 1, "Recovery success unconfirmed")
             verify_executed_refs(info["template"])
             current = request("GET", JOB)
-            require(current["uid"] == promotion["UID"] and int(current["generation"]) == 35 and
+            require(current["uid"] == promotion["UID"] and int(current["generation"]) == int(current["observedGeneration"]) == GENERATION and
                     readiness["history"](current) == (30, resource.split("/")[-1]), "Execution history changed")
             print("Single task completed; draft, receipts and independent certification still require verification.")
             return
@@ -145,9 +151,10 @@ if __name__ == "__main__":
         result = request_cloud("POST", JOB + ":testIamPermissions", {"permissions": sorted(perms)})
         require(perms.issubset(result.get("permissions", [])), "Missing protected caller permissions")
         _, spec = readiness["manifest_for_review"](readiness["MANIFEST"], readiness["MANIFEST_SHA"])
-        receipt = readiness["inspect_completed"](spec, request_cloud, readiness["scoped_receipt"])
+        receipt = readiness["inspect_completed"](spec, request_cloud, readiness["scoped_receipt"],
+                                                 signed_generation=GENERATION)
         print(json.dumps({"status": "RECOVERY_HANDOFF_PREFLIGHT_PASSED", "priorWriterReceipt": receipt,
-                          "signedGeneration": 35, "executionsBefore": 29, "missionSubmitted": False}))
+                          "signedGeneration": GENERATION, "executionsBefore": 29, "missionSubmitted": False}))
     elif mode == "handoff":
         bound = binding(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_SHA"])
         require(os.environ["GITHUB_RUN_ATTEMPT"] == "1", "Repeated protected run")

@@ -45,9 +45,9 @@ def history(job):
     return int(job["executionCount"]), job["latestCreatedExecution"]["name"].split("/")[-1]
 
 
-def signed_unchanged(request):
+def signed_unchanged(request, generation=35):
     job = request("GET", SIGNED_PATH)
-    require(int(job["generation"]) == int(job["observedGeneration"]) == 35
+    require(int(job["generation"]) == int(job["observedGeneration"]) == generation
             and history(job) == (29, SIGNED + "-zt4pd"), "Signed controller changed; reconcile")
 
 
@@ -133,8 +133,8 @@ def preflight(spec, version, request, receipt):
     return {"status": "WRITER_BASELINE_VERIFIED", "readinessExecutions": 5}
 
 
-def inspect_completed(spec, request, receipt):
-    return inspect_execution(spec, "5", COMPLETED_WRITER, request, receipt)
+def inspect_completed(spec, request, receipt, *, signed_generation=35):
+    return inspect_execution(spec, "5", COMPLETED_WRITER, request, receipt, signed_generation=signed_generation)
 
 
 def probe(spec, version, request, receipt, confirm_grant, pause=time.sleep):
@@ -152,7 +152,7 @@ def probe(spec, version, request, receipt, confirm_grant, pause=time.sleep):
     return inspect_execution(spec, version, resource.split("/")[-1], request, receipt, pause)
 
 
-def inspect_execution(spec, version, execution, request, receipt, pause=time.sleep):
+def inspect_execution(spec, version, execution, request, receipt, pause=time.sleep, *, signed_generation=35):
     require(re.fullmatch(re.escape(JOB) + "-[a-z0-9]+", execution), "Unexpected readiness execution ID")
     resource = V2[4:] + "/executions/" + execution
     require(execution != PREVIOUS and (version == "4" or execution != FAILED_START), "Old execution returned")
@@ -173,7 +173,7 @@ def inspect_execution(spec, version, execution, request, receipt, pause=time.sle
     current = request("GET", V2)
     ready(current, spec)
     require(history(current) == (5 if version == "4" else 6, execution), "Readiness execution history mismatch")
-    signed_unchanged(request)
+    signed_unchanged(request, signed_generation)
     expected = {"status": "RECOVERY_WRITER_GRANT_VERIFIED", "execution": execution, "missionId": "MB03-MISSION-001",
                 "sourceSha": common["SOURCE"], "repository": "sgwalton87/playbook-platform", "missionExecutionAuthorized": False}
     return receipt(execution, expected)
