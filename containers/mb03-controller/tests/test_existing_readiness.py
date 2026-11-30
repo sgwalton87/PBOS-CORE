@@ -38,15 +38,16 @@ class TestExistingReadiness(unittest.TestCase):
                 secret = volume["secret"]
                 volumes.append({"name": volume["name"], "secret": {"secret": secret["secretName"],
                                 "items": [{"version": i["key"], "path": i["path"]} for i in secret["items"]]}})
-        self.old = {"metadata": {"generation": 3, "uid": r.UID, "namespace": "211508256780", "resourceVersion": "rv1"},
-                    "status": {"observedGeneration": 3, "executionCount": 3, "latestCreatedExecution": {"name": r.PREVIOUS}}}
-        self.ready = {"uid": r.UID, "generation": "4", "observedGeneration": "4", "etag": "etag2",
-                      "terminalCondition": {"state": "CONDITION_SUCCEEDED"}, "executionCount": 3,
+        self.old = {"metadata": {"generation": 5, "uid": r.UID, "namespace": "211508256780", "resourceVersion": "rv1"},
+                    "status": {"observedGeneration": 5, "executionCount": 6, "latestCreatedExecution": {"name": r.PREVIOUS}}}
+        self.ready = {"uid": r.UID, "generation": "6", "observedGeneration": "6", "etag": "etag2",
+                      "terminalCondition": {"state": "CONDITION_SUCCEEDED"}, "executionCount": 6,
                       "latestCreatedExecution": {"name": r.PREVIOUS}, "template": {"taskCount": 1, "template": {
                           "maxRetries": 0, "serviceAccount": task["serviceAccountName"], "volumes": volumes,
                           "containers": [container]}}}
         self.operation = {"name": r.LOCATION + "/operations/fixture"}
-        self.request = Mock(side_effect=[self.old, {}, self.ready, self.operation])
+        self.access = {"permissions": ["run.jobs.runWithOverrides", "run.executions.get"]}
+        self.request = Mock(side_effect=[self.old, self.access, {}, self.ready, self.operation])
 
     def start(self):
         return r.update_and_start(self.manifest, self.request, lambda _: None)
@@ -55,9 +56,26 @@ class TestExistingReadiness(unittest.TestCase):
         self.assertEqual(self.start(), self.operation)
         calls = [c.args for c in self.request.call_args_list]
         self.assertEqual([(c[0], c[1]) for c in calls],
-                         [("GET", r.V1), ("PUT", r.V1), ("GET", r.V2), ("POST", r.V2 + ":run")])
-        self.assertEqual(calls[1][2]["metadata"]["resourceVersion"], "rv1")
-        self.assertEqual(calls[-1][2], {"etag": "etag2"})
+                         [("GET", r.V1), ("POST", r.V2 + ":testIamPermissions"), ("PUT", r.V1), ("GET", r.V2), ("POST", r.V2 + ":run")])
+        self.assertEqual(calls[2][2]["metadata"]["resourceVersion"], "rv1")
+        self.assertEqual(calls[-1][2], {"etag": "etag2", "overrides": {"containerOverrides": [
+            {"env": [{"name": "PBOS_GITHUB_APP_INSTALLATION_TOKEN", "valueSource": {
+                "secretKeyRef": {"secret": "mb03-staging-reader-installation-token", "version": "2"}}}]}]}})
+
+    def test_override_permission_checked_before_replacement(self):
+        self.access["permissions"].remove("run.jobs.runWithOverrides")
+        with self.assertRaisesRegex(ValueError, "permissions"):
+            self.start()
+        self.assertEqual(self.request.call_count, 2)
+
+    def test_manifest_pins_active_trust_and_no_job_level_github_credentials(self):
+        task = self.manifest["spec"]["template"]["spec"]["template"]["spec"]
+        env = {entry["name"]: entry for entry in task["containers"][0]["env"]}
+        self.assertFalse(any("GITHUB" in name for name in env))
+        self.assertEqual(env["PBOS_MISSION_EXECUTION_APPROVED"]["value"], "false")
+        self.assertEqual(env["PBOS_APPROVAL_PUBLIC_KEY_PEM"]["valueFrom"]["secretKeyRef"]["key"], "2")
+        public = next(v for v in task["volumes"] if v["name"] == "operator-public-key")
+        self.assertEqual(public["secret"]["items"], [{"key": "2", "path": "public.pem"}])
 
     def test_tampered_manifest_rejected(self):
         self.path.write_bytes(self.path.read_bytes() + b" ")
@@ -74,22 +92,23 @@ class TestExistingReadiness(unittest.TestCase):
         self.ready["executionCount"] = 4
         with self.assertRaisesRegex(ValueError, "read-back mismatch"):
             self.start()
-        self.assertEqual(self.request.call_count, 3)
+        self.assertEqual(self.request.call_count, 4)
 
     def test_task_retry_drift_blocks_launch(self):
         self.ready["template"]["template"]["maxRetries"] = 1
         with self.assertRaisesRegex(ValueError, "read-back mismatch"):
             self.start()
-        self.assertEqual(self.request.call_count, 3)
+        self.assertEqual(self.request.call_count, 4)
 
     def test_lost_launch_response_not_retried(self):
-        self.request.side_effect = [self.old, {}, self.ready, TimeoutError()]
+        self.request.side_effect = [self.old, self.access, {}, self.ready, TimeoutError()]
         with self.assertRaises(TimeoutError):
             self.start()
-        self.assertEqual(self.request.call_count, 4)
+        self.assertEqual(self.request.call_count, 5)
 
     def test_operation_readback_and_receipt_are_tied_to_exact_execution(self):
         execution = r.JOB + "-abcde"
+        self.ready["template"]["template"]["containers"][0]["env"].append(r.reader_override())
         response = {"name": r.LOCATION + "/jobs/" + r.JOB + "/executions/" + execution, "succeededCount": 1,
                     "taskCount": 1, "template": self.ready["template"]["template"]}
         get = Mock(return_value={**self.operation, "done": True, "response": response})
@@ -110,9 +129,10 @@ class TestExistingReadiness(unittest.TestCase):
     def test_execution_accepts_only_pinned_image_or_its_linux_amd64_manifest(self):
         task = copy.deepcopy(self.ready["template"]["template"])
         container = task["containers"][0]
+        container["env"].append(r.reader_override())
         index = container["image"]
         repository = index.split("@")[0]
-        child = repository + "@sha256:7b28cc50271b30eb2f65867b5193b2dc2fb4002173be3d10aada6c6519c1ca6a"
+        child = repository + "@sha256:36b9dc179dcb1e32792a7cfb24dd28de390330ef4b8ac874631d7054c2d9d56e"
         name = r.JOB + "-cmgds"
         operation = {**self.operation, "done": True, "response": {
             "name": r.LOCATION + "/jobs/" + r.JOB + "/executions/" + name,
@@ -121,7 +141,7 @@ class TestExistingReadiness(unittest.TestCase):
             container["image"] = image
             self.assertEqual(r.verify_execution(operation, self.manifest, Mock()), name)
         for image in (repository + "@sha256:" + "a" * 64, child.replace(repository, "other/repo"),
-                      repository + "@sha256:1dbbeed16d987489d1dbb64056ee4696545c3f42af38c307dacfaf35b86fa202",
+                      repository + "@sha256:f7e1f157ef83908669ebbe4adb8a487a7ddefe9831ff85bd01b702ff0acdb29e",
                       repository + ":latest"):
             with self.subTest(image=image), self.assertRaisesRegex(ValueError, "image"):
                 container["image"] = image
@@ -152,35 +172,33 @@ class TestExistingReadiness(unittest.TestCase):
     def test_job_template_still_requires_exact_reviewed_index(self):
         container = self.ready["template"]["template"]["containers"][0]
         container["image"] = container["image"].split("@")[0] + (
-            "@sha256:7b28cc50271b30eb2f65867b5193b2dc2fb4002173be3d10aada6c6519c1ca6a")
+            "@sha256:36b9dc179dcb1e32792a7cfb24dd28de390330ef4b8ac874631d7054c2d9d56e")
         with self.assertRaisesRegex(ValueError, "image"):
             self.start()
-        self.assertEqual(self.request.call_count, 3)
+        self.assertEqual(self.request.call_count, 4)
 
     def test_wrong_or_unpinned_reader_blocks_start(self):
         env = self.ready["template"]["template"]["containers"][0]["env"]
-        reader = next(e for e in env if e["name"] == "PBOS_GITHUB_APP_INSTALLATION_TOKEN")
-        self.assertEqual(reader["valueSource"]["secretKeyRef"],
-                         {"secret": "mb03-staging-reader-installation-token", "version": "1"})
-        env.remove(reader)
-        for replacement in ([], [reader, reader], [{"name": reader["name"], "value": "fixture"}],
-                            [{"name": reader["name"], "valueSource": {"secretKeyRef": {
-                                "secret": "mb03-staging-reader-installation-token", "version": "latest"}}}]):
+        reader = r.reader_override()
+        for replacement in ([], [reader, reader], [{"name": r.READER_ENV, "value": "fixture"}],
+                            [r.reader_override("other-project")],
+                            [dict(reader, valueSource={"secretKeyRef": {"secret": r.READER, "version": "latest"}})]):
             with self.subTest(replacement=replacement):
-                env.extend(replacement)
-                request = Mock(side_effect=[self.old, {}, self.ready])
-                with self.assertRaisesRegex(ValueError, "environment"):
-                    r.update_and_start(self.manifest, request)
-                self.assertEqual(request.call_count, 3)
-                for entry in replacement:
-                    env.remove(entry)
+                actual = copy.deepcopy(self.ready["template"]["template"])
+                actual["containers"][0]["env"].extend(replacement)
+                expected = self.manifest["spec"]["template"]["spec"]["template"]["spec"]
+                with self.assertRaisesRegex(ValueError, "reader|environment"):
+                    r.verify_task_bindings(actual, expected, executed=True)
+        env.append(reader)
+        with self.assertRaisesRegex(ValueError, "environment"):
+            self.start()
 
     def test_writable_state_mount_blocks_start(self):
         state = next(v for v in self.ready["template"]["template"]["volumes"] if v["name"] == "execution-state")
         state["gcs"]["readOnly"] = False
         with self.assertRaisesRegex(ValueError, "storage binding"):
             self.start()
-        self.assertEqual(self.request.call_count, 3)
+        self.assertEqual(self.request.call_count, 4)
 
     def test_recovery_receipt_rejects_drift_in_every_field(self):
         execution = r.JOB + "-abcde"

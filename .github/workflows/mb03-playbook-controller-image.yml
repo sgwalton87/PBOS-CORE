@@ -137,7 +137,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && (!inputs.writer_action || inputs.writer_action == 'none') && !inputs.publish_image_source_sha && github.run_attempt == '1' &&
       github.repository == 'sgwalton87/PBOS-CORE' && github.ref == 'refs/heads/main' &&
-      inputs.readiness_manifest_sha256 == '2dc4bd249634807ccc6b6418011713d9814a6c1bdc5829e3b53280eb74aa452c'
+      inputs.readiness_manifest_sha256 == '5e816c2d9e840f1ee88ab34427dd4f1c361f8b12bc78f9a5a5d129b72e27aa57'
     runs-on: ubuntu-latest
     environment: pbos-genesis-staging
     timeout-minutes: 25
@@ -151,7 +151,7 @@ jobs:
       - name: Check one-shot update and execution guards
         run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_existing_readiness.py
       - name: Verify pinned recovery-package manifest before authentication
-        run: echo "2dc4bd249634807ccc6b6418011713d9814a6c1bdc5829e3b53280eb74aa452c  infra/mb03/job.recovery-package.review-only.yaml" | sha256sum --check
+        run: echo "5e816c2d9e840f1ee88ab34427dd4f1c361f8b12bc78f9a5a5d129b72e27aa57  infra/mb03/job.recovery-package.review-only.yaml" | sha256sum --check
       - uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}

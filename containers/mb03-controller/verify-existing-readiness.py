@@ -14,8 +14,13 @@ PROJECT = "pbos-genesis-staging"
 REGION = "us-west1"
 JOB = "pbos-mb03-playbook-readiness"
 UID = "950acb8f-48ec-428d-ae67-087ed5b61a9d"
-PREVIOUS = JOB + "-4bk97"
-MANIFEST_SHA = "2dc4bd249634807ccc6b6418011713d9814a6c1bdc5829e3b53280eb74aa452c"
+PREVIOUS = JOB + "-7n7kz"
+BASE_GENERATION = 5
+BASE_EXECUTIONS = 6
+READER = "mb03-staging-reader-installation-token"
+READER_ENV = "PBOS_GITHUB_APP_INSTALLATION_TOKEN"
+RECEIPT_VIEW = "mb03-writer-readiness-stdout"
+MANIFEST_SHA = "5e816c2d9e840f1ee88ab34427dd4f1c361f8b12bc78f9a5a5d129b72e27aa57"
 SOURCE = "b2c2259d67f30ca068f32cd1889542991f294e42"
 LOCATION = f"projects/{PROJECT}/locations/{REGION}"
 LOCATION_PATTERN = rf"projects/(?:{PROJECT}|211508256780)/locations/{REGION}"
@@ -73,6 +78,10 @@ def cloud_request(method, path, body=None):
         conn.close()
 
 
+def reader_override(secret=READER):
+    return {"name": READER_ENV, "valueSource": {"secretKeyRef": {"secret": secret, "version": "2"}}}
+
+
 def verify_task_bindings(task, spec, *, executed=False):
     container, = task["containers"]
     expected, = spec["containers"]
@@ -83,7 +92,7 @@ def verify_task_bindings(task, spec, *, executed=False):
             and all(container[k] == expected[k] for k in ("command", "args")),
             "Readiness read-back mismatch: task")
     # Cloud Run rewrites v1 valueFrom to v2 valueSource. Compare every entry,
-    # including the numbered reader version, without printing literal values.
+    # including the execution-only reader override, without printing literal values.
     want = []
     for entry in expected["env"]:
         if "valueFrom" in entry:
@@ -92,6 +101,13 @@ def verify_task_bindings(task, spec, *, executed=False):
                 "secret": ref["name"], "version": ref["key"]}}})
         else:
             want.append(entry)
+    if executed:
+        matches = [e for e in container["env"] if e["name"] == READER_ENV]
+        require(len(matches) == 1, "Readiness read-back mismatch: reader")
+        secret = matches[0].get("valueSource", {}).get("secretKeyRef", {}).get("secret")
+        require(secret in (READER, f"projects/{PROJECT}/secrets/{READER}",
+                           f"projects/211508256780/secrets/{READER}"), "Readiness read-back mismatch: reader")
+        want.append(reader_override(secret))
     by_name = itemgetter("name")
     require(sorted(container["env"], key=by_name) == sorted(want, key=by_name),
             "Readiness read-back mismatch: environment")
@@ -123,16 +139,19 @@ def update_and_start(manifest, request, pause=time.sleep):
     job = request("GET", V1)
     meta, status = job["metadata"], job["status"]
     require(meta["uid"] == UID and meta.get("resourceVersion")
-            and int(meta["generation"]) == 3 and int(status["observedGeneration"]) == 3
-            and int(status["executionCount"]) == 3 and status["latestCreatedExecution"]["name"] == PREVIOUS,
+            and int(meta["generation"]) == BASE_GENERATION and int(status["observedGeneration"]) == BASE_GENERATION
+            and int(status["executionCount"]) == BASE_EXECUTIONS and status["latestCreatedExecution"]["name"] == PREVIOUS,
             "Readiness job has moved; reconcile existing execution")
+    needed = {"run.jobs.runWithOverrides", "run.executions.get"}
+    allowed = request("POST", V2 + ":testIamPermissions", {"permissions": sorted(needed)})
+    require(needed.issubset(allowed.get("permissions", [])), "Readiness execution permissions unavailable")
     # Only transport metadata is added to the digest-verified document. Match the last live read.
     manifest["metadata"].update(namespace=meta["namespace"], resourceVersion=meta["resourceVersion"])
     request("PUT", V1, manifest)
     for _ in range(60):
         updated = request("GET", V2)
-        require(updated["uid"] == UID and int(updated["generation"]) in (3, 4), "Unexpected readiness generation")
-        if int(updated.get("observedGeneration", 0)) == 4 and int(updated["generation"]) == 4 and not updated.get("reconciling"):
+        require(updated["uid"] == UID and int(updated["generation"]) in (BASE_GENERATION, BASE_GENERATION + 1), "Unexpected readiness generation")
+        if int(updated.get("observedGeneration", 0)) == BASE_GENERATION + 1 and int(updated["generation"]) == BASE_GENERATION + 1 and not updated.get("reconciling"):
             break
         pause(2)
     else:
@@ -143,9 +162,13 @@ def update_and_start(manifest, request, pause=time.sleep):
     verify_task_bindings(task, spec)
     require(updated["terminalCondition"]["state"] == "CONDITION_SUCCEEDED"
             and updated["latestCreatedExecution"]["name"].split("/")[-1] == PREVIOUS
-            and int(updated["executionCount"]) == 3 and int(template["taskCount"]) == 1
+            and int(updated["executionCount"]) == BASE_EXECUTIONS and int(template["taskCount"]) == 1
             and updated.get("etag"), "Readiness read-back mismatch; execution blocked")
-    return request("POST", V2 + ":run", {"etag": updated["etag"]})
+    override = {"env": [reader_override()]}
+    if task["containers"][0].get("name"):
+        override["name"] = task["containers"][0]["name"]
+    return request("POST", V2 + ":run", {"etag": updated["etag"],
+                                        "overrides": {"containerOverrides": [override]}})
 
 
 def verify_execution(operation, manifest, request, pause=time.sleep):
@@ -219,17 +242,16 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--read-receipt":
         print(json.dumps(read_receipt(sys.argv[2])))
     elif len(sys.argv) == 3 and sys.argv[1] == "--read-recovery-receipt":
-        print(json.dumps(read_receipt(sys.argv[2], RECOVERY_RECEIPT)))
+        print(json.dumps(read_receipt(sys.argv[2], RECOVERY_RECEIPT, view=RECEIPT_VIEW)))
     elif len(sys.argv) == 4 and sys.argv[1] == "--inspect-recovery-operation":
         manifest = load_manifest(sys.argv[2])
         execution = verify_execution({"name": sys.argv[3]}, manifest, cloud_request)
-        print(json.dumps(read_receipt(execution, RECOVERY_RECEIPT)))
+        print(json.dumps(read_receipt(execution, RECOVERY_RECEIPT, view=RECEIPT_VIEW)))
     elif len(sys.argv) == 2:
         manifest = load_manifest(sys.argv[1])
         operation = update_and_start(manifest, cloud_request)
         execution = verify_execution(operation, manifest, cloud_request)
         print("Readiness execution:", execution, flush=True)
-        print("Pending independent receipt read-back for this execution:")
-        print("python3 containers/mb03-controller/verify-existing-readiness.py --read-recovery-receipt", execution)
+        print(json.dumps(read_receipt(execution, RECOVERY_RECEIPT, view=RECEIPT_VIEW)))
     else:
         sys.exit("Expected pinned manifest path, --inspect-recovery-operation MANIFEST OPERATION, --read-receipt EXECUTION, or --read-recovery-receipt EXECUTION")
