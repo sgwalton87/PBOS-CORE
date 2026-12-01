@@ -6,14 +6,14 @@ import re
 from pathlib import Path
 
 IMAGE = ("us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller"
-         "@sha256:1b2808d06e3e44efbcf98fa1de5c361de2e824c65e9873efa4f3141a7eb3952e")
+         "@sha256:808d3fc324baa471b7bbf6b990766f0bf7732f9ae99212f571544aa2ddf6a45f")
 INDEX = Path(__file__).resolve().parents[2] / "infra/mb03/worker-boot-controller.index.json"
-FAILED_BOOT = "pbos-mb03-playbook-readiness-gd2k2"
-BASE_GENERATION = 7
-BASE_COUNT = 8
-BEFORE_SPEC = "d6d4e30d881fa1fd2a886f1a424f4ab3f420682f1a8d4f798336f84b57927253"
-AFTER_SPEC = "9783ea38b63d65c99a30bbc76eae243bdef3037b020c7bda8fc50498fa0ef546"
-AFTER_TEMPLATE = "ae94154a783e495d6e7b62d8cb6abd1baa3b41d7bfb709ed92b90c6b9296ba01"
+FAILED_BOOT = "pbos-mb03-playbook-readiness-nfkwl"
+BASE_GENERATION = 8
+BASE_COUNT = 9
+BEFORE_SPEC = "9783ea38b63d65c99a30bbc76eae243bdef3037b020c7bda8fc50498fa0ef546"
+AFTER_SPEC = "13720790fb13f8f438cd86a3d00cb089bd73251bc5b3acdbbf9705fe5865b816"
+AFTER_TEMPLATE = "f702d08a930e8a712c44b2b1c1a0ccb3dc1e93bb7b9b49d6f1d8d94f23cbb077"
 ARGS = ["./node_modules/.bin/tsx", "pbos/tools/mb03-protected-playbook-codex.ts", "--verify-worker-image-boot"]
 WORKER = ("vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker"
           "@sha256:16f0f932bf78ae440ba00f5e1541bfa056740fe6b7013886e1bc1131f5572e95")
