@@ -241,6 +241,18 @@ export async function probeVercelCanary(input: VercelCanaryReadinessInput, signa
     return { status: "READY_WITHOUT_MODEL", sourceSha: input.sourceSha } as const;
 }
 
+async function confirmReadinessStop(api: SandboxApi, input: ImageIdentity, name: string, sessionId: string) {
+    const { token, teamId, projectId } = input;
+    const observed = await api.get({ name, token, teamId, projectId, resume: false, signal: AbortSignal.timeout(5000) });
+    const session = observed.currentSession();
+    const requested = session.requestedStopAt?.getTime();
+    const stopped = session.stoppedAt?.getTime();
+    return observed.name === name && observed.persistent === false && matchesSandboxImage(observed.image, input.image) &&
+        session.sessionId === sessionId && session.status === "stopped" &&
+        requested !== undefined && stopped !== undefined && requested > 0 && stopped >= requested &&
+        observed.currentSnapshotId === undefined && session.snapshottedAt === undefined;
+}
+
 async function withReadinessSandbox(input: ImageIdentity, signal: AbortSignal, api: SandboxApi,
     bootDiagnostics: boolean, check: (vm: Vm) => Promise<void>) {
     signal.throwIfAborted();
@@ -259,8 +271,16 @@ async function withReadinessSandbox(input: ImageIdentity, signal: AbortSignal, a
         await check(vm);
     } finally {
         const stopped = await vm.stop({ signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
-        if (!sessionId || !stopped || stopped.status !== "stopped" || stopped.id !== sessionId || stopped.snapshot) {
-            throw new Error(`Readiness sandbox teardown was not confirmed. sandbox=${sandboxName}`);
+        const failure = `Readiness sandbox teardown was not confirmed. sandbox=${sandboxName}`;
+        if (!sessionId || (stopped && (stopped.id !== sessionId || stopped.snapshot))) {
+            throw new Error(`${failure} reason=stop-identity-or-snapshot`);
+        }
+        if (!stopped || stopped.status !== "stopped") {
+            if (stopped && stopped.status !== "stopping") throw new Error(`${failure} reason=stop-state`);
+            const confirmed = await confirmReadinessStop(api, input, sandboxName, sessionId).catch(() => {
+                throw new Error(`${failure} reason=readback-unavailable`);
+            });
+            if (!confirmed) throw new Error(`${failure} reason=readback-mismatch`);
         }
     }
     return { sandboxName, sessionId, image: input.image, teardown: "stopped" } as const;

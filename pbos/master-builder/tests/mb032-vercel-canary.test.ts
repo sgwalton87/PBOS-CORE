@@ -132,8 +132,73 @@ describe("MB-03.2 concrete SDK provider with synthetic transport", () => {
                 .rejects.toThrow(/unexpected image|command failed|teardown was not confirmed/);
             expect(f.api.create).toHaveBeenCalledOnce();
             expect(f.vm.stop).toHaveBeenCalledOnce();
+            if (problem !== "stop unavailable") expect(f.api.get).not.toHaveBeenCalled();
             if (problem === "wrong image") expect(f.vm.runCommand).not.toHaveBeenCalled();
         });
+
+    function setupStopReadback() {
+        const f = setup(requestedWorker);
+        const session = {
+            sessionId: "sandbox-fixture", status: "stopped", requestedStopAt: new Date(1000) as Date | undefined,
+            stoppedAt: new Date(1200), snapshottedAt: undefined as Date | undefined,
+        };
+        const record = {
+            get name() { return (f.api.create.mock.calls[0][0] as { name: string }).name; },
+            image: reportedWorker, persistent: false, currentSnapshotId: undefined as string | undefined,
+            currentSession: () => session,
+        };
+        const get = vi.fn(async () => record);
+        const api = { create: f.api.create, get } as unknown as Pick<typeof Sandbox, "create" | "get">;
+        f.vm.stop.mockRejectedValueOnce(new Error("private transport details"));
+        const probe = () => probeVercelWorkerBoot(f.policy, f.signal, api);
+        return { f, record, session, get, probe };
+    }
+
+    it("confirms a lost stop acknowledgement from the same stopped session without resuming it", async () => {
+        const { f, get, probe } = setupStopReadback();
+        const receipt = await probe();
+        expect(receipt).toMatchObject({ sessionId: "sandbox-fixture", teardown: "stopped", exitCode: 0 });
+        expect(get).toHaveBeenCalledExactlyOnceWith({
+            name: receipt.sandboxName, projectId: f.policy.projectId, teamId: f.policy.teamId,
+            token: f.policy.token, resume: false, signal: expect.any(AbortSignal),
+        });
+        expect(f.api.create).toHaveBeenCalledOnce();
+        expect(f.vm.runCommand).toHaveBeenCalledOnce();
+        expect(f.vm.stop).toHaveBeenCalledOnce();
+    });
+
+    it("reads the final session when the stop acknowledgement is still stopping", async () => {
+        const { f, probe, get } = setupStopReadback();
+        f.vm.stop.mockReset().mockResolvedValueOnce({ id: "sandbox-fixture", status: "stopping" });
+        await expect(probe()).resolves.toMatchObject({ teardown: "stopped" });
+        expect(get).toHaveBeenCalledOnce();
+        expect(f.vm.stop).toHaveBeenCalledOnce();
+    });
+
+    it.each(["other session", "other sandbox", "other image", "persistent", "snapshot", "session snapshot",
+        "still stopping", "no requested stop", "inverted timestamps", "lookup failed"])(
+        "rejects inconclusive stop read-back: %s", async problem => {
+            const { f, record, session, get, probe } = setupStopReadback();
+            if (problem === "other session") session.sessionId = "another-session";
+            if (problem === "other sandbox") Object.defineProperty(record, "name", { value: "another-sandbox" });
+            if (problem === "other image") record.image = reportedWorker + "-other";
+            if (problem === "persistent") record.persistent = true;
+            if (problem === "snapshot") record.currentSnapshotId = "snapshot-fixture";
+            if (problem === "session snapshot") session.snapshottedAt = new Date();
+            if (problem === "still stopping") session.status = "stopping";
+            if (problem === "no requested stop") session.requestedStopAt = undefined;
+            if (problem === "inverted timestamps") session.stoppedAt = new Date(500);
+            if (problem === "lookup failed") get.mockRejectedValueOnce(new Error("private transport details"));
+            await expect(probe()).rejects.toThrow(/teardown was not confirmed/);
+            expect(get).toHaveBeenCalledOnce();
+            expect(f.vm.stop).toHaveBeenCalledOnce();
+        });
+
+    it("preserves the command failure even after confirming teardown by read-back", async () => {
+        const { f, probe } = setupStopReadback();
+        f.vm.runCommand.mockResolvedValueOnce({ exitCode: 1, stdout: async () => "" });
+        await expect(probe()).rejects.toThrow("Worker boot command returned nonzero.");
+    });
 
     it("preserves the original create status, provider code and request ID without retry or raw error text", async () => {
         const f = setup();
