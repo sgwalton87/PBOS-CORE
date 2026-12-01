@@ -29,7 +29,7 @@ import {
 import type { PlanReadyRecoveryAuthorization } from "../production-runtime/hosted-signed-mission-approval";
 import { inspectHostedPlanReady, interruptedPlan, prepareHostedPlanReadyHandoff } from "../production-runtime/hosted-plan-ready-inspection";
 import { checkpointSealer } from "./mb03-hosted-executor";
-import { VercelPlaybookProvider } from "../master-builder/vercel-remote-provider";
+import { probeVercelWorkerBoot, VercelPlaybookProvider } from "../master-builder/vercel-remote-provider";
 import { GcsRemoteDispatchJournal } from "../master-builder/remote-dispatch-journal";
 import { HttpsModelLeaseIssuer } from "../master-builder/remote-model-credential";
 import { GcsHostedEvidence } from "../master-builder/gcs-hosted-evidence";
@@ -228,6 +228,38 @@ async function verifyProbeIdentity(env: NodeJS.ProcessEnv, readinessJob = false)
         env.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT !== identity || !await googleRuntimeIdentity(identity, env, readinessJob)) {
         throw new Error("MB03_PROBE_IDENTITY: staging job, service account or execution-disabled setting rejected.");
     }
+}
+
+/** Boot-only staging check. Resolve the numbered secret only after validating the task and target. */
+export async function verifyWorkerImageBoot(env: NodeJS.ProcessEnv) {
+    const image = "vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker@sha256:16f0f932bf78ae440ba00f5e1541bfa056740fe6b7013886e1bc1131f5572e95";
+    const teamId = "team_uEIqx3HHy04a9D2ePf3NwRdl";
+    const projectId = "prj_1zGe3VEqWFxaBgxRfKYPI9hafyg9";
+    if (env.PBOS_PLAYBOOK_IMAGE !== image || env.PBOS_VERCEL_SANDBOX_TEAM_ID !== teamId ||
+        env.PBOS_VERCEL_SANDBOX_PROJECT_ID !== projectId || env.PBOS_VERCEL_SANDBOX_TOKEN !== undefined ||
+        env.PBOS_RECOVERY_APPROVAL_JSON !== undefined || env.CLOUD_RUN_TASK_INDEX !== "0" ||
+        env.CLOUD_RUN_TASK_COUNT !== "1" || env.CLOUD_RUN_TASK_ATTEMPT !== "0" ||
+        !/^pbos-mb03-playbook-readiness-[a-z0-9-]+$/.test(env.CLOUD_RUN_EXECUTION ?? "")) throw Error("BOOT_PROBE_BINDING");
+    await verifyProbeIdentity(env, true);
+    const resource = "projects/211508256780/secrets/mb03-vercel-sandbox-token/versions/1";
+    const signal = AbortSignal.timeout(8000);
+    const bearer = await googleAccessToken(signal);
+    const response = await fetch(`https://secretmanager.googleapis.com/v1/${resource}:access`, {
+        headers: { authorization: "Bearer " + bearer }, redirect: "error", signal
+    });
+    if (!response.ok) throw Error(`BOOT_PROBE_SECRET_HTTP_${response.status}`);
+    const record = await response.json().catch(() => { throw Error("BOOT_PROBE_SECRET_FORMAT"); });
+    if (!record || typeof record !== "object" || !("name" in record) || record.name !== resource)
+        throw Error("BOOT_PROBE_SECRET_VERSION");
+    const payload = "payload" in record && record.payload;
+    const data = payload && typeof payload === "object" && "data" in payload && payload.data;
+    if (typeof data !== "string" || !data.length || data.length > 8192) throw Error("BOOT_PROBE_SECRET_FORMAT");
+    const bytes = Buffer.from(data, "base64");
+    const token = bytes.toString("utf8");
+    if (bytes.toString("base64") !== data || !/^[!-~]+$/.test(token)) throw Error("BOOT_PROBE_SECRET_FORMAT");
+    const receipt = await probeVercelWorkerBoot({ token, image, teamId, projectId }, AbortSignal.timeout(90_000));
+    return { status: "WORKER_IMAGE_BOOT_VERIFIED", execution: env.CLOUD_RUN_EXECUTION, teamId, projectId,
+        ...receipt, secretVersion: 1, missionExecuted: false };
 }
 
 /** Authenticate the injected grant from inside the staging readiness task. Discard the writer client. */
@@ -504,7 +536,8 @@ if (require.main === module) {
     const stateProbe = process.argv[2] === "--verify-state-writer" && process.argv.length === 3;
     const journalProbe = process.argv[2] === "--verify-mission-001-journal-read" && process.argv.length === 3;
     const writerProbe = process.argv[2] === "--verify-recovery-writer" && process.argv.length === 3;
-    const check = writerProbe ? verifyRecoveryWriterGrant : journalProbe ? verifyMission001JournalRead :
+    const bootProbe = process.argv[2] === "--verify-worker-image-boot" && process.argv.length === 3;
+    const check = bootProbe ? verifyWorkerImageBoot : writerProbe ? verifyRecoveryWriterGrant : journalProbe ? verifyMission001JournalRead :
         stateProbe ? verifyStateWriter : probe ? verifyEvidenceMount : undefined;
     if (process.argv.length > 2 && !verifyOnly && !inspect && !recoveryPackage && !recover && !check) throw new Error("Unsupported protected controller argument.");
     (check ? check(process.env) : runProtectedMb03PlaybookCodex(process.env, recover ? "recover-plan-ready" : recoveryPackage ? "verify-recovery-package" : inspect ? "inspect-plan-ready" : verifyOnly)).then(result => {
