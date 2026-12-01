@@ -19,19 +19,19 @@ class WorkerBootTest(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         self.old = fixture.old
         self.r = h.readiness
-        self.old["metadata"].update(name=self.r["JOB"], generation=7)
-        self.old["status"].update(observedGeneration=7, executionCount=8, conditions=[{"type":"Ready","status":"True"}],
+        self.old["metadata"].update(name=self.r["JOB"], generation=8)
+        self.old["status"].update(observedGeneration=8, executionCount=9, conditions=[{"type":"Ready","status":"True"}],
                                   latestCreatedExecution={"name":boot.FAILED_BOOT,"completionStatus":"EXECUTION_FAILED"})
         spec = self.old["spec"] = fixture.manifest["spec"]
         h.promotion["container"](spec)["image"] = ("us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/"
-            "mb03-playbook-controller@sha256:47c824a221dc66d8489e61a0ee1c9a4eaf8bb2231da0ff4eac15b1dcb1413a65")
+            "mb03-playbook-controller@sha256:1b2808d06e3e44efbcf98fa1de5c361de2e824c65e9873efa4f3141a7eb3952e")
         spec["template"]["spec"]["taskCount"] = 1
         task = spec["template"]["spec"]["template"]["spec"]
         task["timeoutSeconds"] = "600"
         limits = {"limits":{"cpu":"1000m","memory":"512Mi"}}
         task["containers"][0]["resources"] = limits
         self.job = fixture.ready
-        self.job.update(generation=8, observedGeneration=8, executionCount=8, latestCreatedExecution={"name":boot.FAILED_BOOT})
+        self.job.update(generation=9, observedGeneration=9, executionCount=9, latestCreatedExecution={"name":boot.FAILED_BOOT})
         task = self.job["template"]["template"]
         task.update(timeout="600s", executionEnvironment="EXECUTION_ENVIRONMENT_GEN2")
         c, = task["containers"]
@@ -41,7 +41,7 @@ class WorkerBootTest(unittest.TestCase):
         self.executed = copy.deepcopy(task)
         self.executed["containers"][0].update(image=self.r["common"]["execution_image"](boot.IMAGE, boot.INDEX), args=boot.ARGS)
         self.execution = self.r["JOB"] + "-boot1"
-        self.after = dict(self.job, executionCount=9, latestCreatedExecution={"name":self.execution})
+        self.after = dict(self.job, executionCount=10, latestCreatedExecution={"name":self.execution})
         self.calls = []
         self.submitted = False
         self.updated = False
@@ -53,7 +53,7 @@ class WorkerBootTest(unittest.TestCase):
             if not self.updated:
                 return self.old
             live = copy.deepcopy(self.old)
-            live["metadata"]["generation"] = live["status"]["observedGeneration"] = 8
+            live["metadata"]["generation"] = live["status"]["observedGeneration"] = 9
             h.promotion["container"](live["spec"])["image"] = boot.IMAGE
             return live
         if path == self.r["V1"] + "?dryRun=all":
@@ -107,14 +107,14 @@ class WorkerBootTest(unittest.TestCase):
             task["containers"][0][field] = value
             with self.subTest(field=field), patch.dict(self.r, completed_task=Mock(return_value=task)), self.assertRaises(ValueError):
                 boot.verify_successor(self.after, self.r, self.cloud, self.receipt)
-        for job in (dict(self.after, generation=7), dict(self.after, executionCount=8),
+        for job in (dict(self.after, generation=8), dict(self.after, executionCount=9),
                     dict(self.after, latestCreatedExecution={"name":boot.FAILED_BOOT})):
             with self.assertRaises(ValueError):
                 boot.verify_successor(job, self.r, self.cloud, self.receipt)
         self.receipt.assert_not_called()
 
     def test_only_reconciled_failed_boot_can_precede_update(self):
-        for changes in ({"executionCount": 9}, {"observedGeneration": 6},
+        for changes in ({"executionCount": 8}, {"executionCount": 10}, {"observedGeneration": 7},
                         {"latestCreatedExecution": {"name": boot.FAILED_BOOT, "completionStatus": "EXECUTION_SUCCEEDED"}},
                         {"latestCreatedExecution": {"name": "another-execution", "completionStatus": "EXECUTION_FAILED"}}):
             with self.subTest(changes=changes), patch.dict(self.old["status"], changes), self.assertRaisesRegex(ValueError, "baseline moved"):
@@ -122,7 +122,7 @@ class WorkerBootTest(unittest.TestCase):
         self.assertTrue(all(method == "GET" for method, _, _ in self.calls))
 
     def test_failed_boot_is_never_accepted_for_mission_recovery(self):
-        failed = dict(self.job, generation=7, observedGeneration=7, executionCount=8,
+        failed = dict(self.job, generation=8, observedGeneration=8, executionCount=9,
                       latestCreatedExecution={"name": boot.FAILED_BOOT})
         with self.assertRaisesRegex(ValueError, "verification history changed"):
             h.verified_readiness_receipts(lambda *_: failed, self.receipt)
