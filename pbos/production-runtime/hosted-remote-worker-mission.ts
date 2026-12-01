@@ -185,10 +185,20 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
                     passed: true, durationMs: Date.now() - startedAt, evidenceId }],
                 evidenceNeedsIndependentReview: true
             };
+        } catch (error) {
+            try {
+                await dispose();
+            } catch (cleanupError) {
+                if (cleanupError !== error) {
+                    const reason = error instanceof Error ? error.message : String(error);
+                    throw new Error(`${reason} Remote worker cleanup also failed; reconcile the existing attempt.`,
+                        { cause: error });
+                }
+            }
+            throw error;
         } finally {
             clearTimeout(timer);
             controller.signal.removeEventListener("abort", onAbort);
-            await dispose();
         }
     };
 }
