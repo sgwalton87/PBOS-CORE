@@ -127,28 +127,28 @@ def promote_package(mode, request, pause=time.sleep):
     return apply_reviewed(mode, request, pause, live, manifest, effective_spec(manifest["spec"]), package_lifecycle, 37)
 
 
-def apply_reviewed(mode, request, pause, live, manifest, expected, check_lifecycle, generation):
+def apply_reviewed(mode, request, pause, live, manifest, expected, check_lifecycle, generation, *, endpoint=ENDPOINT):
     meta = live["metadata"]
     require(set(meta.get("labels", {})) <= {"cloud.googleapis.com/location", "run.googleapis.com/lastUpdatedTime"}
             and set(meta.get("annotations", {})) <= {"run.googleapis.com/client-name", "run.googleapis.com/client-version",
             "run.googleapis.com/creator", "run.googleapis.com/lastModifier", "run.googleapis.com/operation-id"},
             "Additional job metadata would be lost")
     manifest["metadata"].update(namespace=meta["namespace"], resourceVersion=meta["resourceVersion"])
-    preview = request("PUT", ENDPOINT + "?dryRun=all", manifest)
+    preview = request("PUT", endpoint + "?dryRun=all", manifest)
     require(effective_spec(preview["spec"]) == expected, "Server preview changed other task settings")
     if mode == "--preview":
-        current = request("GET", ENDPOINT)
+        current = request("GET", endpoint)
         check_lifecycle(current, generation)
         require(current["metadata"]["resourceVersion"] == meta["resourceVersion"], "Job changed during preview")
         return "SERVER_PREVIEW_VERIFIED"
     # Compare-and-swap using the original resourceVersion. Never retry the write.
     try:
-        request("PUT", ENDPOINT, manifest)
+        request("PUT", endpoint, manifest)
     except (OSError, http.client.HTTPException):
         # A lost response can follow a committed write. Reconcile with GET only.
         pass
     for _ in range(30):
-        current = request("GET", ENDPOINT)
+        current = request("GET", endpoint)
         require(int(current["metadata"]["generation"]) in (generation, generation + 1), "Concurrent rollout detected")
         conditions = current["status"].get("conditions", [])
         ready = next((c.get("status") for c in conditions if c["type"] == "Ready"), None)

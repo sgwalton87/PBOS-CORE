@@ -45,10 +45,10 @@ def load_manifest(path):
     return manifest
 
 
-def execution_image(image):
+def execution_image(image, index_path=None):
     """Verify the original registry index bytes against the manifest's approved digest."""
     repository, _, pin = image.rpartition("@")
-    raw = REVIEWED_INDEX.read_bytes()
+    raw = (index_path or REVIEWED_INDEX).read_bytes()
     require(repository and pin == "sha256:" + hashlib.sha256(raw).hexdigest(),
             "Reviewed image index digest mismatch")
     index = json.loads(raw)
@@ -233,7 +233,14 @@ def read_receipt(execution, expected=JOURNAL_RECEIPT, *, view=None):
             if isinstance(record, dict) and record.get("status") == expected["status"]:
                 require(all(type(record.get(k)) is type(v) and record[k] == v for k, v in expected.items()),
                         "Execution-specific receipt unavailable: receipt fields differ")
-                return {k: record[k] for k in expected}
+                verified = {k: record[k] for k in expected}
+                if expected["status"] == "WORKER_IMAGE_BOOT_VERIFIED":
+                    for key, pattern in (("sandboxName", r"pbos-readiness-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"),
+                                         ("sessionId", r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")):
+                        require(isinstance(record.get(key), str) and re.fullmatch(pattern, record[key]),
+                                "Missing or malformed boot resource identity")
+                        verified[key] = record[key]
+                return verified
         time.sleep(5)
     raise RuntimeError("Expected execution-specific readiness receipt unavailable")
 

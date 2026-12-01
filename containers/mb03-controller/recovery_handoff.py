@@ -9,6 +9,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import worker_boot
 from writer_handoff import (ISSUE, OWNER_ID, approved_step, gh_json, require, timestamp)
 
 HERE = Path(__file__).resolve().parent
@@ -75,18 +76,22 @@ def verified_readiness_receipts(request, receipt):
     package = common["load_manifest"](HERE.parents[1] / "infra/mb03/job.recovery-package.review-only.yaml")
     package_spec = package["spec"]["template"]["spec"]["template"]["spec"]
     job = request("GET", readiness["V2"])
-    require(job["uid"] == readiness["UID"] and int(job["generation"]) == int(job["observedGeneration"]) == 6
-            and not job.get("reconciling") and job["terminalCondition"]["state"] == "CONDITION_SUCCEEDED"
-            and int(job["template"]["taskCount"]) == 1 and readiness["history"](job) == (7, PACKAGE_EXECUTION),
-            "Readiness package verification history changed")
-    common["verify_task_bindings"](job["template"]["template"], package_spec)
+    boot = {}
+    if int(job["generation"]) == 7:
+        boot["workerBootReceipt"] = worker_boot.verify_successor(job, readiness, request, receipt)
+    else:
+        require(job["uid"] == readiness["UID"] and int(job["generation"]) == int(job["observedGeneration"]) == 6
+                and not job.get("reconciling") and job["terminalCondition"]["state"] == "CONDITION_SUCCEEDED"
+                and int(job["template"]["taskCount"]) == 1 and readiness["history"](job) == (7, PACKAGE_EXECUTION),
+                "Readiness package verification history changed")
+        common["verify_task_bindings"](job["template"]["template"], package_spec)
     package_task = readiness["completed_task"](PACKAGE_EXECUTION, request)
     common["verify_task_bindings"](package_task, package_spec, executed=True)
     writer = readiness["COMPLETED_WRITER"]
     _, writer_spec = readiness["manifest_for_review"](readiness["MANIFEST"], readiness["MANIFEST_SHA"])
     readiness["verify_task"](readiness["completed_task"](writer, request), writer_spec, "5")
     return {"priorWriterReceipt": receipt(writer, readiness["writer_receipt"](writer)),
-            "packageReceipt": receipt(PACKAGE_EXECUTION, common["RECOVERY_RECEIPT"])}
+            "packageReceipt": receipt(PACKAGE_EXECUTION, common["RECOVERY_RECEIPT"]), **boot}
 
 
 def live_ticket(bound, start, now, api):

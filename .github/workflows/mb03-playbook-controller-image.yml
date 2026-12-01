@@ -33,6 +33,8 @@ on:
       - .github/workflows/mb03-playbook-controller-image.yml
       - containers/mb03-controller/verify-existing-readiness.py
       - containers/mb03-controller/tests/test_existing_readiness.py
+      - containers/mb03-controller/worker_boot.py
+      - containers/mb03-controller/tests/test_worker_boot.py
       - containers/mb03-controller/recovery_handoff.py
       - containers/mb03-controller/recovery_custodian.py
       - containers/mb03-controller/tests/test_recovery_handoff.py
@@ -54,7 +56,7 @@ on:
       writer_action:
         description: Separate protected action on the existing readiness job
         type: choice
-        options: [none, update, check, inspect-completed, recover-mission-001]
+        options: [none, update, check, inspect-completed, verify-worker-boot, recover-mission-001]
         default: none
       writer_manifest_sha256:
         description: Approved writer manifest SHA-256, or the deployed signed job spec SHA-256 for recovery
@@ -97,6 +99,8 @@ jobs:
         run: python3 -m unittest discover -s containers/mb03-controller/tests -p 'test_writer*.py'
       - name: Rehearse paired recovery handoff offline
         run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_recovery_handoff.py
+      - name: Exercise the single boot and historical receipt guards offline
+        run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_worker_boot.py
       - name: Verify source and build non-root controller
         shell: bash
         run: |
@@ -221,6 +225,33 @@ jobs:
         run: |
           set -euo pipefail
           python3 -u containers/mb03-controller/writer-readiness.py update "$MANIFEST_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  worker-boot:
+    name: Verify the staging worker boots and stops once
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.actor_id == '294628948' && github.repository == 'sgwalton87/PBOS-CORE' &&
+      github.ref == 'refs/heads/main' && inputs.writer_action == 'verify-worker-boot' &&
+      !inputs.publish_image_source_sha && !inputs.readiness_manifest_sha256 &&
+      !inputs.writer_manifest_sha256 && !inputs.writer_secret_version
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: pbos-genesis-staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Update only readiness image and verify one boot execution
+        run: python3 -u containers/mb03-controller/worker_boot.py | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
 
   recover-mission-001:
     name: Recover interrupted Mission 001 once / writer ${{ inputs.writer_secret_version }}
