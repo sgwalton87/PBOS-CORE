@@ -71,27 +71,34 @@ def baseline(request, version):
     return {"etag": preview["etag"], "overrides": preview["overrides"]}
 
 
+def package_task_spec():
+    package = readiness["common"]["load_manifest"](HERE.parents[1] / "infra/mb03/job.recovery-package.review-only.yaml")
+    return package["spec"]["template"]["spec"]["template"]["spec"]
+
+
 def verified_readiness_receipts(request, receipt):
-    common = readiness["common"]
-    package = common["load_manifest"](HERE.parents[1] / "infra/mb03/job.recovery-package.review-only.yaml")
-    package_spec = package["spec"]["template"]["spec"]["template"]["spec"]
     job = request("GET", readiness["V2"])
     boot = {}
-    if int(job["generation"]) == 7:
+    if int(job["generation"]) == worker_boot.BASE_GENERATION + 1:
         boot["workerBootReceipt"] = worker_boot.verify_successor(job, readiness, request, receipt)
     else:
         require(job["uid"] == readiness["UID"] and int(job["generation"]) == int(job["observedGeneration"]) == 6
                 and not job.get("reconciling") and job["terminalCondition"]["state"] == "CONDITION_SUCCEEDED"
                 and int(job["template"]["taskCount"]) == 1 and readiness["history"](job) == (7, PACKAGE_EXECUTION),
                 "Readiness package verification history changed")
-        common["verify_task_bindings"](job["template"]["template"], package_spec)
+        readiness["common"]["verify_task_bindings"](job["template"]["template"], package_task_spec())
+    return {**historical_readiness_receipts(request, receipt), **boot}
+
+
+def historical_readiness_receipts(request, receipt):
+    common = readiness["common"]
     package_task = readiness["completed_task"](PACKAGE_EXECUTION, request)
-    common["verify_task_bindings"](package_task, package_spec, executed=True)
+    common["verify_task_bindings"](package_task, package_task_spec(), executed=True)
     writer = readiness["COMPLETED_WRITER"]
     _, writer_spec = readiness["manifest_for_review"](readiness["MANIFEST"], readiness["MANIFEST_SHA"])
     readiness["verify_task"](readiness["completed_task"](writer, request), writer_spec, "5")
     return {"priorWriterReceipt": receipt(writer, readiness["writer_receipt"](writer)),
-            "packageReceipt": receipt(PACKAGE_EXECUTION, common["RECOVERY_RECEIPT"]), **boot}
+            "packageReceipt": receipt(PACKAGE_EXECUTION, common["RECOVERY_RECEIPT"])}
 
 
 def live_ticket(bound, start, now, api):

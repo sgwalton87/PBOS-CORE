@@ -19,17 +19,19 @@ class WorkerBootTest(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         self.old = fixture.old
         self.r = h.readiness
-        self.old["metadata"].update(name=self.r["JOB"], generation=6)
-        self.old["status"].update(observedGeneration=6, executionCount=7, conditions=[{"type":"Ready","status":"True"}],
-                                  latestCreatedExecution={"name":boot.PREVIOUS,"completionStatus":"EXECUTION_SUCCEEDED"})
+        self.old["metadata"].update(name=self.r["JOB"], generation=7)
+        self.old["status"].update(observedGeneration=7, executionCount=8, conditions=[{"type":"Ready","status":"True"}],
+                                  latestCreatedExecution={"name":boot.FAILED_BOOT,"completionStatus":"EXECUTION_FAILED"})
         spec = self.old["spec"] = fixture.manifest["spec"]
+        h.promotion["container"](spec)["image"] = ("us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/"
+            "mb03-playbook-controller@sha256:47c824a221dc66d8489e61a0ee1c9a4eaf8bb2231da0ff4eac15b1dcb1413a65")
         spec["template"]["spec"]["taskCount"] = 1
         task = spec["template"]["spec"]["template"]["spec"]
         task["timeoutSeconds"] = "600"
         limits = {"limits":{"cpu":"1000m","memory":"512Mi"}}
         task["containers"][0]["resources"] = limits
         self.job = fixture.ready
-        self.job.update(generation=7, observedGeneration=7, executionCount=7, latestCreatedExecution={"name":boot.PREVIOUS})
+        self.job.update(generation=8, observedGeneration=8, executionCount=8, latestCreatedExecution={"name":boot.FAILED_BOOT})
         task = self.job["template"]["template"]
         task.update(timeout="600s", executionEnvironment="EXECUTION_ENVIRONMENT_GEN2")
         c, = task["containers"]
@@ -39,7 +41,7 @@ class WorkerBootTest(unittest.TestCase):
         self.executed = copy.deepcopy(task)
         self.executed["containers"][0].update(image=self.r["common"]["execution_image"](boot.IMAGE, boot.INDEX), args=boot.ARGS)
         self.execution = self.r["JOB"] + "-boot1"
-        self.after = dict(self.job, executionCount=8, latestCreatedExecution={"name":self.execution})
+        self.after = dict(self.job, executionCount=9, latestCreatedExecution={"name":self.execution})
         self.calls = []
         self.submitted = False
         self.updated = False
@@ -51,7 +53,7 @@ class WorkerBootTest(unittest.TestCase):
             if not self.updated:
                 return self.old
             live = copy.deepcopy(self.old)
-            live["metadata"]["generation"] = live["status"]["observedGeneration"] = 7
+            live["metadata"]["generation"] = live["status"]["observedGeneration"] = 8
             h.promotion["container"](live["spec"])["image"] = boot.IMAGE
             return live
         if path == self.r["V1"] + "?dryRun=all":
@@ -72,7 +74,7 @@ class WorkerBootTest(unittest.TestCase):
         self.fail((method, path))
 
     def test_bound_single_update_and_override_preserve_key_and_run_history(self):
-        with patch.object(h, "verified_readiness_receipts") as prior, patch.dict(self.r, completed_task=Mock(return_value=self.executed)):
+        with patch.object(h, "historical_readiness_receipts") as prior, patch.dict(self.r, completed_task=Mock(return_value=self.executed)):
             result = boot.run_once(h, self.cloud, self.receipt, self.fail)
         prior.assert_called_once()
         self.assertEqual(result["execution"], self.execution)
@@ -86,7 +88,7 @@ class WorkerBootTest(unittest.TestCase):
             boot.run_once(h, self.cloud, self.receipt, self.fail)
         self.assertFalse(self.updated)
         self.old["spec"]["template"]["spec"]["taskCount"] = 1
-        with patch.object(h, "verified_readiness_receipts", side_effect=ValueError("old receipt missing")), self.assertRaisesRegex(ValueError,"old receipt"):
+        with patch.object(h, "historical_readiness_receipts", side_effect=ValueError("old receipt missing")), self.assertRaisesRegex(ValueError,"old receipt"):
             boot.run_once(h, self.cloud, self.receipt, self.fail)
         self.assertFalse(self.updated)
 
@@ -95,7 +97,7 @@ class WorkerBootTest(unittest.TestCase):
             if path.endswith(":run"):
                 raise TimeoutError("simulated lost response")
             return result
-        with patch.object(h, "verified_readiness_receipts"), self.assertRaises(TimeoutError):
+        with patch.object(h, "historical_readiness_receipts"), self.assertRaises(TimeoutError):
             boot.run_once(h, lost, self.receipt, self.fail)
         self.assertEqual(len([call for call in self.calls if call[1].endswith(":run")]), 1)
 
@@ -105,10 +107,25 @@ class WorkerBootTest(unittest.TestCase):
             task["containers"][0][field] = value
             with self.subTest(field=field), patch.dict(self.r, completed_task=Mock(return_value=task)), self.assertRaises(ValueError):
                 boot.verify_successor(self.after, self.r, self.cloud, self.receipt)
-        for job in (dict(self.after, generation=8), dict(self.after, executionCount=9),
-                    dict(self.after, latestCreatedExecution={"name":boot.PREVIOUS})):
+        for job in (dict(self.after, generation=7), dict(self.after, executionCount=8),
+                    dict(self.after, latestCreatedExecution={"name":boot.FAILED_BOOT})):
             with self.assertRaises(ValueError):
                 boot.verify_successor(job, self.r, self.cloud, self.receipt)
+        self.receipt.assert_not_called()
+
+    def test_only_reconciled_failed_boot_can_precede_update(self):
+        for changes in ({"executionCount": 9}, {"observedGeneration": 6},
+                        {"latestCreatedExecution": {"name": boot.FAILED_BOOT, "completionStatus": "EXECUTION_SUCCEEDED"}},
+                        {"latestCreatedExecution": {"name": "another-execution", "completionStatus": "EXECUTION_FAILED"}}):
+            with self.subTest(changes=changes), patch.dict(self.old["status"], changes), self.assertRaisesRegex(ValueError, "baseline moved"):
+                boot.run_once(h, self.cloud, self.receipt, self.fail)
+        self.assertTrue(all(method == "GET" for method, _, _ in self.calls))
+
+    def test_failed_boot_is_never_accepted_for_mission_recovery(self):
+        failed = dict(self.job, generation=7, observedGeneration=7, executionCount=8,
+                      latestCreatedExecution={"name": boot.FAILED_BOOT})
+        with self.assertRaisesRegex(ValueError, "verification history changed"):
+            h.verified_readiness_receipts(lambda *_: failed, self.receipt)
         self.receipt.assert_not_called()
 
     def test_historical_receipts_still_required_after_boot(self):
@@ -121,7 +138,7 @@ class WorkerBootTest(unittest.TestCase):
              patch.dict(common, verify_task_bindings=Mock()):
             result = h.verified_readiness_receipts(lambda *_: self.after, self.receipt)
         self.assertEqual([c.args[0] for c in self.receipt.call_args_list],
-                         [self.execution, self.r["COMPLETED_WRITER"], boot.PREVIOUS])
+                         [self.execution, self.r["COMPLETED_WRITER"], h.PACKAGE_EXECUTION])
         self.assertEqual(result["workerBootReceipt"]["execution"], self.execution)
         self.assertEqual(result["packageReceipt"], common["RECOVERY_RECEIPT"])
         self.assertEqual(result["priorWriterReceipt"], self.r["writer_receipt"](self.r["COMPLETED_WRITER"]))
