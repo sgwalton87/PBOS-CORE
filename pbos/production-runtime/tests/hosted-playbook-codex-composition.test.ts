@@ -604,6 +604,33 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         }
     );
 
+    it("preserves the Sandbox create error when the cleanup lookup also fails", async () => {
+        const f = fixture("MB03-MISSION-001");
+        const createError = new Error("Sandbox create returned HTTP 403.");
+        vi.mocked(f.api.create).mockRejectedValueOnce(createError);
+        vi.mocked(f.api.get).mockRejectedValueOnce(new Error("Sandbox lookup returned HTTP 404."));
+
+        await expect(executeHostedPlaybookCodexMission(f.composition, f.api)).rejects.toMatchObject({
+            message: "Sandbox create returned HTTP 403. Remote worker cleanup also failed; reconcile the existing attempt.",
+            cause: createError
+        });
+        expect(f.api.create).toHaveBeenCalledOnce();
+        expect(f.api.get).toHaveBeenCalledOnce();
+        expect(f.issued).not.toHaveBeenCalled();
+        expect(f.checkpoints.commit).not.toHaveBeenCalled();
+    });
+
+    it("still blocks the checkpoint when the worker returns but disposal fails", async () => {
+        const f = fixture("MB03-MISSION-001");
+        const stopError = new Error("Sandbox stop failed.");
+        f.vm.stop.mockRejectedValueOnce(stopError);
+
+        await expect(executeHostedPlaybookCodexMission(f.composition, f.api)).rejects.toBe(stopError);
+        expect(f.vm.stop).toHaveBeenCalledOnce();
+        expect(f.revoked).toHaveBeenCalledOnce();
+        expect(f.checkpoints.commit).not.toHaveBeenCalled();
+    });
+
     it("rejects mismatched source image before any external operation", () => {
         const f = fixture("MB03-MISSION-001");
         const altered = { ...f.composition, policy: {
