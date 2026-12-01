@@ -6,11 +6,11 @@ if [ "$(id -u)" -ne 0 ]; then
   echo 'MB03_SECRET_STAGE:wrong-uid' >&2
   exit 2
 fi
-# Isolated storage and GitHub probes run as node without staging mission secrets.
+# Isolated readiness probes run as node without staging mission secrets.
 if [ "$#" -eq 3 ] && [ "$1" = "./node_modules/.bin/tsx" ] &&
    [ "$2" = "pbos/tools/mb03-protected-playbook-codex.ts" ] &&
    { [ "$3" = "--verify-evidence-mount" ] || [ "$3" = "--verify-state-writer" ] ||
-     [ "$3" = "--verify-mission-001-journal-read" ] || [ "$3" = "--verify-recovery-writer" ]; }; then
+     [ "$3" = "--verify-worker-image-boot" ] || [ "$3" = "--verify-mission-001-journal-read" ] || [ "$3" = "--verify-recovery-writer" ]; }; then
   exec gosu node "$@"
 fi
 readiness=0

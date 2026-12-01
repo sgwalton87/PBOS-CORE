@@ -11,7 +11,7 @@ import { RemoteEvidenceArchive } from "../remote-evidence-archive";
 import { HttpsModelLeaseIssuer } from "../remote-model-credential";
 import { verifyProvision, verifyRemoteDisposal, verifyRemoteReturn } from "../trusted-remote-worker";
 import type { RemoteWorkerBinding } from "../trusted-remote-worker";
-import { probeVercelCanary, VercelCanaryProvider } from "../vercel-remote-provider";
+import { probeVercelWorkerBoot, probeVercelCanary, VercelCanaryProvider } from "../vercel-remote-provider";
 
 const sha = "a".repeat(40);
 const modelOrigin = "https://model.example.test";
@@ -36,7 +36,7 @@ function setup() {
     const vm = {
         cwd: "/vercel/sandbox", status: "running", image: policy.image, persistent: false, expiresAt: new Date(Date.now() + 45_000),
         currentSession: () => ({ sessionId }),
-        stop: vi.fn(async () => ({ id: sessionId, status: "stopped" })),
+        stop: vi.fn(async (): Promise<{ id: string; status: string; snapshot?: object }> => ({ id: sessionId, status: "stopped" })),
         updateNetworkPolicy: vi.fn(async (_policy: unknown) => "not-read"),
         runCommand: vi.fn(async (command: { cmd: string }) => ({ exitCode: command.cmd === "curl" ? 6 : 0,
             stdout: async () => Buffer.from(CANARY_AFTER).toString("base64") })),
@@ -70,6 +70,44 @@ describe("MB-03.2 concrete SDK provider with synthetic transport", () => {
         expect(payload).not.toHaveProperty("source");
         expect(payload).toMatchObject({ image: f.policy.image, persistent: false, ports: [], timeout: 60_000,
             resources: { vcpus: 1 }, networkPolicy: { mode: "deny-all" } });
+    });
+
+    it("checks only the image boot and stops that session", async () => {
+        const f = setup();
+        const receipt = await probeVercelWorkerBoot(f.policy, f.signal, f.api as unknown as Pick<typeof Sandbox, "create" | "get">);
+        expect(f.api.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: receipt.sandboxName,
+            image: f.policy.image, timeout: 60_000, networkPolicy: "deny-all", resources: { vcpus: 1 }, ports: [], persistent: false }));
+        expect(f.api.create.mock.calls[0][0]).not.toHaveProperty("env");
+        expect(f.vm.runCommand).toHaveBeenCalledExactlyOnceWith({ cmd: "/bin/true", args: [], timeoutMs: 5000, signal: f.signal });
+        expect(receipt).toMatchObject({ image: f.policy.image, sessionId: "sandbox-fixture", exitCode: 0, teardown: "stopped" });
+        expect(f.vm.stop).toHaveBeenCalledOnce();
+        expect(f.api.get).not.toHaveBeenCalled();
+        expect(f.policy.dispatch.reserve).not.toHaveBeenCalled();
+    });
+
+    it.each(["wrong image", "command failed", "wrong stopped session", "stop unavailable", "unexpected snapshot"])(
+        "attempts teardown once and refuses a boot receipt for %s", async problem => {
+            const f = setup();
+            if (problem === "wrong image") f.vm.image += "-other";
+            if (problem === "command failed") f.vm.runCommand.mockRejectedValueOnce(Error("fixture-sensitive"));
+            if (problem === "wrong stopped session") f.vm.stop.mockResolvedValueOnce({ id: "other", status: "stopped" });
+            if (problem === "unexpected snapshot") f.vm.stop.mockResolvedValueOnce({ id: "sandbox-fixture", status: "stopped", snapshot: {} });
+            if (problem === "stop unavailable") f.vm.stop.mockRejectedValueOnce(Error("fixture-sensitive"));
+            await expect(probeVercelWorkerBoot(f.policy, f.signal, f.api as unknown as Pick<typeof Sandbox, "create" | "get">))
+                .rejects.toThrow(/unexpected image|command failed|teardown was not confirmed/);
+            expect(f.api.create).toHaveBeenCalledOnce();
+            expect(f.vm.stop).toHaveBeenCalledOnce();
+            if (problem === "wrong image") expect(f.vm.runCommand).not.toHaveBeenCalled();
+        });
+
+    it("preserves the original create status, provider code and request ID without retry or raw error text", async () => {
+        const f = setup();
+        const transport = vi.fn(async () => Response.json({ error: { code: "image_access_denied", message: f.policy.token } },
+            { status: 403, headers: { "x-vercel-id": "iad1::test-123", "x-request-id": "req-456" } }));
+        vi.stubGlobal("fetch", transport);
+        await expect(probeVercelWorkerBoot(f.policy, f.signal)).rejects.toThrow(
+            /^Sandbox create returned HTTP 403\. code=image_access_denied requestId=req-456 vercelId=iad1::test-123 sandbox=pbos-readiness-[0-9a-f-]{36}$/);
+        expect(transport).toHaveBeenCalledOnce();
     });
 
     it("runs a non-dispatch probe without reserving an attempt, issuing model credentials or starting Codex", async () => {

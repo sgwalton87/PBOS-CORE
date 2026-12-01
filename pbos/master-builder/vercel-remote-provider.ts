@@ -154,7 +154,35 @@ export class SandboxCreateError extends Error {
     override readonly name = "AbortError";
 }
 
-function singleSandboxCreate(): typeof fetch {
+// Retain provider identifiers for support without logging response text or request headers.
+async function bootCreateDiagnostic(response: Response, token: string) {
+    const identifier = (value: unknown) => typeof value === "string" &&
+        /^[A-Za-z0-9][A-Za-z0-9_.:~-]{0,127}$/.test(value) && !value.includes(token) ? value : "unavailable";
+    const reader = response.body?.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    let code: unknown;
+    let bodyId: unknown;
+    try {
+        while (reader && size <= 8192) {
+            const part = await reader.read();
+            if (part.done) {
+                const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+                code = data?.error?.code;
+                bodyId = data?.error?.requestId ?? data?.requestId;
+                break;
+            }
+            size += part.value.length;
+            if (size <= 8192) chunks.push(part.value);
+        }
+    } catch { /* Status and header IDs remain available for non-JSON responses. */ }
+    finally { await reader?.cancel().catch(() => undefined); }
+    const vercelId = response.headers.get("x-vercel-id");
+    const requestId = response.headers.get("x-request-id") ?? bodyId ?? vercelId;
+    return `code=${identifier(code)} requestId=${identifier(requestId)} vercelId=${identifier(vercelId)}`;
+}
+
+function singleSandboxCreate(bootToken?: string): typeof fetch {
     let sent = false;
     return async (input, options) => {
         const url = new URL(input instanceof Request ? input.url : input);
@@ -168,6 +196,10 @@ function singleSandboxCreate(): typeof fetch {
             throw new SandboxCreateError("Sandbox create transport failed. Inspect the existing inventory before any further action.");
         });
         if (!response.ok) {
+            if (bootToken) {
+                const details = await bootCreateDiagnostic(response, bootToken);
+                throw new SandboxCreateError(`Sandbox create returned HTTP ${response.status}. ${details}`);
+            }
             await response.body?.cancel().catch(() => undefined);
             throw new SandboxCreateError(`Sandbox create returned HTTP ${response.status}.`);
         }
@@ -175,12 +207,14 @@ function singleSandboxCreate(): typeof fetch {
     };
 }
 
-function createSandbox(api: SandboxApi, input: VercelCanaryReadinessInput, name: string, timeout: number, signal: AbortSignal) {
+type ImageIdentity = VercelControlIdentity & { readonly image: string };
+function createSandbox(api: SandboxApi, input: ImageIdentity, name: string, timeout: number, signal: AbortSignal,
+    bootDiagnostics = false) {
     const { image, token, teamId, projectId } = input;
     return api.create({ image, token, teamId, projectId, name,
         // Source is already sealed into the reviewed immutable image. Do not ask
         // Vercel to clone through deny-all network policy at startup.
-        timeout, persistent: false, ports: [], resources: { vcpus: 1 }, networkPolicy: "deny-all", signal, fetch: singleSandboxCreate() });
+        timeout, persistent: false, ports: [], resources: { vcpus: 1 }, networkPolicy: "deny-all", signal, fetch: singleSandboxCreate(bootDiagnostics ? token : undefined) });
 }
 
 /** Explicit non-dispatch probe. No journal entry, model credential or Codex process is created. */
@@ -190,25 +224,48 @@ export async function probeVercelCanary(input: VercelCanaryReadinessInput, signa
         !evidenceGitSha(input.sourceSha) || !evidenceSha256(input.codexBinaryDigest)) {
         throw new Error("Dedicated Vercel controller identity, source and image pins are required.");
     }
-    signal.throwIfAborted();
-    const vm = await createSandbox(api, input, `pbos-readiness-${randomUUID()}`, 60_000, signal);
-    try {
-        if (vm.persistent || vm.image !== input.image || vm.status !== "running") {
-            throw new Error("Readiness sandbox returned an unexpected image or persistence state.");
-        }
+    await withReadinessSandbox(input, signal, api, false, async vm => {
         await bootstrap(vm, input.sourceSha, input.codexBinaryDigest, signal, input.target);
         const check = await vm.runCommand({ cmd: "curl", args: ["-sS", "--max-time", "4", "--fail", "https://example.com/"],
             timeoutMs: 6000, signal });
         // DNS, connection or timeout failure is expected. A missing binary or HTTP response is not evidence.
         if (![6, 7, 28].includes(check.exitCode)) throw new Error("Readiness sandbox did not confirm blocked outbound traffic.");
+    });
+    return { status: "READY_WITHOUT_MODEL", sourceSha: input.sourceSha } as const;
+}
+
+async function withReadinessSandbox(input: ImageIdentity, signal: AbortSignal, api: SandboxApi,
+    bootDiagnostics: boolean, check: (vm: Vm) => Promise<void>) {
+    signal.throwIfAborted();
+    const sandboxName = `pbos-readiness-${randomUUID()}`;
+    const vm = await createSandbox(api, input, sandboxName, 60_000, signal, bootDiagnostics).catch(error => {
+        if (!bootDiagnostics) throw error;
+        const reason = error instanceof SandboxCreateError ? error.message : "Sandbox create outcome unknown.";
+        throw new Error(`${reason} sandbox=${sandboxName}`);
+    });
+    let sessionId: string | undefined;
+    try {
+        sessionId = vm.currentSession().sessionId;
+        if (!sessionId || vm.persistent !== false || vm.image !== input.image || vm.status !== "running") {
+            throw new Error("Readiness sandbox returned an unexpected image or persistence state.");
+        }
+        await check(vm);
     } finally {
-        const sandboxId = vm.currentSession().sessionId;
-        const stopped = await vm.stop({ signal: AbortSignal.timeout(15_000) });
-        if (stopped.status !== "stopped" || stopped.id !== sandboxId || stopped.snapshot) {
-            throw new Error("Readiness sandbox teardown was not confirmed.");
+        const stopped = await vm.stop({ signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+        if (!sessionId || !stopped || stopped.status !== "stopped" || stopped.id !== sessionId || stopped.snapshot) {
+            throw new Error(`Readiness sandbox teardown was not confirmed. sandbox=${sandboxName}`);
         }
     }
-    return { status: "READY_WITHOUT_MODEL", sourceSha: input.sourceSha } as const;
+    return { sandboxName, sessionId, image: input.image, teardown: "stopped" } as const;
+}
+
+export async function probeVercelWorkerBoot(input: ImageIdentity, signal: AbortSignal, api: SandboxApi = Sandbox) {
+    const receipt = await withReadinessSandbox(input, signal, api, true, async vm => {
+        const result = await vm.runCommand({ cmd: "/bin/true", args: [], timeoutMs: 5000, signal })
+            .catch(() => { throw new Error("Worker boot command failed to complete."); });
+        if (result.exitCode !== 0) throw new Error("Worker boot command returned nonzero.");
+    });
+    return { ...receipt, command: "/bin/true", exitCode: 0 };
 }
 
 interface Attempt {
@@ -302,8 +359,7 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
         signal.throwIfAborted();
         const timeout = deadline - Date.now() - 500;
         if (attempt.disposed || timeout < 1000) throw new Error("Vercel sandbox deadline elapsed before creation.");
-        attempt.create = createSandbox(this.sandbox, { ...identity, sourceSha: this.policy.sourceSha,
-            image: this.policy.image, codexBinaryDigest: this.policy.codexBinaryDigest }, `pbos-${this.policy.playbook ? "playbook" : "canary"}-${binding.fence}`, timeout, signal);
+        attempt.create = createSandbox(this.sandbox, { ...identity, image: this.policy.image }, `pbos-${this.policy.playbook ? "playbook" : "canary"}-${binding.fence}`, timeout, signal);
         const vm = attempt.sandbox = await attempt.create;
         const expiresAt = vm.expiresAt?.getTime() ?? NaN;
         if (vm.persistent || vm.image !== this.policy.image || vm.status !== "running" || !(expiresAt > Date.now() && expiresAt <= deadline)) {
