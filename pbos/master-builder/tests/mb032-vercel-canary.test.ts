@@ -21,14 +21,14 @@ const makeBinding = (): RemoteWorkerBinding => ({ authorityId: randomUUID(), fen
     approvalDigest: "b".repeat(64), deadline: new Date(Date.now() + 60_000).toISOString(),
     mission: createRemoteCanaryMission(sha, "fixture-worker", "fixture-state", "fixture-attempt") });
 
-function setup() {
+function setup(image = "fixture/canary@sha256:" + "a".repeat(64)) {
     const binding = makeBinding();
     const signer = generateKeyPairSync("ed25519");
     const timestamps = () => new Date(Date.now() + 30_000);
     const sessionId = "sandbox-fixture";
     const identity = { teamId: "team_Fixture", projectId: "prj_Fixture", token: "synthetic-controller-token" };
     const policy = { ...identity, providerId: "vercel-fixture", authorityId: binding.authorityId, sourceSha: sha, workerId: binding.mission.workerId,
-        image: "fixture/canary@sha256:" + "a".repeat(64), codexBinaryDigest: "a".repeat(64), model: "fixture-model",
+        image, codexBinaryDigest: "a".repeat(64), model: "fixture-model",
         credentials: async () => identity, signer: signer.privateKey,
         dispatch: { reserve: vi.fn(async (_binding: RemoteWorkerBinding, _signal: AbortSignal) => undefined) },
         modelLeases: { modelOrigin, issue: vi.fn(async () => ({ id: binding.fence, token: "fixture-model-token", expiresAt: timestamps().toISOString() })),
@@ -83,6 +83,41 @@ describe("MB-03.2 concrete SDK provider with synthetic transport", () => {
         expect(f.vm.stop).toHaveBeenCalledOnce();
         expect(f.api.get).not.toHaveBeenCalled();
         expect(f.policy.dispatch.reserve).not.toHaveBeenCalled();
+    });
+
+    const workerRepository = "pbos-genesis/the-playbook/pbos-mb03-playbook-worker";
+    const workerDigest = "sha256:16f0f932bf78ae440ba00f5e1541bfa056740fe6b7013886e1bc1131f5572e95";
+    const reportedWorker = `${workerRepository}@${workerDigest}`;
+    const requestedWorker = `vcr.vercel.com/${reportedWorker}`;
+
+    it("accepts VCR's registry-relative readback on boot and governed provision", async () => {
+        const f = setup(requestedWorker);
+        f.vm.image = reportedWorker;
+        const api = f.api as unknown as Pick<typeof Sandbox, "create" | "get">;
+        const receipt = await probeVercelWorkerBoot(f.policy, f.signal, api);
+        expect(receipt.image).toBe(requestedWorker);
+        expect(f.vm.runCommand).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cmd: "/bin/true" }));
+        const mission = setup(requestedWorker);
+        mission.vm.image = reportedWorker;
+        await mission.provider.provision(mission.binding, mission.signal);
+        expect(mission.api.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ image: requestedWorker }));
+    });
+
+    it.each([
+        `other.example/${reportedWorker}`,
+        reportedWorker.replace("pbos-genesis/", "other-team/"),
+        reportedWorker.replace("the-playbook/", "other-project/"),
+        reportedWorker.replace("playbook-worker@", "another-worker@"),
+        reportedWorker.replace(workerDigest, "sha256:" + "b".repeat(64)),
+        `${workerRepository}:latest`,
+        workerDigest,
+    ])("rejects a different image identity %s before running commands", async reported => {
+        const f = setup(requestedWorker);
+        f.vm.image = reported;
+        await expect(probeVercelWorkerBoot(f.policy, f.signal, f.api as unknown as Pick<typeof Sandbox, "create" | "get">))
+            .rejects.toThrow(/unexpected image/);
+        expect(f.vm.runCommand).not.toHaveBeenCalled();
+        expect(f.vm.stop).toHaveBeenCalledOnce();
     });
 
     it.each(["wrong image", "command failed", "wrong stopped session", "stop unavailable", "unexpected snapshot"])(
