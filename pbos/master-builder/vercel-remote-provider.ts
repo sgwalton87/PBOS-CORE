@@ -149,6 +149,13 @@ export interface VercelCanaryReadinessInput extends VercelControlIdentity {
 
 function isCanaryImage(image: string) { return /^[a-z0-9][a-z0-9./_-]*@sha256:[a-f0-9]{64}$/.test(image); }
 
+function matchesSandboxImage(reported: string | undefined | null, requested: string): boolean {
+    if (reported === requested) return true;
+    // Vercel can report a VCR image as team/project/repository@digest.
+    const relative = /^vcr\.vercel\.com\/([a-z0-9_-]+\/[a-z0-9_-]+\/[a-z0-9._-]+@sha256:[0-9a-f]{64})$/.exec(requested);
+    return relative !== null && reported === relative[1];
+}
+
 export class SandboxCreateError extends Error {
     // The SDK treats AbortError as final, including for transient HTTP responses.
     override readonly name = "AbortError";
@@ -246,7 +253,7 @@ async function withReadinessSandbox(input: ImageIdentity, signal: AbortSignal, a
     let sessionId: string | undefined;
     try {
         sessionId = vm.currentSession().sessionId;
-        if (!sessionId || vm.persistent !== false || vm.image !== input.image || vm.status !== "running") {
+        if (!sessionId || vm.persistent !== false || !matchesSandboxImage(vm.image, input.image) || vm.status !== "running") {
             throw new Error("Readiness sandbox returned an unexpected image or persistence state.");
         }
         await check(vm);
@@ -362,7 +369,7 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
         attempt.create = createSandbox(this.sandbox, { ...identity, image: this.policy.image }, `pbos-${this.policy.playbook ? "playbook" : "canary"}-${binding.fence}`, timeout, signal);
         const vm = attempt.sandbox = await attempt.create;
         const expiresAt = vm.expiresAt?.getTime() ?? NaN;
-        if (vm.persistent || vm.image !== this.policy.image || vm.status !== "running" || !(expiresAt > Date.now() && expiresAt <= deadline)) {
+        if (vm.persistent || !matchesSandboxImage(vm.image, this.policy.image) || vm.status !== "running" || !(expiresAt > Date.now() && expiresAt <= deadline)) {
             throw new Error("Vercel Sandbox lifecycle or image did not match the reviewed policy.");
         }
         await this.bootstrap(vm, binding.mission.sourceSha, signal);
