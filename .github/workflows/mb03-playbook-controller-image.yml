@@ -233,7 +233,7 @@ jobs:
       github.actor_id == '294628948' && github.repository == 'sgwalton87/PBOS-CORE' &&
       github.ref == 'refs/heads/main' && inputs.writer_action == 'verify-worker-boot' &&
       !inputs.publish_image_source_sha && !inputs.readiness_manifest_sha256 &&
-      !inputs.writer_manifest_sha256 && !inputs.writer_secret_version
+      inputs.writer_manifest_sha256 == '9783ea38b63d65c99a30bbc76eae243bdef3037b020c7bda8fc50498fa0ef546' && !inputs.writer_secret_version
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: pbos-genesis-staging
