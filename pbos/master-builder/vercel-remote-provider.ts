@@ -253,9 +253,8 @@ async function confirmSandboxStop(api: SandboxApi, input: ImageIdentity, name: s
         observed.currentSnapshotId === undefined && session.snapshottedAt === undefined;
 }
 
-async function stopAndVerifySession(vm: Pick<Vm, "stop">, sessionId: string | undefined, signal: AbortSignal,
+async function verifySessionStopped(stopped: Awaited<ReturnType<Vm["stop"]>> | undefined, sessionId: string | undefined,
     failure: string, confirmByRead: (sessionId: string) => Promise<boolean>) {
-    const stopped = await vm.stop({ signal }).catch(() => undefined);
     if (!sessionId || (stopped && (stopped.id !== sessionId || stopped.snapshot))) {
         throw new Error(`${failure} reason=stop-identity-or-snapshot`);
     }
@@ -284,7 +283,8 @@ async function withReadinessSandbox(input: ImageIdentity, signal: AbortSignal, a
         }
         await check(vm);
     } finally {
-        await stopAndVerifySession(vm, sessionId, AbortSignal.timeout(15_000),
+        const stopped = await vm.stop({ signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+        await verifySessionStopped(stopped, sessionId,
             `Readiness sandbox teardown was not confirmed. sandbox=${sandboxName}`,
             id => confirmSandboxStop(api, input, sandboxName, id));
     }
@@ -486,10 +486,16 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
                     ...await this.credentials(), name, resume: false, signal,
                 }));
                 const sandboxId = vm.currentSession().sessionId;
-                await stopAndVerifySession(vm, sandboxId, signal,
+                let stopError: unknown;
+                const stopped = await vm.stop({ signal }).catch(error => {
+                    stopError = error;
+                    return undefined;
+                });
+                await verifySessionStopped(stopped, sandboxId,
                     "Vercel did not confirm disposal of the non-persistent session.",
                     async id => confirmSandboxStop(this.sandbox,
-                        { ...await this.credentials(), image: this.policy.image }, name, id));
+                        { ...await this.credentials(), image: this.policy.image }, name, id))
+                    .catch(error => { throw stopError ?? error; });
                 return sandboxId;
             };
             const revoke = async () => {

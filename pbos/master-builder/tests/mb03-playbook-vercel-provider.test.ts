@@ -124,7 +124,7 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
                 expect(verifyRemoteDisposal(f.binding, provision, receipt!, f.keys.publicKey, started, Date.now()).sandboxId).toBe(sessionId);
                 expect(await provider.dispose(f.binding)).toEqual(receipt);
             } else {
-                const error = outcome === "revocation denied" ? "synthetic revocation denied" : "did not confirm disposal";
+                const error = outcome === "revocation denied" ? "synthetic revocation denied" : "synthetic lost stop response";
                 await expect(disposal).rejects.toThrow(error);
                 await expect(provider.dispose(f.binding)).rejects.toThrow(error);
             }
