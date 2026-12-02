@@ -225,6 +225,45 @@ describe("MB-03.2 concrete SDK provider with synthetic transport", () => {
         expect(f.vm.stop).toHaveBeenCalledOnce();
     });
 
+    it.each([
+        ["persistent", true, "PERSISTENCE"],
+        ["persistent", undefined, "PERSISTENCE"],
+        ["image", "private-provider-value", "IMAGE"],
+        ["status", "starting", "SESSION_STATUS"],
+        ["expiresAt", undefined, "EXPIRY_UNAVAILABLE"],
+        ["expiresAt", new Date(0), "EXPIRED"],
+    ] as const)("identifies an unsafe %s before bootstrap", async (field, value, finding) => {
+        const f = setup();
+        Object.defineProperty(f.vm, field, { value });
+        await expect(f.provider.provision(f.binding, f.signal))
+            .rejects.toEqual(new Error("Sandbox provisioning rejected: " + finding));
+        expect(f.vm.runCommand).not.toHaveBeenCalled();
+        expect(f.policy.modelLeases.issue).not.toHaveBeenCalled();
+        await f.provider.dispose(f.binding);
+        expect(f.vm.stop).toHaveBeenCalledOnce();
+    });
+
+    it("rejects a provider start delay that puts sandbox expiry after the signed deadline", async () => {
+        vi.useFakeTimers();
+        try {
+            const f = setup();
+            f.api.create.mockImplementationOnce(async options => {
+                vi.setSystemTime(Date.now() + 501);
+                f.vm.expiresAt = new Date(Date.now() + (options as { timeout: number }).timeout);
+                return f.vm;
+            });
+            await expect(f.provider.provision(f.binding, f.signal))
+                .rejects.toEqual(new Error("Sandbox provisioning rejected: EXPIRY_AFTER_DEADLINE"));
+            expect(f.api.create).toHaveBeenCalledOnce();
+            expect(f.vm.runCommand).not.toHaveBeenCalled();
+            expect(f.policy.modelLeases.issue).not.toHaveBeenCalled();
+            await f.provider.dispose(f.binding);
+            expect(f.vm.stop).toHaveBeenCalledOnce();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it("signs provision, return and teardown only after the corresponding provider operations", async () => {
         const f = setup();
         const found = await f.provider.provision(f.binding, f.signal);

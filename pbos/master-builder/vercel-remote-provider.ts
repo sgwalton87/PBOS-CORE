@@ -399,9 +399,15 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
         attempt.create = createSandbox(this.sandbox, { ...identity, image: this.policy.image }, `pbos-${this.policy.playbook ? "playbook" : "canary"}-${binding.fence}`, timeout, signal);
         const vm = attempt.sandbox = await attempt.create;
         const expiresAt = vm.expiresAt?.getTime() ?? NaN;
-        if (vm.persistent || !matchesSandboxImage(vm.image, this.policy.image) || vm.status !== "running" || !(expiresAt > Date.now() && expiresAt <= deadline)) {
-            throw new Error("Vercel Sandbox lifecycle or image did not match the reviewed policy.");
-        }
+        // Report only controller-defined conditions. Provider metadata can contain private values.
+        const findings: string[] = [];
+        if (vm.persistent !== false) findings.push("PERSISTENCE");
+        if (!matchesSandboxImage(vm.image, this.policy.image)) findings.push("IMAGE");
+        if (vm.status !== "running") findings.push("SESSION_STATUS");
+        if (!Number.isFinite(expiresAt)) findings.push("EXPIRY_UNAVAILABLE");
+        else if (expiresAt <= Date.now()) findings.push("EXPIRED");
+        else if (expiresAt > deadline) findings.push("EXPIRY_AFTER_DEADLINE");
+        if (findings.length) throw new Error("Sandbox provisioning rejected: " + findings.join(","));
         await this.bootstrap(vm, binding.mission.sourceSha, signal);
         signal.throwIfAborted();
         if (attempt.disposed) throw new Error("Vercel sandbox disposed before credential issuance.");
