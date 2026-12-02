@@ -108,6 +108,12 @@ def boot_logs():
                    "repos/sgwalton87/PBOS-CORE/actions/jobs/142841061940/logs")
 
 
+def verify_publication_absent(read):
+    check(isinstance(read_refs := read("/git/matching-refs/heads/" + BRANCH), list)
+          and not any(ref["ref"] == "refs/heads/" + BRANCH for ref in read_refs), "existing mission branch")
+    check(read("/pulls?state=all&head=sgwalton87%3A" + BRANCH + "&per_page=1") == [], "existing mission PR")
+
+
 def inspect(read=gh, storage=pinned, gcp=cloud, logs=boot_logs):
     state = storage(STATE, STATE_GEN)
     check(digest(state) == STATE_SHA, "terminal state SHA-256")
@@ -147,9 +153,7 @@ def inspect(read=gh, storage=pinned, gcp=cloud, logs=boot_logs):
     check(commit["sha"] == CANDIDATE, "candidate commit")
     tree = commit["tree"]["sha"]
     result = projected_tree(read, tree, TARGET.split("/"), git_id("blob", after))
-    check(isinstance(read_refs := read("/git/matching-refs/heads/" + BRANCH), list)
-          and not any(ref["ref"] == "refs/heads/" + BRANCH for ref in read_refs), "existing mission branch")
-    check(read("/pulls?state=all&head=sgwalton87%3A" + BRANCH + "&per_page=1") == [], "existing mission PR")
+    verify_publication_absent(read)
     check(read("/git/ref/heads/main")["object"]["sha"] == CANDIDATE, "main changed during inspection")
     decision = {"schema": "pbos.mb03.terminal-successor-review.v1", "repository": PLATFORM,
                 "missionId": MISSION, "runId": PIN, "terminalExecution": EXECUTION, "executionUid": UID,

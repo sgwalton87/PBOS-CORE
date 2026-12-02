@@ -52,6 +52,25 @@ class TerminalSuccessorReview(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "preimage"):
             project()
 
+    def test_publication_checks_exact_branch_and_all_pr_states(self):
+        head = "refs/heads/" + review.BRANCH
+        for refs, prs, error in (([{"ref": head}], [], "branch"),
+                                 ([], [{"state": "closed"}], "PR"),
+                                 ([], [{"draft": True}], "PR"),
+                                 ({}, [], "branch"), ([], None, "PR"),
+                                 ([{"ref": head + "-archive"}], [], None)):
+            def read(path):
+                if path == "/git/matching-refs/heads/" + review.BRANCH:
+                    return refs
+                self.assertEqual(path, "/pulls?state=all&head=sgwalton87%3A" + review.BRANCH + "&per_page=1")
+                return prs
+            with self.subTest(refs=refs, prs=prs):
+                if error:
+                    with self.assertRaisesRegex(ValueError, error):
+                        review.verify_publication_absent(read)
+                else:
+                    review.verify_publication_absent(read)
+
     def test_moved_storage_generation_blocks_read(self):
         with patch.object(review, "cloud", return_value=b"999\n") as reader:
             with self.assertRaisesRegex(ValueError, "generation"):
