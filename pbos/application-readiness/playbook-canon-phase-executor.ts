@@ -18,6 +18,12 @@ const requiredDimensions: readonly ApplicationAcceptanceDimension[] = ["ROUTE", 
     "PBOS_INTEGRATION", "ACCEPTANCE_TEST", "ACCESSIBILITY", "SECURITY"];
 const browserVerifiedDimensions = ["ROUTE", "DURABLE_DATA", "AUTHORITY", "PBOS_INTEGRATION", "SECURITY"] as const;
 
+export const DISPOSABLE_CODEX_SANDBOX_CONFIG = [
+    "--config", "sandbox_workspace_write.exclude_slash_tmp=true",
+    "--config", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+    "--config", "sandbox_workspace_write.network_access=false"
+] as const;
+
 export interface CanonPhaseImplementationRequest { readonly missionId: string; readonly title: string; readonly rationale: string;
     readonly repository: string; readonly revision: string; readonly workingDirectory: string; readonly manifestPath: string;
     readonly disposableCore?: Readonly<{ allowedPaths: readonly string[]; home: string; codexHome: string; temporaryDirectory: string }>;
@@ -121,9 +127,7 @@ completionClaim means the selected implementation package is ready for PBOS Kern
         const result = await worker.run(["exec", "--ephemeral", "--json", "--sandbox", "workspace-write",
             "--config", 'approval_policy="never"',
             ...(request.disposableCore ? ["--config", 'cli_auth_credentials_store="file"',
-                "--config", "sandbox_workspace_write.exclude_slash_tmp=true",
-                "--config", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
-                "--config", "sandbox_workspace_write.network_access=false"] : []),
+                ...DISPOSABLE_CODEX_SANDBOX_CONFIG] : []),
             "--color", "never",
             "--cd", request.workingDirectory, prompt], request.workingDirectory,
         message => request.report?.(message), 45 * 60 * 1000, request.signal);

@@ -5,7 +5,7 @@ import type { GenesisStateRepository, OperatorIdentityService } from "../genesis
 import type { VerifiableApproval } from "../genesis-state/operator-identity";
 import type { ProductionMissionRequest } from "../production-runtime/production-mission-runner";
 import type { DisposableCodexContext, Mb03Mission } from "./mb03-disposable-mission";
-import { CodexCanonPhaseImplementationAgent } from "../application-readiness/playbook-canon-phase-executor";
+import { CodexCanonPhaseImplementationAgent, DISPOSABLE_CODEX_SANDBOX_CONFIG } from "../application-readiness/playbook-canon-phase-executor";
 import { evidenceDigest, evidenceGitSha, evidenceJson, evidenceSha256, evidenceSignatureInput, remoteKeyFingerprint } from "./remote-attestation";
 import type { SignedRemoteEvidence } from "./remote-attestation";
 import { CANARY_AFTER, CANARY_BEFORE, CANARY_PATH, CANARY_REPOSITORY, createRemoteCanaryMission } from "./remote-canary";
@@ -132,12 +132,23 @@ export interface VercelPlaybookPolicy extends VercelCanaryPolicy {
 type Vm = Awaited<ReturnType<typeof Sandbox.create>>;
 type SandboxApi = Pick<typeof Sandbox, "create" | "get">;
 
+const workerCommand = ["-u", USER, "--", "/usr/bin/env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin",
+    `HOME=${HOME}`, `CODEX_HOME=${CODEX_HOME}`, `TMPDIR=${SCRATCH}`, CODEX];
+
+
 async function bootstrap(vm: Vm, sha: string, codexBinaryDigest: string, signal: AbortSignal,
     target: RemoteSandboxTarget = CANARY_TARGET) {
     const result = await vm.runCommand({ cmd: "python3", sudo: true, signal, args: ["-I", "-c", BOOTSTRAP,
         "/opt/pbos-source", ROOT, WORKTREE, HOME, CODEX_HOME, SCRATCH, USER, target.path,
         `https://github.com/${target.repository}`, sha, CODEX, codexBinaryDigest, target.before] });
     if (result.exitCode !== 0) throw new Error("Vercel Sandbox source, binary, or write boundary could not be verified.");
+    if (target.repository === PLAYBOOK_REMOTE_REPOSITORY) {
+        // Exercise the pinned CLI's actual Linux sandbox before acquiring a model lease.
+        const probe = await vm.runCommand({ cmd: "runuser", sudo: true, cwd: WORKTREE, signal, timeoutMs: 6000,
+            args: [...workerCommand, "sandbox", "--config", 'sandbox_mode="workspace-write"',
+                ...DISPOSABLE_CODEX_SANDBOX_CONFIG, "--", "/usr/bin/test", "-w", target.path] });
+        if (probe.exitCode !== 0) throw new Error("Playbook worker tool sandbox preflight failed before model lease issuance.");
+    }
 }
 
 export interface VercelCanaryReadinessInput extends VercelControlIdentity {
@@ -461,9 +472,7 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
         if (this.policy.playbook) providerConfig.push("--config", "agents.enabled=false");
         const agent = new CodexCanonPhaseImplementationAgent({
             run: async (args) => {
-                const result = await vm.runCommand({ cmd: "runuser", args: ["-u", USER, "--", "/usr/bin/env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin",
-                    `HOME=${HOME}`, `CODEX_HOME=${CODEX_HOME}`, `TMPDIR=${SCRATCH}`, CODEX,
-                    args[0], ...providerConfig, ...args.slice(1)], cwd: WORKTREE, sudo: true, timeoutMs: Math.max(1, time()), signal });
+                const result = await vm.runCommand({ cmd: "runuser", args: [...workerCommand, args[0], ...providerConfig, ...args.slice(1)], cwd: WORKTREE, sudo: true, timeoutMs: Math.max(1, time()), signal });
                 if (result.exitCode !== 0) throw new Error("The Vercel Codex canary exited unsuccessfully.");
                 return { stdout: "", stderr: "" };
             },
