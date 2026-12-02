@@ -1,0 +1,52 @@
+{
+  "decision": {
+    "baseTree": "b37fa029ff4d8779b3d1adc508935e8cf0dbf53d",
+    "beforeBlob": "7e046b0a3b1526a8a683eef2e3a9991c40325094",
+    "branch": "pbos/mission-MB03-MISSION-001",
+    "candidatePublicationBase": "1c313d5f1ce98569a2db940ee7a64e311459c1bf",
+    "contentSha256": "bc314aa604692bd5545efe8346b1ad41cbddd97c6aa75a9beae75c98e8b6665f",
+    "executedImage": "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:799576a1036371428e3beb5867dc0316ffd1be989e5202648d40ffe28e81865c",
+    "executionUid": "a7637a90-50c9-4a8f-8501-f45f78e72170",
+    "expectedHeadTree": "b217eb76ad76ea54b9fcf25faedb208dd59e369e",
+    "historicalPublicationBase": "c556c418ec453a866cbec266922f394edeab6fb6",
+    "laterBoot": {
+      "command": "/bin/true",
+      "execution": "pbos-mb03-playbook-readiness-zn528",
+      "exitCode": 0,
+      "image": "vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker@sha256:16f0f932bf78ae440ba00f5e1541bfa056740fe6b7013886e1bc1131f5572e95",
+      "missionExecuted": false,
+      "projectId": "prj_1zGe3VEqWFxaBgxRfKYPI9hafyg9",
+      "secretVersion": 1,
+      "sessionId": "sbx_JchSuz8s7uR7L9T2IoAVrh26UZEO",
+      "status": "WORKER_IMAGE_BOOT_VERIFIED",
+      "teamId": "team_uEIqx3HHy04a9D2ePf3NwRdl",
+      "teardown": "stopped"
+    },
+    "laterBootJobId": "142841061940",
+    "missionId": "MB03-MISSION-001",
+    "originalSource": "b2c2259d67f30ca068f32cd1889542991f294e42",
+    "path": "docs/pbos-missions/MB03-MISSION-001.md",
+    "proposedSubmissionLimit": 1,
+    "providerCase": "CSE_014aYsyk2M69khdh",
+    "providerReportedCreate": {
+      "code": "not_found",
+      "httpStatus": 404,
+      "message": "Image not found.",
+      "provisioningStarted": false,
+      "requestId": "4v8hw-1796083932752-beb5978ea9d1",
+      "timeUtc": "2026-12-01T00:12:12.761Z"
+    },
+    "repository": "sgwalton87/playbook-platform",
+    "reservation": "gs://pbos-genesis-staging-mb03-dispatch-journal/pbos-dispatch/2a2e06c94942a07b9054bf5f7d96f95b5a16496f6f973d5283969c5348a792ac",
+    "reservationBinding": "f1a6e1f530900698ce908137a66ef5bb68491dabe9b3dc772928868d2af49ace",
+    "reservationGeneration": "1796083932641736",
+    "runId": "f634c6a2-57ca-41f2-8f02-1975ac8f7ef2",
+    "schema": "pbos.mb03.terminal-successor-review.v1",
+    "stateGeneration": "1796083939497050",
+    "stateSha256": "1bcdfb2d3f5bff9a135c320dd5a55ac21d025b606084aa2a4dd1cbc032cc250c",
+    "terminalExecution": "pbos-mb03-playbook-codex-zsbv5"
+  },
+  "decisionSha256": "fea4c7a857de010af1319553f74601a2001f245caee693a1dc86af186822189a",
+  "executionAuthorized": false,
+  "status": "READY_FOR_POLICY_REVIEW"
+}
