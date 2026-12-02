@@ -6,7 +6,9 @@ import {
 } from "../playbook-remote-mission";
 import type { PlaybookMb03MissionId, PlaybookRemoteTarget } from "../playbook-remote-mission";
 import { VercelPlaybookProvider } from "../vercel-remote-provider";
-import { verifyProvision, verifyRemoteReturn, verifyRemoteDisposal } from "../trusted-remote-worker";
+import { fixtureDispatchBucket } from "./fixture-dispatch-journal";
+import { evidenceDigest, evidenceJson, requireRemoteSignature } from "../remote-attestation";
+import { REMOTE_DISPOSAL_DOMAIN, verifyProvision, verifyRemoteReturn, verifyRemoteDisposal } from "../trusted-remote-worker";
 import type { RemoteWorkerBinding } from "../trusted-remote-worker";
 
 const sourceSha = "a".repeat(40);
@@ -93,6 +95,134 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
             await expect(f.provider.provision(f.binding, f.signal)).rejects.toThrow("repeated");
         }
     );
+
+    it.each(["lost stop response", "stopping response", "wrong session", "snapshot", "lookup denied", "revocation denied"])(
+        "verifies mission cleanup before signing a disposal receipt: %s", async outcome => {
+            const f = setup();
+            const name = `pbos-playbook-${f.binding.fence}`;
+            const sessionId = f.vm.currentSession().sessionId;
+            const observed = {
+                name, image: f.policy.image, persistent: false,
+                currentSnapshotId: outcome === "snapshot" ? "synthetic-snapshot" : undefined,
+                currentSession: () => ({
+                    sessionId: outcome === "wrong session" ? "other-session" : sessionId,
+                    status: "stopped", requestedStopAt: new Date(1000), stoppedAt: new Date(1200)
+                })
+            };
+            const get = vi.fn(async () => observed);
+            if (outcome === "lookup denied") get.mockRejectedValueOnce(new Error("synthetic lookup denied"));
+            const provider = new VercelPlaybookProvider(f.policy, { create: f.api.create, get } as unknown as Pick<typeof Sandbox, "create" | "get">);
+            const provision = verifyProvision(f.binding, await provider.provision(f.binding, f.signal), f.trust, Date.now());
+            if (outcome === "stopping response") f.vm.stop.mockResolvedValueOnce({ id: sessionId, status: "stopping" });
+            else f.vm.stop.mockRejectedValueOnce(new Error("synthetic lost stop response"));
+            if (outcome === "revocation denied") f.policy.modelLeases.revoke.mockRejectedValueOnce(new Error("synthetic revocation denied"));
+
+            const started = Date.now();
+            const disposal = provider.dispose(f.binding);
+            if (outcome === "lost stop response" || outcome === "stopping response") {
+                const receipt = await disposal;
+                expect(verifyRemoteDisposal(f.binding, provision, receipt!, f.keys.publicKey, started, Date.now()).sandboxId).toBe(sessionId);
+                expect(await provider.dispose(f.binding)).toEqual(receipt);
+            } else {
+                const error = outcome === "revocation denied" ? "synthetic revocation denied" : "synthetic lost stop response";
+                await expect(disposal).rejects.toThrow(error);
+                await expect(provider.dispose(f.binding)).rejects.toThrow(error);
+            }
+            expect(get).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                name, projectId: f.policy.projectId, teamId: f.policy.teamId, resume: false
+            }));
+            expect(f.api.create).toHaveBeenCalledOnce();
+            expect(f.vm.stop).toHaveBeenCalledOnce();
+            expect(f.policy.modelLeases.revoke).toHaveBeenCalledOnce();
+        }
+    );
+
+    it.each(["created and found", "create rejected", "outcome unknown"] as const)(
+        "preserves the Playbook reservation after an interrupted provision: %s",
+        async outcome => {
+            const f = setup();
+            const bucket = fixtureDispatchBucket();
+            const api = f.api as unknown as Pick<typeof Sandbox, "create" | "get">;
+            const openController = () => new VercelPlaybookProvider({ ...f.policy, dispatch: bucket.open() }, api);
+            const original = openController();
+            const sandboxName = `pbos-playbook-${f.binding.fence}`;
+            const digest = evidenceDigest(evidenceJson(f.binding));
+            const originalRecord = evidenceJson({ bindingDigest: digest, sourceSha });
+
+            const transport = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+                expect([...bucket.objects.values()]).toEqual([originalRecord]);
+                if (outcome === "create rejected") return new Response(null, { status: 403 });
+                throw new Error("synthetic connection lost");
+            });
+            try {
+                f.api.create.mockImplementationOnce(async params => {
+                    const send = (params as { fetch: typeof fetch }).fetch;
+                    const post = () => send("https://sandbox.example.invalid/v3/sandboxes", { method: "POST" });
+                    try {
+                        await post();
+                    } catch (firstError) {
+                        await expect(post()).rejects.toThrow("second Sandbox create request was blocked");
+                        throw firstError;
+                    }
+                    throw new Error("Synthetic transport unexpectedly accepted creation");
+                });
+                await expect(original.provision(f.binding, f.signal)).rejects.toThrow(
+                    outcome === "create rejected" ? "Sandbox create returned HTTP 403" : "Sandbox create transport failed"
+                );
+                expect(f.api.create).toHaveBeenCalledWith(expect.objectContaining({ name: sandboxName }));
+
+                if (outcome === "created and found") {
+                    const receipt = await original.dispose(f.binding);
+                    expect(requireRemoteSignature(REMOTE_DISPOSAL_DOMAIN, receipt!, f.keys.publicKey)).toMatchObject({
+                        bindingDigest: digest, sandboxId: f.vm.currentSession().sessionId,
+                        providerId: f.policy.providerId, status: "STOPPED_AND_REVOKED"
+                    });
+                    expect(f.vm.stop).toHaveBeenCalledOnce();
+                } else {
+                    f.api.get.mockRejectedValueOnce(new Error("synthetic cleanup lookup HTTP 404"));
+                    await expect(original.dispose(f.binding)).rejects.toThrow("cleanup lookup HTTP 404");
+                    expect(f.vm.stop).not.toHaveBeenCalled();
+                }
+                expect(f.api.get).toHaveBeenCalledOnce();
+                expect(f.api.get).toHaveBeenCalledWith(expect.objectContaining({
+                    name: sandboxName, projectId: f.policy.projectId, teamId: f.policy.teamId, resume: false
+                }));
+
+                const restored = openController();
+                const { mission } = f.binding;
+                await expect(bucket.open().assertUnreserved(mission.repository, mission.missionId, f.signal))
+                    .rejects.toThrow("RECOVERY_DISPATCH_RESERVED");
+                await expect(restored.provision({ ...f.binding, fence: randomUUID() }, f.signal))
+                    .rejects.toThrow("already reserved");
+                expect([...bucket.objects.values()]).toEqual([originalRecord]);
+                expect(f.api.create).toHaveBeenCalledOnce();
+                expect(transport).toHaveBeenCalledOnce();
+                expect(f.vm.runCommand).not.toHaveBeenCalled();
+                expect(f.policy.modelLeases.issue).not.toHaveBeenCalled();
+            } finally {
+                transport.mockRestore();
+            }
+        }
+    );
+
+    it("holds the reservation across controller replacement if the journal committed but its reply was lost", async () => {
+        const f = setup();
+        const bucket = fixtureDispatchBucket(() => { throw new Error("synthetic journal reply lost"); });
+        const api = f.api as unknown as Pick<typeof Sandbox, "create" | "get">;
+        const openController = () => new VercelPlaybookProvider({ ...f.policy, dispatch: bucket.open() }, api);
+
+        await expect(openController().provision(f.binding, f.signal)).rejects.toThrow("journal reply lost");
+        const { mission } = f.binding;
+        await expect(bucket.open().assertUnreserved(mission.repository, mission.missionId, f.signal))
+            .rejects.toThrow("RECOVERY_DISPATCH_RESERVED");
+        await expect(openController().provision({ ...f.binding, fence: randomUUID() }, f.signal))
+            .rejects.toThrow("already reserved");
+        expect([...bucket.objects.values()]).toEqual([evidenceJson({
+            bindingDigest: evidenceDigest(evidenceJson(f.binding)), sourceSha
+        })]);
+        expect(f.api.create).not.toHaveBeenCalled();
+        expect(f.policy.modelLeases.issue).not.toHaveBeenCalled();
+    });
 
     it("rejects a missing tracked-source target or a forbidden third mission before any sandbox", async () => {
         expect(() => playbookRemotePath("MB03-MISSION-003")).toThrow("Only two");

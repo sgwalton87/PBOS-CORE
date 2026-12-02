@@ -1,3 +1,4 @@
+import { fixtureDispatchBucket } from "./fixture-dispatch-journal";
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -297,26 +298,9 @@ describe("independent replay anchor and narrow model leases", () => {
     });
 
     it("uses an immutable cloud write precondition across controller restores and reassignments", async () => {
-        const used = new Set<string>();
-        const transport = vi.fn<typeof fetch>(async (input, init) => {
-            const url = new URL(String(input));
-            if (init?.method === "GET" && url.pathname.includes("/o/")) {
-                const name = decodeURIComponent(url.pathname.split("/o/")[1]);
-                if (used.has(name)) return Response.json({ generation: "1" });
-                return Response.json({ error: { code: 404, message: "No such object: fixture-pbos-only/" + name } }, { status: 404 });
-            }
-            if (init?.method === "GET") return Response.json({ retentionPolicy: { isLocked: true, retentionPeriod: "31536000" },
-                iamConfiguration: { publicAccessPrevention: "enforced", uniformBucketLevelAccess: { enabled: true } } });
-            expect(url.origin).toBe("https://storage.googleapis.com");
-            expect(url.searchParams.get("ifGenerationMatch")).toBe("0");
-            const key = url.searchParams.get("name")!;
-            if (used.has(key)) return new Response(null, { status: 412 });
-            used.add(key);
-            return new Response(null, { status: 200 });
-        });
-        const token = async () => "fixture-journal-token";
-        const first = new GcsRemoteDispatchJournal("fixture-pbos-only", token, transport);
-        const restored = new GcsRemoteDispatchJournal("fixture-pbos-only", token, transport);
+        const bucket = fixtureDispatchBucket();
+        const first = bucket.open();
+        const restored = bucket.open();
         const input = makeBinding();
         const signal = new AbortController().signal;
         const lookup = () => restored.assertUnreserved(input.mission.repository, input.mission.missionId, signal);
@@ -324,7 +308,7 @@ describe("independent replay anchor and narrow model leases", () => {
         await first.reserve(input, signal);
         await expect(lookup()).rejects.toThrow("RECOVERY_DISPATCH_RESERVED");
         await expect(restored.reserve({ ...input, authorityId: randomUUID(), fence: randomUUID() }, signal)).rejects.toThrow(/already reserved/);
-        expect(used.size).toBe(1);
+        expect(bucket.objects.size).toBe(1);
     });
 
     it("issues bounded fence credentials, rejects wrong routes and model and aborts a request on revocation", async () => {

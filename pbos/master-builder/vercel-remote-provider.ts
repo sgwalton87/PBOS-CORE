@@ -241,7 +241,7 @@ export async function probeVercelCanary(input: VercelCanaryReadinessInput, signa
     return { status: "READY_WITHOUT_MODEL", sourceSha: input.sourceSha } as const;
 }
 
-async function confirmReadinessStop(api: SandboxApi, input: ImageIdentity, name: string, sessionId: string) {
+async function confirmSandboxStop(api: SandboxApi, input: ImageIdentity, name: string, sessionId: string) {
     const { token, teamId, projectId } = input;
     const observed = await api.get({ name, token, teamId, projectId, resume: false, signal: AbortSignal.timeout(5000) });
     const session = observed.currentSession();
@@ -251,6 +251,19 @@ async function confirmReadinessStop(api: SandboxApi, input: ImageIdentity, name:
         session.sessionId === sessionId && session.status === "stopped" &&
         requested !== undefined && stopped !== undefined && requested > 0 && stopped >= requested &&
         observed.currentSnapshotId === undefined && session.snapshottedAt === undefined;
+}
+
+async function verifySessionStopped(stopped: Awaited<ReturnType<Vm["stop"]>> | undefined, sessionId: string | undefined,
+    failure: string, confirmByRead: (sessionId: string) => Promise<boolean>) {
+    if (!sessionId || (stopped && (stopped.id !== sessionId || stopped.snapshot))) {
+        throw new Error(`${failure} reason=stop-identity-or-snapshot`);
+    }
+    if (stopped?.status === "stopped") return;
+    if (stopped && stopped.status !== "stopping") throw new Error(`${failure} reason=stop-state`);
+    const confirmed = await confirmByRead(sessionId).catch(() => {
+        throw new Error(`${failure} reason=readback-unavailable`);
+    });
+    if (!confirmed) throw new Error(`${failure} reason=readback-mismatch`);
 }
 
 async function withReadinessSandbox(input: ImageIdentity, signal: AbortSignal, api: SandboxApi,
@@ -271,17 +284,9 @@ async function withReadinessSandbox(input: ImageIdentity, signal: AbortSignal, a
         await check(vm);
     } finally {
         const stopped = await vm.stop({ signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
-        const failure = `Readiness sandbox teardown was not confirmed. sandbox=${sandboxName}`;
-        if (!sessionId || (stopped && (stopped.id !== sessionId || stopped.snapshot))) {
-            throw new Error(`${failure} reason=stop-identity-or-snapshot`);
-        }
-        if (!stopped || stopped.status !== "stopped") {
-            if (stopped && stopped.status !== "stopping") throw new Error(`${failure} reason=stop-state`);
-            const confirmed = await confirmReadinessStop(api, input, sandboxName, sessionId).catch(() => {
-                throw new Error(`${failure} reason=readback-unavailable`);
-            });
-            if (!confirmed) throw new Error(`${failure} reason=readback-mismatch`);
-        }
+        await verifySessionStopped(stopped, sessionId,
+            `Readiness sandbox teardown was not confirmed. sandbox=${sandboxName}`,
+            id => confirmSandboxStop(api, input, sandboxName, id));
     }
     return { sandboxName, sessionId, image: input.image, teardown: "stopped" } as const;
 }
@@ -476,14 +481,21 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
             const signal = AbortSignal.timeout(15_000);
             const stop = async () => {
                 if (!attempt.create) return undefined;
+                const name = `pbos-${this.policy.playbook ? "playbook" : "canary"}-${binding.fence}`;
                 const vm = await attempt.create.catch(async () => this.sandbox.get({
-                    ...await this.credentials(), name: `pbos-${this.policy.playbook ? "playbook" : "canary"}-${binding.fence}`, resume: false, signal,
+                    ...await this.credentials(), name, resume: false, signal,
                 }));
                 const sandboxId = vm.currentSession().sessionId;
-                const stopped = await vm.stop({ signal });
-                if (stopped.status !== "stopped" || stopped.id !== sandboxId || stopped.snapshot) {
-                    throw new Error("Vercel did not confirm disposal of the non-persistent session.");
-                }
+                let stopError: unknown;
+                const stopped = await vm.stop({ signal }).catch(error => {
+                    stopError = error;
+                    return undefined;
+                });
+                await verifySessionStopped(stopped, sandboxId,
+                    "Vercel did not confirm disposal of the non-persistent session.",
+                    async id => confirmSandboxStop(this.sandbox,
+                        { ...await this.credentials(), image: this.policy.image }, name, id))
+                    .catch(error => { throw stopError ?? error; });
                 return sandboxId;
             };
             const revoke = async () => {
