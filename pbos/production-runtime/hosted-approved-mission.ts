@@ -94,11 +94,20 @@ export async function withHostedFence<T>(resource: string, dependencies: HostedE
     catch { leaseLost = true; }
     finally { renewing = false; }
   }, 10_000);
+  let failure: Error | undefined;
   try {
     return await work(lease, async candidate => candidate === lease && !leaseLost &&
       await dependencies.assertFencedLease(lease) && !leaseLost);
+  } catch (error) {
+    failure = error instanceof Error ? error : new Error("Hosted mission failed.");
+    throw error;
   } finally {
     clearInterval(heartbeat);
-    await dependencies.releaseFencedLease(lease);
+    try {
+      await dependencies.releaseFencedLease(lease);
+    } catch (releaseError) {
+      if (!failure) throw releaseError;
+      throw new Error(failure.message + " Fenced lease release also failed; reconcile the existing attempt.", { cause: failure });
+    }
   }
 }

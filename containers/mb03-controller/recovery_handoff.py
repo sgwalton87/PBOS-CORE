@@ -4,13 +4,14 @@ import json
 import os
 import re
 import runpy
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 import worker_boot
-from writer_handoff import (ISSUE, OWNER_ID, approved_step, gh_json, require, timestamp)
+from writer_handoff import (HandoffError, ISSUE, OWNER_ID, approved_step, gh_json, require, timestamp)
 
 HERE = Path(__file__).resolve().parent
 promotion = runpy.run_path(str(HERE / "promote-recovery-image.py"))
@@ -163,15 +164,42 @@ def verify_executed_refs(task, version, *, approval_version=APPROVAL_VERSION, mo
             "Executed secret reference differs")
 
 
+def failure_detail(execution):
+    # Treat container log content as untrusted. Emit only known diagnostics from
+    # this task, even when a secondary cleanup error followed the primary error.
+    if not re.fullmatch(r"pbos-mb03-playbook-codex-[a-z0-9]+", execution):
+        return "Execution identity unavailable"
+    project = "pbos-genesis-staging"
+    link = f"https://console.cloud.google.com/run/jobs/executions/details/us-west1/{execution}/logs?project={project}"
+    query = (f'logName="projects/{project}/logs/run.googleapis.com%2Fstderr" AND resource.type="cloud_run_job" '
+             f'AND resource.labels.location="us-west1" AND resource.labels.job_name="pbos-mb03-playbook-codex" '
+             f'AND labels."run.googleapis.com/execution_name"="{execution}" AND jsonPayload.status="BLOCKED" '
+             'AND jsonPayload.gate="MB03_PROTECTED_PLAYBOOK_CODEX_EXECUTION"')
+    try:
+        raw = subprocess.check_output(["gcloud", "logging", "read", query, "--project=" + project,
+            "--limit=1", "--freshness=1h", "--format=value(jsonPayload.reason)"],
+            stderr=subprocess.DEVNULL, text=True, timeout=15).strip()
+        field = r"(?:PERSISTENCE|IMAGE|SESSION_STATUS|EXPIRY_UNAVAILABLE|EXPIRED|EXPIRY_AFTER_DEADLINE)"
+        cause = rf"(?:Sandbox provisioning rejected: {field}(?:,{field})*|Vercel Sandbox lifecycle or image did not match the reviewed policy\.)"
+        cleanup = r"(?: Remote worker cleanup also failed; reconcile the existing attempt\.| Signed disposal evidence could not be verified or retained\.)?"
+        release = r"(?: Fenced lease release also failed; reconcile the existing attempt\.)?"
+        if re.fullmatch(cause + cleanup + release, raw):
+            return f"{raw} {link}"
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return "Inspect controller stderr for the first failure: " + link
+
+
 def observe(resource, request, version, pause=time.sleep, *, verify=None, generation=GENERATION, executions=EXECUTIONS):
     print("Cloud Run execution:", resource, flush=True)
     for _ in range(160):
         info = request("GET", "/v2/" + resource)
         require(info["name"].split("/locations/")[-1] == resource.split("/locations/")[-1]
-                and int(info["taskCount"]) == 1
-                and not any(int(info.get(k, 0)) for k in ("failedCount", "retriedCount", "cancelledCount"))
-                and not any(c.get("type") == "Completed" and c.get("state") == "CONDITION_FAILED"
-                            for c in info.get("conditions", [])), "Recovery execution unsuccessful; reconcile only")
+                and int(info["taskCount"]) == 1, "Recovery execution identity or task count differs")
+        if (any(int(info.get(k, 0)) for k in ("failedCount", "retriedCount", "cancelledCount"))
+                or any(c.get("type") == "Completed" and c.get("state") == "CONDITION_FAILED"
+                       for c in info.get("conditions", []))):
+            raise HandoffError("Recovery execution unsuccessful; reconcile only. " + failure_detail(resource.rsplit("/", 1)[-1]))
         if info.get("completionTime"):
             require(int(info.get("succeededCount", 0)) == 1, "Recovery success unconfirmed")
             (verify or verify_executed_refs)(info["template"], version)

@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { MODEL_LEASE_DEADLINE_MARGIN_MS } from "./remote-model-credential";
 import { evidenceSha256 } from "./remote-attestation";
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
@@ -90,7 +91,7 @@ export class CodexModelLeaseBroker {
         const token = randomBytes(32).toString("base64url");
         const digest = hash(token);
         // Keep a lease strictly shorter than the sandbox lifetime.
-        const expires = Math.min(now + MAX_LEASE_MS, deadline - 5000);
+        const expires = Math.min(now + MAX_LEASE_MS, deadline - MODEL_LEASE_DEADLINE_MARGIN_MS);
         if (expires <= now) return new Response(null, { status: 409 });
         this.#leases.set(fence, { bindingDigest, expires, digest, abort: new AbortController(), remaining: 24 });
         this.#tokens.set(digest, fence);

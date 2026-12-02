@@ -53,15 +53,22 @@ export interface RemoteDisposal {
     readonly status: "STOPPED_AND_REVOKED";
 }
 
-export function verifyRemoteDisposal(binding: RemoteWorkerBinding, provision: RemoteProvision,
+export function verifyBoundRemoteDisposal(binding: RemoteWorkerBinding, providerId: string,
     envelope: SignedRemoteEvidence<RemoteDisposal>, publicKey: KeyObject, earliest: number, at: number) {
     const receipt = requireRemoteSignature(REMOTE_DISPOSAL_DOMAIN, envelope, publicKey);
     if (Object.keys(receipt).sort().join(",") !== "bindingDigest,disposedAt,providerId,sandboxId,status" ||
-        receipt.bindingDigest !== evidenceDigest(evidenceJson(binding)) || receipt.providerId !== provision.providerId ||
-        receipt.sandboxId !== provision.sandboxId || receipt.status !== "STOPPED_AND_REVOKED" ||
+        receipt.bindingDigest !== evidenceDigest(evidenceJson(binding)) || receipt.providerId !== providerId ||
+        typeof receipt.sandboxId !== "string" || !receipt.sandboxId || receipt.status !== "STOPPED_AND_REVOKED" ||
         !(Date.parse(receipt.disposedAt) >= earliest && Date.parse(receipt.disposedAt) <= at)) {
         throw new Error("Remote disposal receipt rejected.");
     }
+    return receipt;
+}
+
+export function verifyRemoteDisposal(binding: RemoteWorkerBinding, provision: RemoteProvision,
+    envelope: SignedRemoteEvidence<RemoteDisposal>, publicKey: KeyObject, earliest: number, at: number) {
+    const receipt = verifyBoundRemoteDisposal(binding, provision.providerId, envelope, publicKey, earliest, at);
+    if (receipt.sandboxId !== provision.sandboxId) throw new Error("Remote disposal receipt rejected.");
     return receipt;
 }
 

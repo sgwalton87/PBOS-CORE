@@ -152,6 +152,26 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(handoff.HandoffError):
             h.verify_executed_refs(task, "9")
 
+    def test_failed_task_reports_exact_controller_rejection_and_secondary_failure(self):
+        primary = "Sandbox provisioning rejected: EXPIRY_AFTER_DEADLINE"
+        secondary = " Remote worker cleanup also failed; reconcile the existing attempt."
+        failed = {"name": self.execution, "taskCount": 1, "failedCount": 1}
+        read = Mock(return_value=failed)
+        with patch.object(h.subprocess, "check_output", return_value=primary + secondary) as logs:
+            with self.assertRaises(handoff.HandoffError) as error:
+                h.observe(self.execution, read, "11", self.fail)
+        self.assertIn(primary + secondary, str(error.exception))
+        self.assertIn(self.execution.rsplit("/", 1)[-1], logs.call_args.args[0][3])
+        read.assert_called_once_with("GET", "/v2/" + self.execution)
+
+    def test_missing_log_access_or_untrusted_text_returns_only_the_execution_link(self):
+        execution = self.execution.rsplit("/", 1)[-1]
+        for result in (Mock(return_value="untrusted private detail"), Mock(side_effect=OSError())):
+            with self.subTest(result=result), patch.object(h.subprocess, "check_output", result):
+                message = h.failure_detail(execution)
+                self.assertNotIn("untrusted private detail", message)
+                self.assertIn("/" + execution + "/logs?", message)
+
     def test_completion_requires_rotated_controller_and_single_new_execution(self):
         overrides = h.baseline(self.cloud, "9")["overrides"]["containerOverrides"]
         container, = overrides

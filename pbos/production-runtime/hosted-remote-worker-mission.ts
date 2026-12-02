@@ -16,7 +16,7 @@ import { evidenceDigest, evidenceJson, evidenceSha256 } from "../master-builder/
 import type { Mb03Mission } from "../master-builder/mb03-disposable-mission";
 import { isExactDisposableFile } from "../master-builder/disposable-change-boundary";
 import {
-    MAX_REMOTE_FILE_BYTES, MAX_REMOTE_TTL_MS, verifyProvision, verifyRemoteReturn, verifyRemoteDisposal
+    MAX_REMOTE_FILE_BYTES, MAX_REMOTE_TTL_MS, verifyProvision, verifyRemoteReturn, verifyRemoteDisposal, verifyBoundRemoteDisposal
 } from "../master-builder/trusted-remote-worker";
 import type {
     RemoteWorkerBinding, TrustedRemoteWorkerProvider, RemoteWorkerTrust
@@ -122,6 +122,7 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
             mission: successor ? { ...input.mission, attemptId: successor.payload.nonce } : input.mission,
             deadline: new Date(deadlineMs).toISOString()
         });
+        let provisionVerified = false;
         let disposed: ReturnType<TrustedRemoteWorkerProvider["dispose"]> | undefined;
         const dispose = () => disposed ??= Promise.resolve().then(() => adapters.provider.dispose(binding));
         const onAbort = () => { void dispose().catch(() => undefined); };
@@ -131,6 +132,7 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
             controller.signal.throwIfAborted();
             const provisionEnvelope = structuredClone(await adapters.provider.provision(binding, controller.signal));
             const provision = verifyProvision(binding, provisionEnvelope, adapters.trust, Date.now());
+            provisionVerified = true;
             controller.signal.throwIfAborted();
             if (!(await adapters.admission.assertFencedLease(lease))) throw new Error("Remote worker lease lost.");
             const delivered = structuredClone(await adapters.provider.execute(binding, {
@@ -195,13 +197,25 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
                 evidenceNeedsIndependentReview: true
             };
         } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            let disposal;
             try {
-                await dispose();
+                disposal = await dispose();
             } catch (cleanupError) {
                 if (cleanupError !== error) {
-                    const reason = error instanceof Error ? error.message : String(error);
                     throw new Error(`${reason} Remote worker cleanup also failed; reconcile the existing attempt.`,
                         { cause: error });
+                }
+            }
+            if (successor && !provisionVerified && disposal) {
+                try {
+                    verifyBoundRemoteDisposal(binding, adapters.trust.providerId, disposal,
+                        adapters.trust.publicKey, startedAt, Date.now());
+                    await adapters.trust.archive.preserve({
+                        schema: "pbos.mb03.failed-provision-disposal.v1", binding, disposal,
+                    });
+                } catch {
+                    throw new Error(`${reason} Signed disposal evidence could not be verified or retained.`, { cause: error });
                 }
             }
             throw error;

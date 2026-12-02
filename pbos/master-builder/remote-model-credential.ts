@@ -1,6 +1,10 @@
 import { evidenceDigest, evidenceJson } from "./remote-attestation";
 import type { RemoteWorkerBinding } from "./trusted-remote-worker";
 
+// Both clocks must fit inside the same signed binding. The broker ends leases
+// this far before the deadline, leaving room for the Sandbox session to start.
+export const MODEL_LEASE_DEADLINE_MARGIN_MS = 5_000;
+
 export interface ScopedModelLease {
     readonly id: string;
     readonly token: string;

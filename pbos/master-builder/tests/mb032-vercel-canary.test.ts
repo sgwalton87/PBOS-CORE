@@ -225,6 +225,55 @@ describe("MB-03.2 concrete SDK provider with synthetic transport", () => {
         expect(f.vm.stop).toHaveBeenCalledOnce();
     });
 
+    it.each([
+        ["persistent", true, "PERSISTENCE"],
+        ["persistent", undefined, "PERSISTENCE"],
+        ["image", "private-provider-value", "IMAGE"],
+        ["status", "starting", "SESSION_STATUS"],
+        ["expiresAt", undefined, "EXPIRY_UNAVAILABLE"],
+        ["expiresAt", new Date(0), "EXPIRED"],
+    ] as const)("identifies an unsafe %s before bootstrap", async (field, value, finding) => {
+        const f = setup();
+        Object.defineProperty(f.vm, field, { value });
+        await expect(f.provider.provision(f.binding, f.signal))
+            .rejects.toEqual(new Error("Sandbox provisioning rejected: " + finding));
+        expect(f.vm.runCommand).not.toHaveBeenCalled();
+        expect(f.policy.modelLeases.issue).not.toHaveBeenCalled();
+        await f.provider.dispose(f.binding);
+        expect(f.vm.stop).toHaveBeenCalledOnce();
+    });
+
+    it.each([0, 501, 5_000, 5_001])("bounds the returned Sandbox and model lease with %i ms of startup delay", async delay => {
+        vi.useFakeTimers();
+        try {
+            const f = setup();
+            const deadline = Date.parse(f.binding.deadline);
+            f.api.create.mockImplementationOnce(async options => {
+                vi.setSystemTime(Date.now() + delay);
+                f.vm.expiresAt = new Date(Date.now() + (options as { timeout: number }).timeout);
+                return f.vm;
+            });
+            f.policy.modelLeases.issue.mockResolvedValueOnce({
+                id: f.binding.fence, token: "fixture-model-token", expiresAt: new Date(deadline - 5_000).toISOString(),
+            });
+            const provision = f.provider.provision(f.binding, f.signal);
+            if (delay <= 5_000) {
+                const receipt = verifyProvision(f.binding, await provision, f.trust, Date.now());
+                expect(Date.parse(receipt.expiresAt)).toBe(deadline - 5_000 + delay);
+                expect(Date.parse(receipt.credentialExpiresAt)).toBeLessThanOrEqual(Date.parse(receipt.expiresAt));
+            } else {
+                await expect(provision).rejects.toEqual(new Error("Sandbox provisioning rejected: EXPIRY_AFTER_DEADLINE"));
+                expect(f.vm.runCommand).not.toHaveBeenCalled();
+                expect(f.policy.modelLeases.issue).not.toHaveBeenCalled();
+            }
+            expect(f.api.create).toHaveBeenCalledOnce();
+            await f.provider.dispose(f.binding);
+            expect(f.vm.stop).toHaveBeenCalledOnce();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it("signs provision, return and teardown only after the corresponding provider operations", async () => {
         const f = setup();
         const found = await f.provider.provision(f.binding, f.signal);
