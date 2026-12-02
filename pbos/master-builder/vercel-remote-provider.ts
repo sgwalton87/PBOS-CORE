@@ -60,6 +60,16 @@ for directory, folders, files in os.walk(worktree, followlinks=False):
         if stat.S_ISREG(info.st_mode):
             os.chown(target, 0, 0)
             os.chmod(target, 0o755 if info.st_mode & 0o111 else 0o644)
+# Codex protects these directories when it mounts a workspace-write sandbox.
+# Pre-create missing mount points before dropping privileges. Empty directories
+# do not alter the tracked tree; existing reviewed directories retain their content.
+if origin == "https://github.com/${PLAYBOOK_REMOTE_REPOSITORY}":
+    for name in (".agents", ".codex"):
+        mountpoint = pathlib.Path(worktree, name)
+        mountpoint.mkdir(mode=0o755, exist_ok=True)
+        mountinfo = mountpoint.lstat()
+        if not stat.S_ISDIR(mountinfo.st_mode) or mountinfo.st_uid != 0 or mountinfo.st_mode & 0o022:
+            raise SystemExit("insecure Codex workspace mount point")
 target = os.path.join(worktree, path)
 info = os.lstat(target)
 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or pathlib.Path(target).read_text() != expected:
