@@ -6,6 +6,7 @@ import {
     assertPlaybookRemoteTarget, createRemotePlaybookMission, playbookRemotePath
 } from "../playbook-remote-mission";
 import type { PlaybookMb03MissionId, PlaybookRemoteTarget } from "../playbook-remote-mission";
+import { CodexModelLeaseBroker } from "../codex-model-lease-broker";
 import { VercelPlaybookProvider } from "../vercel-remote-provider";
 import { fixtureDispatchBucket } from "./fixture-dispatch-journal";
 import { evidenceDigest, evidenceJson, requireRemoteSignature } from "../remote-attestation";
@@ -31,7 +32,7 @@ function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001", imageTest?
         ...identity, providerId: "playbook-provider-fixture", authorityId: binding.authorityId,
         sourceSha: mission.sourceSha, workerId: mission.workerId, playbook: target,
         image: "vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker@sha256:" + "a".repeat(64),
-        codexBinaryDigest: imageTest?.codexBinaryDigest ?? "a".repeat(64), model: "reviewed-model",
+        codexBinaryDigest: imageTest?.codexBinaryDigest ?? "a".repeat(64), model: imageTest ? "gpt-4.1-mini" : "reviewed-model",
         credentials: async () => identity, signer: keys.privateKey,
         dispatch: { reserve: vi.fn(async () => undefined) },
         modelLeases: {
@@ -298,12 +299,15 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
             modelOrigin: "http://127.0.0.1:18883"
         });
         // Drive the actual Codex CLI up to its first model request. This loopback
-        // fixture can only record the request path and return a terminal 400.
+        // server captures the actual request bytes and returns a terminal 400.
         execFileSync("docker", ["exec", "-d", id, "python3", "-I", "-c", [
             "from http.server import BaseHTTPRequestHandler, HTTPServer",
             "from pathlib import Path",
             "class Stub(BaseHTTPRequestHandler):",
             " def do_POST(self):",
+            "  size = int(self.headers.get('Content-Length', 0))",
+            "  if not 0 < size <= 1048576: return self.send_error(413)",
+            "  Path('/tmp/mb03-request-body').write_bytes(self.rfile.read(size))",
             "  Path('/tmp/mb03-request-path').write_text(self.path)",
             "  self.send_error(400, 'offline end of transport test')",
             "HTTPServer(('127.0.0.1', 18883), Stub).serve_forever()"
@@ -321,6 +325,27 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
             expect(result.status).not.toBe(0);
             expect(result.stderr + result.stdout).toContain("400");
             expect(run("cat", "/tmp/mb03-request-path")).toBe("/v1/responses");
+            // Vercel injects the lease header outside the VM. Exercise that boundary
+            // using an in-memory broker and the unmodified body from the actual CLI.
+            const origin = "https://broker.example.invalid";
+            const admin = "synthetic-admin-credential".repeat(2);
+            const upstream = vi.fn(async () => new Response(null, {status: 200}));
+            const broker = new CodexModelLeaseBroker({adminCredential: admin, openAiCredential: "synthetic-upstream-only",
+                modelOrigin: origin, model: f.policy.model}, upstream);
+            const grant = await broker.administer(new Request("https://admin.example.invalid/v1/codex/leases", {
+                method: "POST", headers: {authorization: `Bearer ${admin}`},
+                body: JSON.stringify({fence: f.binding.fence, bindingDigest: evidenceDigest(evidenceJson(f.binding)),
+                    deadline: f.binding.deadline, audience: origin, permission: "responses:create"})
+            }));
+            expect(grant.status).toBe(201);
+            const {token} = await grant.json();
+            const body = run("cat", "/tmp/mb03-request-body");
+            const admitted = await broker.respond(new Request(origin + "/v1/responses", {
+                method: "POST", headers: {authorization: `Bearer ${token}`}, body
+            }));
+            expect(admitted.status, "tool types supplied by CLI: " +
+                JSON.stringify(JSON.parse(body).tools?.map((tool: {type: string}) => tool.type))).toBe(200);
+            expect(upstream).toHaveBeenCalledOnce();
             // Substitute a deterministic edit only after exercising real CLI startup.
             const binary = args.indexOf("/usr/local/bin/codex");
             expect(binary).toBeGreaterThan(0);

@@ -6,6 +6,7 @@ on:
       - "containers/mb03-playbook/**"
       - "pbos/master-builder/playbook-remote-mission.ts"
       - "pbos/master-builder/vercel-remote-provider.ts"
+      - "pbos/master-builder/codex-model-lease-broker.ts"
       - "pbos/master-builder/tests/mb03-playbook-vercel-provider.test.ts"
       - "pbos/application-readiness/playbook-canon-phase-executor.ts"
       - ".github/workflows/pbos-mb03-playbook-image.yml"
