@@ -13,6 +13,14 @@ permissions:
 
 jobs:
   verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        source:
+          - 'b2c2259d67f30ca068f32cd1889542991f294e42'
+          - '1c313d5f1ce98569a2db940ee7a64e311459c1bf'
+    env:
+      PLAYBOOK_SOURCE_SHA: ${{ matrix.source }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -26,12 +34,12 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - name: Build separate Playbook image locally (never publish)
         run: |
-          docker build --platform linux/amd64 --tag pbos-mb03-playbook:ci containers/mb03-playbook
+          docker build --platform linux/amd64 --build-arg "PLAYBOOK_SOURCE_SHA=$PLAYBOOK_SOURCE_SHA" --tag pbos-mb03-playbook:ci containers/mb03-playbook
       - name: Verify pinned Playbook source and Codex without any network
         run: |
           docker run --rm --network none --read-only --entrypoint /bin/sh \
             --mount "type=bind,src=$GITHUB_WORKSPACE/containers/mb03-playbook/smoke.sh,dst=/checks/smoke.sh,readonly" \
-            pbos-mb03-playbook:ci /checks/smoke.sh
+            pbos-mb03-playbook:ci /checks/smoke.sh "$PLAYBOOK_SOURCE_SHA"
       - name: Assert no publication or execution
         run: |
           echo "Image was built only on the ephemeral GitHub runner."
