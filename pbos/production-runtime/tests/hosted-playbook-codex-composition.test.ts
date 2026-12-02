@@ -1,4 +1,5 @@
 import reviewed from "../../../infra/mb03/mission-001-terminal-review.json";
+import { verifySuccessorWorkerEvidence } from "../../tools/mb03-verify-terminal-delivery";
 import { executeTerminalSuccessor } from "../hosted-terminal-successor";
 import { makeSuccessorPayload } from "../../tools/mb03-sign-mission";
 import type { SignedTerminalSuccessorApproval } from "../hosted-signed-mission-approval";
@@ -220,6 +221,13 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
                 expect(f.composition.adapters.trust.archive.read(receipt.workerEvidenceSha256)).toMatchObject({
                     binding: {mission: {attemptId: signed.payload.nonce}}, manifest: [{path:d.path, digest:d.contentSha256}]
                 });
+                const archived = f.composition.adapters.trust.archive.read(receipt.workerEvidenceSha256) as Parameters<typeof verifySuccessorWorkerEvidence>[0];
+                const readBack = (record: typeof archived) => verifySuccessorWorkerEvidence(record, signed.payload.nonce,
+                    admission.trustedPublicKeyPem, f.composition.adapters.trust,
+                    { ...f.composition.input.mission, attemptId: signed.payload.nonce }, Date.parse(signed.payload.issuedAt), Date.now());
+                expect(readBack(archived).status).toBe("STOPPED_AND_REVOKED");
+                expect(() => readBack({...archived, disposal: {...archived.disposal, signature: "00".repeat(64)}})).toThrow();
+                expect(() => readBack({...archived, manifest: [{path: d.path, digest: "0".repeat(64)}]})).toThrow();
                 expect(trees).toHaveBeenCalledWith(d.repository, head, d.expectedHeadTree);
                 expect(f.checkpoints.commit).toHaveBeenCalledOnce();
                 expect(draft).toHaveBeenCalledOnce();

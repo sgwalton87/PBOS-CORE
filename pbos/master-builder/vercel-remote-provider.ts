@@ -311,6 +311,17 @@ interface Attempt {
     disposal?: Promise<SignedRemoteEvidence<RemoteDisposal> | undefined>;
 }
 
+export function vercelIsolationProfile(policy: Pick<VercelCanaryPolicy,
+    "image" | "codexBinaryDigest" | "model" | "teamId" | "projectId" | "sourceSha" | "playbook">, broker: string) {
+    return evidenceDigest(evidenceJson({
+        implementation: policy.playbook ? "pbos-vercel-playbook-v1" : "pbos-vercel-canary-v1", image: policy.image, codex: policy.codexBinaryDigest, model: policy.model,
+        teamId: policy.teamId, projectId: policy.projectId, broker: broker, bootstrap: evidenceDigest(BOOTSTRAP),
+        collector: evidenceDigest(policy.playbook ? PLAYBOOK_COLLECT : COLLECT), egress: "broker-responses-post-only", persistent: false,
+        ...(policy.playbook ? { repository: PLAYBOOK_REMOTE_REPOSITORY, mission: policy.playbook.missionId,
+            sourceSha: policy.sourceSha, target: assertPlaybookRemoteTarget(policy.playbook) } : {}),
+    }));
+}
+
 export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
     readonly mode = "isolated-remote" as const;
     readonly isolationProfile: string;
@@ -330,13 +341,7 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
                 throw new Error("Playbook remote work requires its own immutable sandbox image namespace.");
             }
         }
-        this.isolationProfile = evidenceDigest(evidenceJson({
-            implementation: policy.playbook ? "pbos-vercel-playbook-v1" : "pbos-vercel-canary-v1", image: policy.image, codex: policy.codexBinaryDigest, model: policy.model,
-            teamId: policy.teamId, projectId: policy.projectId, broker: policy.modelLeases.modelOrigin, bootstrap: evidenceDigest(BOOTSTRAP),
-            collector: evidenceDigest(policy.playbook ? PLAYBOOK_COLLECT : COLLECT), egress: "broker-responses-post-only", persistent: false,
-            ...(policy.playbook ? { repository: PLAYBOOK_REMOTE_REPOSITORY, mission: policy.playbook.missionId,
-                sourceSha: policy.sourceSha, target: assertPlaybookRemoteTarget(policy.playbook) } : {}),
-        }));
+        this.isolationProfile = vercelIsolationProfile(policy, policy.modelLeases.modelOrigin);
     }
 
     private target(): RemoteSandboxTarget {

@@ -1,0 +1,134 @@
+// Read-only independent read-back. Run from the reviewed Core checkout with the verifier's own gcloud/gh identity.
+import { strict as assert } from "node:assert";
+import { execFileSync } from "node:child_process";
+import { createPublicKey, type KeyObject } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import reviewed from "../../infra/mb03/mission-001-terminal-review.json";
+import { GitHubDisposableProposalReader } from "../master-builder/independent-disposable-verifier";
+import { evidenceDigest, evidenceJson, evidenceSha256, remoteKeyFingerprint } from "../master-builder/remote-attestation";
+import { verifyProvision, verifyRemoteReturn, verifyRemoteDisposal } from "../master-builder/trusted-remote-worker";
+import type { RemoteWorkerBinding, RemoteProvision, RemoteReturn, RemoteDisposal } from "../master-builder/trusted-remote-worker";
+import type { SignedRemoteEvidence } from "../master-builder/remote-attestation";
+import { vercelIsolationProfile } from "../master-builder/vercel-remote-provider";
+import { createRemotePlaybookMission } from "../master-builder/playbook-remote-mission";
+import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "../production-runtime/hosted-signed-mission-approval";
+import { policyDigest, successorLineage } from "../production-runtime/terminal-successor-admission";
+
+const d = reviewed.decision;
+interface WorkerEvidence {
+    schema: string;
+    binding: RemoteWorkerBinding;
+    successor: SignedTerminalSuccessorApproval;
+    provision: SignedRemoteEvidence<RemoteProvision>;
+    receipt: SignedRemoteEvidence<RemoteReturn>;
+    disposal: SignedRemoteEvidence<RemoteDisposal>;
+    manifest: { path: string; digest: string }[];
+}
+
+export function verifySuccessorWorkerEvidence(worker: WorkerEvidence, nonce: string, operatorPem: string,
+    trust: {providerId: string; authorityId: string; publicKey: KeyObject; isolationProfile: string},
+    mission: RemoteWorkerBinding["mission"], start: number, end: number) {
+    assert.equal(worker.schema, "pbos.mb03.hosted-remote-worker.v1");
+    const {binding, successor} = worker;
+    const issued = Date.parse(worker.provision.payload.issuedAt);
+    const completed = Date.parse(worker.receipt.payload.completedAt);
+    assert.ok(start <= issued && issued <= completed && completed <= end);
+    assert.ok(verifyTerminalSuccessorApproval(successor, successorLineage, operatorPem, new Date(issued), policyDigest));
+    assert.equal(successor.payload.nonce, nonce);
+    assert.equal(binding.approvalDigest, evidenceDigest(successor.signatureBase64));
+    assert.equal(binding.authorityId, trust.authorityId);
+    assert.deepEqual(binding.mission, mission);
+    assert.equal(binding.mission.attemptId, nonce);
+    assert.ok(Date.parse(binding.deadline) <= Date.parse(successor.payload.expiresAt));
+    const provision = verifyProvision(binding, worker.provision, trust, issued);
+    const returned = verifyRemoteReturn(binding, provision, worker.receipt, trust.publicKey, completed);
+    assert.deepEqual(worker.manifest, [{path: d.path, digest: d.contentSha256}]);
+    assert.equal(returned.outputsDigest, evidenceDigest(evidenceJson(worker.manifest)));
+    return verifyRemoteDisposal(binding, provision, worker.disposal, trust.publicKey, completed, end);
+}
+
+function read(command: string, args: string[]) {
+    return execFileSync(command, args, {timeout: 30_000, maxBuffer: 10_000_000, stdio: ["ignore", "pipe", "pipe"]});
+}
+const cloud = (...args: string[]) => read("gcloud", [...args, "--project=pbos-genesis-staging"]);
+const gh = (path: string) => JSON.parse(read("gh", ["api", "--hostname", "github.com", "repos/" + d.repository + "/" + path]).toString());
+function archive(digest: string) {
+    assert.ok(evidenceSha256(digest));
+    const bytes = cloud("storage", "cat", "gs://pbos-genesis-staging-mb03-execution-state/synthetic/evidence/" + digest);
+    assert.equal(evidenceDigest(bytes), digest);
+    return JSON.parse(bytes.toString()).value;
+}
+
+async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: string[]) {
+    assert.ok(!extra.length && /^pbos-mb03-playbook-codex-[a-z0-9]+$/.test(execution) && execution !== d.terminalExecution);
+    assert.ok(evidenceSha256(receiptSha) && /^sha256:[a-f0-9]{64}$/.test(image) && /^[1-9][0-9]*$/.test(ci));
+    const job = JSON.parse(cloud("run", "jobs", "executions", "describe", execution, "--region=us-west1", "--format=json").toString());
+    const labels = job.metadata.labels;
+    assert.equal(job.metadata.name, execution);
+    assert.equal(labels["run.googleapis.com/jobUid"], "573e3868-7259-4621-bae3-329ebbb44079");
+    assert.equal(labels["run.googleapis.com/jobGeneration"], "39");
+    assert.equal(Number(job.spec.taskCount), 1);
+    assert.equal(Number(job.status.succeededCount), 1);
+    assert.equal(Number(job.spec.template.spec.maxRetries), 0);
+    const [c] = job.spec.template.spec.containers;
+    assert.equal(c.image, "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@" + image);
+    assert.equal(c.args.at(-1), "--terminal-successor");
+    const values = (name: string) => c.env.filter((item: {name: string}) => item.name === name).map((item: {value?: string}) => item.value);
+    const result = archive(receiptSha);
+    assert.equal(result.schema, "pbos.mb03.terminal-successor-result.v1");
+    assert.equal(result.executionName, execution);
+    assert.deepEqual(values("PBOS_SUCCESSOR_OWNER_NONCE"), [result.nonce]);
+    assert.equal(result.decisionSha256, policyDigest);
+    assert.equal(result.runId, d.runId);
+    assert.equal(result.missionId, d.missionId);
+    assert.equal(result.parentGeneration, d.reservationGeneration);
+    assert.ok(evidenceSha256(result.checkpointSha256) && /^[1-9][0-9]*$/.test(result.claimGeneration));
+    const child = JSON.parse(cloud("storage", "cat", d.reservation + ".successor-1#" + result.claimGeneration).toString());
+    assert.deepEqual(child, {parentGeneration: d.reservationGeneration, nonce: result.nonce, decisionSha256: policyDigest});
+
+    const {draft} = result;
+    const prs = gh("pulls?state=all&head=sgwalton87%3A" + encodeURIComponent(d.branch) + "&per_page=2");
+    assert.deepEqual(prs.map((pr: {number: number}) => pr.number), [draft.number]);
+    assert.equal(prs[0].user.login, "pbos-mb03-staging-writer[bot]");
+    assert.equal(prs[0].head.ref, d.branch);
+    assert.equal(draft.url, prs[0].html_url);
+    assert.equal(draft.branch, d.branch);
+    assert.equal(draft.baseSha, d.candidatePublicationBase);
+    assert.equal(draft.fileOperation, "modified");
+    assert.match(draft.headSha, /^[0-9a-f]{40}$/);
+    const head = gh("git/commits/" + draft.headSha);
+    assert.deepEqual(head.parents.map((p: {sha: string}) => p.sha), [d.candidatePublicationBase]);
+    assert.equal(head.tree.sha, d.expectedHeadTree);
+    const file = (sha: string, path: string) => {
+        const record = gh("contents/" + path + "?ref=" + sha);
+        assert.equal(record.encoding, "base64");
+        return Buffer.from(record.content, "base64");
+    };
+    const before = file(d.originalSource, d.path).toString();
+    const after = file(draft.headSha, d.path).toString();
+    assert.equal(evidenceDigest(after), d.contentSha256);
+    const target = {missionId: "MB03-MISSION-001" as const, before, after};
+    const profile = vercelIsolationProfile({image: d.laterBoot.image, sourceSha: d.originalSource, teamId: d.laterBoot.teamId,
+        projectId: d.laterBoot.projectId, codexBinaryDigest: "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        model: "gpt-4.1-mini", playbook: target}, "https://mb03-model-ingress.playbookseriesinc.org");
+    const key = createPublicKey(cloud("secrets", "versions", "access", "1", "--secret=mb03-provider-public-key"));
+    const operator = readFileSync(join(__dirname, "../../docs/reviews/mb03-staging-signer-rotation-20261130/public.pem"), "utf8");
+    assert.equal(remoteKeyFingerprint(key), "e4a807a070776cc37dae41c597a24d88a19c5a5d77feae187d57fec37e83345d");
+    assert.equal(remoteKeyFingerprint(createPublicKey(operator)), "44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a");
+    const cleanup = verifySuccessorWorkerEvidence(archive(result.workerEvidenceSha256), result.nonce, operator,
+        {providerId: "vercel-pbos-canary", authorityId: "mb03-provider-e4a807a070776cc3", publicKey: key, isolationProfile: profile},
+        createRemotePlaybookMission(d.originalSource, "vercel-pbos-canary-01", "mb03-stage4-synthetic-20261125", result.nonce, target),
+        Date.parse(job.status.startTime), Date.parse(job.status.completionTime));
+    const policy = {baseRef: "main", workflowId: 327448423, workflowPath: ".github/workflows/ci.yml",
+        workflowDigest: "d48ef5d104a49e2a50d6357214c81c8295390d747ba36890bcc8304839777215"};
+    for (const sha of [d.candidatePublicationBase, draft.headSha]) assert.equal(evidenceDigest(file(sha, policy.workflowPath)), policy.workflowDigest);
+    for (const jobName of ["Dependency security audit", "validate"]) {
+        await new GitHubDisposableProposalReader().verify(d.repository, draft.number, draft.headSha, d.candidatePublicationBase, Number(ci), {...policy, jobName});
+    }
+    return {execution, receiptSha, workerEvidenceSha256: result.workerEvidenceSha256, cleanup, draft: draft.url,
+        head: draft.headSha, ciRun: ci, status: "DELIVERY_EVIDENCE_VERIFIED", certificationGranted: false};
+}
+
+if (require.main === module) verifyDelivery(process.argv.slice(2)).then(result => console.log(JSON.stringify(result)))
+    .catch(() => { console.error("Delivery evidence incomplete or inconsistent. Inspect the existing execution."); process.exitCode = 1; });
