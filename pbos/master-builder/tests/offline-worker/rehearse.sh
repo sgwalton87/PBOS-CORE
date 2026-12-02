@@ -25,7 +25,7 @@ docker export "$container" | docker run --rm -i --network none -v "$work:/out" -
   /usr/sbin/mkfs.ext4 -q -d /tmp/rootfs /out/worker.ext4
   chown "$1:$2" /out/worker.ext4
 ' sh "$(id -u)" "$(id -g)"
-kernel=$(find /boot -name 'vmlinuz-*-generic' | sort -V | tail -1)
+kernel=$(find /boot -maxdepth 1 -type f -name 'vmlinuz-*-generic' | sort -V | tail -1)
 test -n "$kernel"
 version=${kernel##*/vmlinuz-}
 sudo install -m 0444 "$kernel" "$work/kernel"
