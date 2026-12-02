@@ -204,7 +204,7 @@ class RecoveryTests(unittest.TestCase):
     def test_recovery_uses_independent_review_and_recovery_step_only(self):
         with patch.object(h, "approved_step") as check:
             h.approved(BOUND)
-            check.assert_called_once_with(BOUND, job_name=h.NAME + " / writer 9", step=h.WAIT, baseline=h.PRECHECK, window=720)
+            check.assert_called_once_with(BOUND, job_name=h.NAME + " / writer 9", step=h.WAIT, baseline=h.PRECHECK, window=720, return_deadline=False)
         workflow = (h.HERE.parents[1]/".github/workflows/mb03-playbook-controller-image.yml").read_text()
         job = workflow.split("\n  recover-mission-001:\n")[1].split("\n  publish-staging-image:\n")[0]
         for required in (h.NAME, h.WAIT, h.PRECHECK, "environment: pbos-genesis-staging",
@@ -224,7 +224,7 @@ class RecoveryTests(unittest.TestCase):
             custody.stored = None
             response = io.StringIO(consent + "\n")
             with patch.object(custodian, "github_preflight") as target, patch.object(custody, "preflight"), \
-                 patch.object(h, "approved", return_value=True), patch.object(custodian.select, "select",return_value=([1],[],[])), \
+                 patch.object(h, "approved", return_value=START + 720), patch.object(custodian.select, "select",return_value=([1],[],[])), \
                  patch.object(custodian.sys, "stdin", response), patch.object(custodian.time, "time", return_value=START), \
                  patch.object(custodian.writer, "command", return_value=b"fixture"), \
                  patch.object(custodian.subprocess, "check_output", return_value=raw) as signer, \

@@ -52,8 +52,9 @@ def binding(run, sha, version):
             "approvalVersion": APPROVAL_VERSION, "recovery": PIN, "scopeDigest": DIGEST}
 
 
-def approved(bound, reserve=0):
-    return approved_step(bound, job_name=NAME + " / writer " + bound["version"], step=WAIT, baseline=PRECHECK, window=12 * 60 - reserve)
+def approved(bound, reserve=0, *, return_deadline=False):
+    return approved_step(bound, job_name=NAME + " / writer " + bound["version"], step=WAIT, baseline=PRECHECK,
+                         window=12 * 60 - reserve, return_deadline=return_deadline)
 
 
 def baseline(request, version):

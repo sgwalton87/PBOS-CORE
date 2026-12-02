@@ -4,7 +4,8 @@ import { execFileSync } from "node:child_process";
 import { createPublicKey, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import reviewed from "../../infra/mb03/mission-001-terminal-review.json";
+import historical from "../../infra/mb03/mission-001-terminal-review.json";
+import reviewed from "../../infra/mb03/mission-001-continuation-review.json";
 import { GitHubDisposableProposalReader } from "../master-builder/independent-disposable-verifier";
 import { evidenceDigest, evidenceJson, evidenceSha256, remoteKeyFingerprint } from "../master-builder/remote-attestation";
 import { verifyProvision, verifyRemoteReturn, verifyRemoteDisposal } from "../master-builder/trusted-remote-worker";
@@ -13,7 +14,7 @@ import type { SignedRemoteEvidence } from "../master-builder/remote-attestation"
 import { vercelIsolationProfile } from "../master-builder/vercel-remote-provider";
 import { createRemotePlaybookMission } from "../master-builder/playbook-remote-mission";
 import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "../production-runtime/hosted-signed-mission-approval";
-import { policyDigest, successorLineage } from "../production-runtime/terminal-successor-admission";
+import { isFreshTerminalNonce, isNewTerminalExecution, policyDigest, successorLineage } from "../production-runtime/terminal-successor-admission";
 
 const d = reviewed.decision;
 interface WorkerEvidence {
@@ -28,13 +29,13 @@ interface WorkerEvidence {
 
 export function verifySuccessorWorkerEvidence(worker: WorkerEvidence, nonce: string, operatorPem: string,
     trust: {providerId: string; authorityId: string; publicKey: KeyObject; isolationProfile: string},
-    mission: RemoteWorkerBinding["mission"], start: number, end: number) {
+    mission: RemoteWorkerBinding["mission"], start: number, end: number, expectedDigest = policyDigest) {
     assert.equal(worker.schema, "pbos.mb03.hosted-remote-worker.v1");
     const {binding, successor} = worker;
     const issued = Date.parse(worker.provision.payload.issuedAt);
     const completed = Date.parse(worker.receipt.payload.completedAt);
     assert.ok(start <= issued && issued <= completed && completed <= end);
-    assert.ok(verifyTerminalSuccessorApproval(successor, successorLineage, operatorPem, new Date(issued), policyDigest));
+    assert.ok(verifyTerminalSuccessorApproval(successor, successorLineage, operatorPem, new Date(issued), expectedDigest));
     assert.equal(successor.payload.nonce, nonce);
     assert.equal(binding.approvalDigest, evidenceDigest(successor.signatureBase64));
     assert.equal(binding.authorityId, trust.authorityId);
@@ -60,14 +61,56 @@ function archive(digest: string) {
     return JSON.parse(bytes.toString()).value;
 }
 
+interface ClaimReceipt {
+    schema: string;
+    decisionSha256: string;
+    parentGeneration: string;
+    originalGeneration?: string;
+    claimGeneration: string;
+    nonce: string;
+}
+
+// Only the independent reader needs access to all generations. The worker has a
+// create-only grant for the new slot and cannot change its retained predecessors.
+export function verifyTerminalClaims(generation: string, result: ClaimReceipt, readObject: (uri: string) => unknown) {
+    const first = generation === String(d.priorControllerGeneration);
+    assert.ok(first || generation === String(d.priorControllerGeneration + 1));
+    const packet = first ? historical : reviewed;
+    const expectedDigest = first ? d.predecessorDecisionSha256 : policyDigest;
+    assert.equal(evidenceDigest(evidenceJson(packet.decision)), expectedDigest);
+    assert.equal(result.schema, first ? "pbos.mb03.terminal-successor-result.v1" : "pbos.mb03.terminal-continuation-result.v1");
+    assert.equal(result.decisionSha256, expectedDigest);
+    assert.match(result.nonce, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    assert.match(result.claimGeneration, /^[1-9][0-9]*$/);
+    assert.deepEqual(readObject(d.reservation + "#" + d.reservationGeneration),
+        {sourceSha: d.originalSource, bindingDigest: d.reservationBinding});
+    const firstSlot = d.predecessorReservation;
+    if (first) {
+        assert.equal(result.claimGeneration, d.predecessorGeneration);
+        assert.equal(result.nonce, d.predecessorNonce);
+        assert.equal(result.parentGeneration, d.reservationGeneration);
+        assert.deepEqual(readObject(firstSlot + "#" + result.claimGeneration), {
+            parentGeneration: d.reservationGeneration, nonce: result.nonce, decisionSha256: expectedDigest});
+    } else {
+        assert.equal(result.originalGeneration, d.reservationGeneration);
+        assert.equal(result.parentGeneration, d.predecessorGeneration);
+        assert.ok(isFreshTerminalNonce(result.nonce));
+        assert.deepEqual(readObject(firstSlot + "#" + d.predecessorGeneration), {
+            parentGeneration: d.reservationGeneration, nonce: d.predecessorNonce, decisionSha256: d.predecessorDecisionSha256});
+        assert.deepEqual(readObject(d.reservation + ".successor-2#" + result.claimGeneration), {
+            originalGeneration: d.reservationGeneration, parentGeneration: d.predecessorGeneration,
+            nonce: result.nonce, decisionSha256: expectedDigest});
+    }
+    return expectedDigest;
+}
+
 async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: string[]) {
-    assert.ok(!extra.length && /^pbos-mb03-playbook-codex-[a-z0-9]+$/.test(execution) && execution !== d.terminalExecution);
+    assert.ok(!extra.length && isNewTerminalExecution(execution));
     assert.ok(evidenceSha256(receiptSha) && /^sha256:[a-f0-9]{64}$/.test(image) && /^[1-9][0-9]*$/.test(ci));
     const job = JSON.parse(cloud("run", "jobs", "executions", "describe", execution, "--region=us-west1", "--format=json").toString());
     const labels = job.metadata.labels;
     assert.equal(job.metadata.name, execution);
     assert.equal(labels["run.googleapis.com/jobUid"], "573e3868-7259-4621-bae3-329ebbb44079");
-    assert.equal(labels["run.googleapis.com/jobGeneration"], "39");
     assert.equal(Number(job.spec.taskCount), 1);
     assert.equal(Number(job.status.succeededCount), 1);
     assert.equal(Number(job.spec.template.spec.maxRetries), 0);
@@ -76,16 +119,13 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
     assert.equal(c.args.at(-1), "--terminal-successor");
     const values = (name: string) => c.env.filter((item: {name: string}) => item.name === name).map((item: {value?: string}) => item.value);
     const result = archive(receiptSha);
-    assert.equal(result.schema, "pbos.mb03.terminal-successor-result.v1");
+    const expectedDigest = verifyTerminalClaims(labels["run.googleapis.com/jobGeneration"], result,
+        uri => JSON.parse(cloud("storage", "cat", uri).toString()));
     assert.equal(result.executionName, execution);
     assert.deepEqual(values("PBOS_SUCCESSOR_OWNER_NONCE"), [result.nonce]);
-    assert.equal(result.decisionSha256, policyDigest);
     assert.equal(result.runId, d.runId);
     assert.equal(result.missionId, d.missionId);
-    assert.equal(result.parentGeneration, d.reservationGeneration);
-    assert.ok(evidenceSha256(result.checkpointSha256) && /^[1-9][0-9]*$/.test(result.claimGeneration));
-    const child = JSON.parse(cloud("storage", "cat", d.reservation + ".successor-1#" + result.claimGeneration).toString());
-    assert.deepEqual(child, {parentGeneration: d.reservationGeneration, nonce: result.nonce, decisionSha256: policyDigest});
+    assert.ok(evidenceSha256(result.checkpointSha256));
 
     const {draft} = result;
     const prs = gh("pulls?state=all&head=sgwalton87%3A" + encodeURIComponent(d.branch) + "&per_page=2");
@@ -119,7 +159,7 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
     const cleanup = verifySuccessorWorkerEvidence(archive(result.workerEvidenceSha256), result.nonce, operator,
         {providerId: "vercel-pbos-canary", authorityId: "mb03-provider-e4a807a070776cc3", publicKey: key, isolationProfile: profile},
         createRemotePlaybookMission(d.originalSource, "vercel-pbos-canary-01", "mb03-stage4-synthetic-20261125", result.nonce, target),
-        Date.parse(job.status.startTime), Date.parse(job.status.completionTime));
+        Date.parse(job.status.startTime), Date.parse(job.status.completionTime), expectedDigest);
     const policy = {baseRef: "main", workflowId: 327448423, workflowPath: ".github/workflows/ci.yml",
         workflowDigest: "d48ef5d104a49e2a50d6357214c81c8295390d747ba36890bcc8304839777215"};
     for (const sha of [d.candidatePublicationBase, draft.headSha]) assert.equal(evidenceDigest(file(sha, policy.workflowPath)), policy.workflowDigest);

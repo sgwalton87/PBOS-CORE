@@ -11,7 +11,7 @@ import {
 
 import { interruptedPlan } from "../production-runtime/hosted-plan-ready-inspection";
 
-import reviewed from "../../infra/mb03/mission-001-terminal-review.json";
+import reviewed from "../../infra/mb03/mission-001-continuation-review.json";
 import { policyDigest, successorLineage } from "../production-runtime/terminal-successor-admission";
 import { evidenceDigest, evidenceJson } from "../master-builder/remote-attestation";
 

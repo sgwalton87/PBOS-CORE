@@ -8,10 +8,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import recovery_custodian as custodian
 import writer_handoff as gate
 import successor_handoff as s
-from test_recovery_handoff import START, confirmation
+from test_continuation_review import failed_execution
+from test_recovery_handoff import START, confirmation, utc
 
 DIGEST = "sha256:" + "a" * 64
-BOUND = s.binding("123", "a" * 40, "11", DIGEST)
+BOUND = s.binding("123", "a" * 40, s.WRITER, DIGEST)
 NONCE = "9ab94732-bb86-42d5-9b13-8d04d5c37968"
 
 
@@ -21,17 +22,17 @@ class SuccessorHandoff(unittest.TestCase):
         c = {"image": self.image, "args": ["./node_modules/.bin/tsx", "pbos/tools/mb03-protected-playbook-codex.ts",
                                             "--recover-plan-ready"], "env": []}
         self.v1 = {"metadata": {"name": s.terminal.JOB, "uid": s.h.promotion["UID"], "namespace": "211508256780",
-                                "generation": 39, "resourceVersion": "r"},
+                                "generation": 40, "resourceVersion": "r"},
                    "spec": {"template": {"metadata":{"annotations":{}}, "spec": {"template": {"spec": {"containers": [c]}}}}},
-                   "status": {"observedGeneration": 39, "executionCount": 32, "conditions": [{"type":"Ready","status":"True"}],
-                              "latestCreatedExecution": {"name":s.terminal.EXECUTION,"completionStatus":"EXECUTION_FAILED"}}}
+                   "status": {"observedGeneration": 40, "executionCount": 33, "conditions": [{"type":"Ready","status":"True"}],
+                              "latestCreatedExecution": {"name":s.continuation.EXECUTION,"completionStatus":"EXECUTION_FAILED"}}}
         expected = copy.deepcopy(self.v1["spec"])
         s.h.promotion["container"](expected)["image"] = s.h.IMAGE
         self.addCleanup(patch.stopall)
         patch.object(s.h, "SPEC_HASH", s.checksum(expected)).start()
-        self.v2 = {"uid":s.h.promotion["UID"], "generation":"39","observedGeneration":"39","etag":"e",
-                   "terminalCondition":{"state":"CONDITION_SUCCEEDED"}, "executionCount":32,
-                   "latestCreatedExecution":{"name":s.terminal.EXECUTION},
+        self.v2 = {"uid":s.h.promotion["UID"], "generation":"40","observedGeneration":"40","etag":"e",
+                   "terminalCondition":{"state":"CONDITION_SUCCEEDED"}, "executionCount":33,
+                   "latestCreatedExecution":{"name":s.continuation.EXECUTION},
                    "template":{"taskCount":1,"template":{"maxRetries":0,"containers":[c]}}}
         self.resource = s.h.JOB[4:] + "/executions/" + s.terminal.JOB + "-fixture"
         self.posts = []
@@ -94,16 +95,45 @@ class SuccessorHandoff(unittest.TestCase):
             prompt.assert_not_called()
             store.assert_not_called()
 
+    def test_owner_wait_uses_smaller_signed_and_reviewed_windows(self):
+        # The signer timestamps before waiting for the passphrase. The old fixed
+        # 90-second requirement rejected +71s even with 89 usable seconds left.
+        for signing_age, elapsed_at_prompt, expected in (
+                (0, 30, 90), (71, 101, 89), (100, 640, 20), (159, 185, 1), (160, 185, 0)):
+            with self.subTest(signing_age=signing_age, workflow_age=elapsed_at_prompt):
+                custody = self.simulate_handoff_age(0)
+                opened = gate.timestamp("2026-12-02T07:29:17Z")
+                completed = opened + elapsed_at_prompt
+                expires = utc(completed - signing_age + 900)
+                payload = {"expiresAt": expires, "nonce": NONCE}
+                def signer(*args, **kwargs):
+                    self.simulate_handoff_age(elapsed_at_prompt)
+                    return b'{}'
+                with patch.object(custody, "preflight"), patch.object(custody, "check_publication"), \
+                     patch.object(custodian.time, "time", return_value=completed), \
+                     patch.object(custodian.writer, "preflight_access_token"), \
+                     patch.object(custody, "check_envelope", return_value=payload), \
+                     patch.object(custodian.subprocess, "check_output", side_effect=signer), \
+                     patch.object(custodian.select, "select", return_value=([], [], [])) as prompt, \
+                     patch.object(custodian.writer, "request") as store:
+                    with self.assertRaisesRegex(gate.HandoffError, "Owner did not confirm" if expected else "Insufficient time"):
+                        custody.confirm(BOUND, {"expires_at": utc(completed + 3600)}, "fixture")
+                    if expected:
+                        self.assertEqual(prompt.call_args.args[3], expected)
+                    else:
+                        prompt.assert_not_called()
+                    store.assert_not_called()
+
     def test_consumed_writer_version_rejected_and_fresh_version_matches_workflow(self):
         with self.assertRaises(ValueError):
-            s.binding(BOUND["run"], BOUND["sha"], "10", DIGEST)
+            s.binding(BOUND["run"], BOUND["sha"], "11", DIGEST)
         workflow = (s.h.HERE.parents[1] / ".github/workflows/mb03-playbook-controller-image.yml").read_text()
-        self.assertIn("inputs.writer_secret_version == '" + s.WRITER + "'", workflow.split("\n  terminal-successor:")[1])
-        self.assertEqual(BOUND["approvalVersion"], "4")
+        self.assertIn("inputs.writer_secret_version == '" + s.WRITER + "'", workflow.split("\n  mission-001-continuation:")[1])
+        self.assertEqual(BOUND["approvalVersion"], "5")
 
     def request(self, method, url, data=None):
         if method == "GET":
-            return copy.deepcopy({s.h.promotion["ENDPOINT"]:self.v1, s.h.JOB:self.v2}[url])
+            return copy.deepcopy({s.h.promotion["ENDPOINT"]:self.v1, s.h.JOB:self.v2, s.PREDECESSOR_PATH:failed_execution()}[url])
         self.assertEqual((method, url), ("POST", s.h.JOB + ":run"))
         self.posts.append(data)
         return {"metadata":{"name":self.resource}}
@@ -111,7 +141,7 @@ class SuccessorHandoff(unittest.TestCase):
     def submit(self, **changes):
         fields = dict(BOUND, **changes)
         return s.h.submit(BOUND, START, self.request, Mock(return_value=[confirmation(**fields)]),
-                          lambda:START, self.fail, previous=s.terminal.EXECUTION,
+                          lambda:START, self.fail, previous=s.continuation.EXECUTION,
                           prepare=lambda req, ticket:s.baseline(req, BOUND, ticket["nonce"]))
 
     def test_single_request_matches_approved_mode_versions_digest_and_nonce(self):
@@ -119,21 +149,44 @@ class SuccessorHandoff(unittest.TestCase):
         override, = self.posts[0]["overrides"]["containerOverrides"]
         self.assertEqual(override["args"][-1], "--terminal-successor")
         self.assertEqual(override["env"][-1], {"name":"PBOS_SUCCESSOR_OWNER_NONCE","value":NONCE})
-        s.h.verify_executed_refs({"maxRetries":0,"containers":[dict(override,image=self.image)]}, "11",
-                                 approval_version="4",mode="--terminal-successor",images=(self.image,))
+        s.h.verify_executed_refs({"maxRetries":0,"containers":[dict(override,image=self.image)]}, s.WRITER,
+                                 approval_version=s.APPROVAL,mode="--terminal-successor",images=(self.image,))
         self.assertEqual(len(self.posts), 1)
 
     def test_ticket_or_controller_drift_stops_before_post(self):
-        for field, value in dict(controllerDigest=s.h.IMAGE.split("@")[1], approvalVersion="3",
-                                 generation=38,scopeDigest=s.h.DIGEST).items():
+        for field, value in dict(controllerDigest=s.h.IMAGE.split("@")[1], approvalVersion="4",
+                                 generation=39,scopeDigest=s.h.DIGEST).items():
             with self.subTest(field=field), self.assertRaises(ValueError):
                 self.submit(**{field:value})
-        for target, mutation in ((self.v1["metadata"], {"generation":38}), (self.v1["status"], {"executionCount":33}),
+        for target, mutation in ((self.v1["metadata"], {"generation":39}), (self.v1["status"], {"executionCount":32}),
                                  (self.v2["template"]["template"], {"maxRetries":1}),
                                  (s.h.promotion["container"](self.v1["spec"]), {"env":[{"name":"extra"}]})):
             with patch.dict(target, mutation), self.assertRaises(ValueError):
                 self.submit()
         self.assertEqual(self.posts, [])
+
+    def test_predecessor_identity_drift_stops_promotion_and_submission(self):
+        changed = failed_execution()
+        changed["metadata"]["uid"] = "historical-execution-name-with-different-uid"
+        with patch(__name__ + ".failed_execution", return_value=changed):
+            with self.assertRaisesRegex(ValueError, "failed successor execution"):
+                self.submit()
+            self.assertEqual(self.posts, [])
+            self.v1["metadata"]["generation"] = self.v1["status"]["observedGeneration"] = 39
+            s.h.promotion["container"](self.v1["spec"])["image"] = s.continuation.IMAGE
+            request = Mock(side_effect=self.request)
+            with self.assertRaisesRegex(ValueError, "failed successor execution"):
+                s.rollout(request, DIGEST, "--apply")
+            self.assertEqual([call.args[0] for call in request.call_args_list], ["GET", "GET"])
+
+    def test_predecessor_digest_cannot_be_reused_for_the_continuation(self):
+        digest = s.continuation.IMAGE.split("@")[1]
+        with self.assertRaisesRegex(ValueError, "Unreviewed successor"):
+            s.binding(BOUND["run"], BOUND["sha"], s.WRITER, digest)
+        request = Mock()
+        with self.assertRaisesRegex(ValueError, "rollout scope"):
+            s.rollout(request, digest, "--apply")
+        request.assert_not_called()
 
     def test_no_claim_access_never_means_no_claim(self):
         with patch.object(s.writer, "preflight_access_token", return_value="fixture"):
@@ -142,25 +195,25 @@ class SuccessorHandoff(unittest.TestCase):
                     s.require_unused_slot()
             with patch.object(s.writer, "request",return_value=(404, {})) as get:
                 s.require_unused_slot()
-                self.assertIn(".successor-1?", get.call_args.args[1])
+                self.assertIn(".successor-2?", get.call_args.args[1])
 
     def test_rollout_is_image_only_and_has_no_run_call(self):
-        self.v1["metadata"]["generation"] = self.v1["status"]["observedGeneration"] = 38
-        s.h.promotion["container"](self.v1["spec"])["image"] = s.h.IMAGE
+        self.v1["metadata"]["generation"] = self.v1["status"]["observedGeneration"] = 39
+        s.h.promotion["container"](self.v1["spec"])["image"] = s.continuation.IMAGE
         calls = []
         def update(method, path, body=None):
             calls.append((method,path))
             if method == "GET":
-                return copy.deepcopy(self.v1)
+                return failed_execution() if path == s.PREDECESSOR_PATH else copy.deepcopy(self.v1)
             self.assertEqual(body["metadata"]["resourceVersion"], "r")
             spec = copy.deepcopy(body["spec"])
             self.assertEqual(s.h.promotion["container"](spec)["image"], self.image)
-            s.h.promotion["container"](spec)["image"] = s.h.IMAGE
+            s.h.promotion["container"](spec)["image"] = s.continuation.IMAGE
             self.assertEqual(spec,self.v1["spec"])
             if "dryRun" not in path:
-                self.v1["metadata"]["generation"] = self.v1["status"]["observedGeneration"] = 39
+                self.v1["metadata"]["generation"] = self.v1["status"]["observedGeneration"] = 40
                 self.v1["spec"] = body["spec"]
             return {"spec": body["spec"]}
         with patch.object(s.time, "sleep"):
             self.assertEqual(s.rollout(update,DIGEST,"--apply"),"RECOVERY_CONTROLLER_DEPLOYED")
-        self.assertEqual([m for m,p in calls],["GET","PUT","PUT","GET"])
+        self.assertEqual([m for m,p in calls],["GET","GET","PUT","PUT","GET"])

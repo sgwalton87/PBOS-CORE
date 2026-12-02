@@ -1,0 +1,58 @@
+{
+  "decision": {
+    "baseTree": "b37fa029ff4d8779b3d1adc508935e8cf0dbf53d",
+    "beforeBlob": "7e046b0a3b1526a8a683eef2e3a9991c40325094",
+    "branch": "pbos/mission-MB03-MISSION-001",
+    "candidatePublicationBase": "1c313d5f1ce98569a2db940ee7a64e311459c1bf",
+    "contentSha256": "bc314aa604692bd5545efe8346b1ad41cbddd97c6aa75a9beae75c98e8b6665f",
+    "executedImage": "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:408f34f1ac1b6e47ad5c0d74d15f37e1e910c0933087ba8a058757b4c2baf61c",
+    "executionUid": "5d6e348f-8420-4422-b1b0-99c7e75a5fc4",
+    "expectedHeadTree": "b217eb76ad76ea54b9fcf25faedb208dd59e369e",
+    "historicalPublicationBase": "c556c418ec453a866cbec266922f394edeab6fb6",
+    "laterBoot": {
+      "command": "/bin/true",
+      "execution": "pbos-mb03-playbook-readiness-zn528",
+      "exitCode": 0,
+      "image": "vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker@sha256:16f0f932bf78ae440ba00f5e1541bfa056740fe6b7013886e1bc1131f5572e95",
+      "missionExecuted": false,
+      "projectId": "prj_1zGe3VEqWFxaBgxRfKYPI9hafyg9",
+      "secretVersion": 1,
+      "sessionId": "sbx_JchSuz8s7uR7L9T2IoAVrh26UZEO",
+      "status": "WORKER_IMAGE_BOOT_VERIFIED",
+      "teamId": "team_uEIqx3HHy04a9D2ePf3NwRdl",
+      "teardown": "stopped"
+    },
+    "laterBootJobId": "142841061940",
+    "missionId": "MB03-MISSION-001",
+    "originalSource": "b2c2259d67f30ca068f32cd1889542991f294e42",
+    "ownerDisposition": {
+      "bodySha256": "d5ca6d2cdcfa645000dd2e1f3b33b0d2e87291cce0e22e90e349d067babfaf0d",
+      "url": "https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7354011177"
+    },
+    "path": "docs/pbos-missions/MB03-MISSION-001.md",
+    "predecessorDecisionSha256": "fea4c7a857de010af1319553f74601a2001f245caee693a1dc86af186822189a",
+    "predecessorGeneration": "1796199050324855",
+    "predecessorNonce": "3a437073-c1a1-47ab-b150-e757655ebe4b",
+    "predecessorReservation": "gs://pbos-genesis-staging-mb03-dispatch-journal/pbos-dispatch/2a2e06c94942a07b9054bf5f7d96f95b5a16496f6f973d5283969c5348a792ac.successor-1",
+    "priorControllerGeneration": 39,
+    "priorControllerImage": "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:3ec93aa3684dbcc36973caf507fc80cebcc064584642dbf50fc0de1b98b12ee6",
+    "priorExecutionCount": 33,
+    "proposedSubmissionLimit": 1,
+    "reconciliation": {
+      "bodySha256": "5bd40a9996c3beaebcb216a79f70fcb36ea6215ecb0f75fe084dfc45851126de",
+      "url": "https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7340038925"
+    },
+    "repository": "sgwalton87/playbook-platform",
+    "reservation": "gs://pbos-genesis-staging-mb03-dispatch-journal/pbos-dispatch/2a2e06c94942a07b9054bf5f7d96f95b5a16496f6f973d5283969c5348a792ac",
+    "reservationBinding": "f1a6e1f530900698ce908137a66ef5bb68491dabe9b3dc772928868d2af49ace",
+    "reservationGeneration": "1796083932641736",
+    "runId": "f634c6a2-57ca-41f2-8f02-1975ac8f7ef2",
+    "schema": "pbos.mb03.terminal-continuation-review.v1",
+    "stateGeneration": "1796083939497050",
+    "stateSha256": "1bcdfb2d3f5bff9a135c320dd5a55ac21d025b606084aa2a4dd1cbc032cc250c",
+    "terminalExecution": "pbos-mb03-playbook-codex-wq4cl"
+  },
+  "decisionSha256": "a237997d338592f635826878c3b9b7763adbaf90ca68429175e3a89f92e56ec4",
+  "executionAuthorized": false,
+  "status": "READY_FOR_POLICY_REVIEW"
+}
