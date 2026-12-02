@@ -114,6 +114,11 @@ export class CodexModelLeaseBroker {
             (!Array.isArray(body.tools) || body.tools.some(tool => !tool || !["function", "custom"].includes(tool.type))))) {
             return new Response(null, { status: 403 });
         }
+        // The custom-provider CLI uses reasoning-model defaults even for GPT-4.1 mini.
+        if (this.#model === "gpt-4.1-mini") {
+            delete body.reasoning;
+            if (Array.isArray(body.include)) body.include = body.include.filter(field => field !== "reasoning.encrypted_content");
+        }
         const remaining = lease.expires - Date.now();
         if (remaining <= 0 || lease.abort.signal.aborted || lease.remaining <= 0) return new Response(null, { status: 403 });
         lease.remaining--;

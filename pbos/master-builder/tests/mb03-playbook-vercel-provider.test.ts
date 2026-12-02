@@ -329,7 +329,7 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
             // using an in-memory broker and the unmodified body from the actual CLI.
             const origin = "https://broker.example.invalid";
             const admin = "synthetic-admin-credential".repeat(2);
-            const upstream = vi.fn(async () => new Response(null, {status: 200}));
+            const upstream = vi.fn<typeof fetch>(async () => new Response(null, {status: 200}));
             const broker = new CodexModelLeaseBroker({adminCredential: admin, openAiCredential: "synthetic-upstream-only",
                 modelOrigin: origin, model: f.policy.model}, upstream);
             const grant = await broker.administer(new Request("https://admin.example.invalid/v1/codex/leases", {
@@ -349,6 +349,10 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
             expect(admitted.status, "tool types supplied by CLI: " +
                 JSON.stringify(JSON.parse(body).tools?.map((tool: {type: string}) => tool.type))).toBe(200);
             expect(upstream).toHaveBeenCalledOnce();
+            const forwarded = JSON.parse(String(upstream.mock.calls[0][1]?.body));
+            expect(forwarded).toMatchObject({model: "gpt-4.1-mini", stream: true, store: false});
+            expect(forwarded).not.toHaveProperty("reasoning");
+            expect(forwarded.include ?? []).not.toContain("reasoning.encrypted_content");
             // Substitute a deterministic edit only after exercising real CLI startup.
             const binary = args.indexOf("/usr/local/bin/codex");
             expect(binary).toBeGreaterThan(0);
