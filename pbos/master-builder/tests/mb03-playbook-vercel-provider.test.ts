@@ -366,7 +366,9 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
         const worker = [...prefix, command.cmd, ...args.slice(0, binary)];
         expect(Number(guest(cwd, ...worker, "id", "-u").stdout.trim())).toBeGreaterThan(0);
         expect(guest(cwd, ...worker, "sudo", "-n", "--", "id").status).toBe(1);
-        for (const directory of [".", ".agents", ".codex"]) {
+        expect(guest(cwd, ...worker, "test", "-f", ".git").status).toBe(0);
+        expect(guest(cwd, ...worker, "test", "-w", ".git").status).toBe(1);
+        for (const directory of [".", ".agents", ".codex", ".aws"]) {
             expect(guest(cwd, ...worker, "test", "-d", directory).status).toBe(0);
             expect(guest(cwd, ...worker, "test", "-w", directory).status).toBe(1);
         }

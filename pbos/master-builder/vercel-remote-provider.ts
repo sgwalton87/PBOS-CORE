@@ -60,11 +60,11 @@ for directory, folders, files in os.walk(worktree, followlinks=False):
         if stat.S_ISREG(info.st_mode):
             os.chown(target, 0, 0)
             os.chmod(target, 0o755 if info.st_mode & 0o111 else 0o644)
-# Codex protects these directories when it mounts a workspace-write sandbox.
-# Pre-create missing mount points before dropping privileges. Empty directories
-# do not alter the tracked tree; existing reviewed directories retain their content.
+# Codex rust-v0.171.0 protects .git, .agents, .codex and .aws in workspace-write mode.
+# Git already created the .git worktree file. Prepare the directory mount points
+# before dropping privileges, preserving any tracked content.
 if origin == "https://github.com/${PLAYBOOK_REMOTE_REPOSITORY}":
-    for name in (".agents", ".codex"):
+    for name in (".agents", ".codex", ".aws"):
         mountpoint = pathlib.Path(worktree, name)
         mountpoint.mkdir(mode=0o755, exist_ok=True)
         mountinfo = mountpoint.lstat()
