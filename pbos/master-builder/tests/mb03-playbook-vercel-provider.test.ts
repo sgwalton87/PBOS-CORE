@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import type { Sandbox } from "@vercel/sandbox";
 import { describe, expect, it, vi } from "vitest";
@@ -15,9 +16,11 @@ const sourceSha = "a".repeat(40);
 const before = "# MB-03 placeholder — not completed\n";
 const after = "# MB-03 output verified by Codex\n";
 
-function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001") {
-    const target: PlaybookRemoteTarget = { missionId, before, after };
-    const mission = createRemotePlaybookMission(sourceSha, "playbook-worker", "staging-fixture", "attempt-fixture", target);
+function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001", imageTest?: {
+    sourceSha: string; before: string; codexBinaryDigest: string; modelOrigin: string;
+}) {
+    const target: PlaybookRemoteTarget = { missionId, before: imageTest?.before ?? before, after };
+    const mission = createRemotePlaybookMission(imageTest?.sourceSha ?? sourceSha, "playbook-worker", "staging-fixture", "attempt-fixture", target);
     const binding: RemoteWorkerBinding = {
         authorityId: randomUUID(), fence: randomUUID(), approvalDigest: "b".repeat(64),
         deadline: new Date(Date.now() + 60_000).toISOString(), mission
@@ -26,13 +29,13 @@ function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001") {
     const identity = { teamId: "team_Fixture", projectId: "prj_Fixture", token: "synthetic-credential" };
     const policy = {
         ...identity, providerId: "playbook-provider-fixture", authorityId: binding.authorityId,
-        sourceSha, workerId: mission.workerId, playbook: target,
+        sourceSha: mission.sourceSha, workerId: mission.workerId, playbook: target,
         image: "vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker@sha256:" + "a".repeat(64),
-        codexBinaryDigest: "a".repeat(64), model: "reviewed-model",
+        codexBinaryDigest: imageTest?.codexBinaryDigest ?? "a".repeat(64), model: "reviewed-model",
         credentials: async () => identity, signer: keys.privateKey,
         dispatch: { reserve: vi.fn(async () => undefined) },
         modelLeases: {
-            modelOrigin: "https://broker.example.invalid",
+            modelOrigin: imageTest?.modelOrigin ?? "https://broker.example.invalid",
             issue: vi.fn(async () => ({
                 id: binding.fence, token: "fixture-lease", expiresAt: new Date(Date.now() + 30_000).toISOString()
             })),
@@ -45,7 +48,7 @@ function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001") {
         currentSession: () => ({ sessionId: "playbook-sandbox-fixture" }),
         stop: vi.fn(async () => ({ id: "playbook-sandbox-fixture", status: "stopped" })),
         updateNetworkPolicy: vi.fn(async () => undefined),
-        runCommand: vi.fn(async (command: { cmd: string }) => ({
+        runCommand: vi.fn(async (command: { cmd: string; args?: string[]; sudo?: boolean; cwd?: string }) => ({
             exitCode: command.cmd === "curl" ? 6 : 0,
             stdout: async () => Buffer.from(after).toString("base64")
         }))
@@ -277,3 +280,62 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
         expect(f.vm.runCommand.mock.calls.map(([command]) => command.cmd)).toEqual(["python3", "curl"]);
     });
 });
+
+// The image workflow sets this only on a disposable Linux runner. Real container
+// processes run with no external network, host mounts, tokens, or model service.
+it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider commands inside the built Playbook image", async () => {
+    const sha = process.env.PLAYBOOK_SOURCE_SHA!;
+    expect([ "b2c2259d67f30ca068f32cd1889542991f294e42", "1c313d5f1ce98569a2db940ee7a64e311459c1bf" ]).toContain(sha);
+    const id = execFileSync("docker", ["run", "-d", "--network", "none", "pbos-mb03-playbook:ci", "sleep", "180"], {encoding: "utf8"}).trim();
+    const path = playbookRemotePath("MB03-MISSION-001");
+    const run = (...args: string[]) => execFileSync("docker", ["exec", id, ...args], {encoding: "utf8"});
+    try {
+        const blob = run("git", "-C", "/opt/pbos-source", "rev-parse", sha + ":" + path).trim();
+        expect(blob).toBe("7e046b0a3b1526a8a683eef2e3a9991c40325094");
+        const f = setup("MB03-MISSION-001", {
+            sourceSha: sha, before: run("git", "-C", "/opt/pbos-source", "cat-file", "blob", blob),
+            codexBinaryDigest: "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+            modelOrigin: "http://127.0.0.1:18883"
+        });
+        // Drive the actual Codex CLI up to its first model request. This loopback
+        // fixture can only record the request path and return a terminal 400.
+        execFileSync("docker", ["exec", "-d", id, "python3", "-I", "-c", [
+            "from http.server import BaseHTTPRequestHandler, HTTPServer",
+            "from pathlib import Path",
+            "class Stub(BaseHTTPRequestHandler):",
+            " def do_POST(self):",
+            "  Path('/tmp/mb03-request-path').write_text(self.path)",
+            "  self.send_error(400, 'offline end of transport test')",
+            "HTTPServer(('127.0.0.1', 18883), Stub).serve_forever()"
+        ].join("\n")]);
+        f.vm.runCommand.mockImplementation(async command => {
+            const prefix = ["exec", ...(command.cwd ? ["--workdir", command.cwd] : []), id,
+                ...(command.sudo ? ["sudo", "-n", "--"] : [])];
+            const args = command.args ?? [];
+            const result = spawnSync("docker", [...prefix, command.cmd, ...args], {encoding: "utf8", timeout: 25_000});
+            if (result.error) throw result.error;
+            if (command.cmd !== "runuser") {
+                if (result.status !== 0) throw Error("Offline container command failed: " + result.stderr);
+                return {exitCode: 0, stdout: async () => result.stdout};
+            }
+            expect(result.status).not.toBe(0);
+            expect(result.stderr + result.stdout).toContain("400");
+            expect(run("cat", "/tmp/mb03-request-path")).toBe("/v1/responses");
+            // Substitute a deterministic edit only after exercising real CLI startup.
+            const binary = args.indexOf("/usr/local/bin/codex");
+            expect(binary).toBeGreaterThan(0);
+            const worker = [...prefix, command.cmd, ...args.slice(0, binary)];
+            const asWorker = (...argv: string[]) => execFileSync("docker", [...worker, ...argv], {encoding: "utf8"});
+            expect(Number(asWorker("id", "-u").trim())).toBeGreaterThan(0);
+            expect(spawnSync("docker", [...worker, "sudo", "-n", "--", "id"]).status).toBe(1);
+            asWorker("python3", "-I", "-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).write_text(sys.argv[2])", path, after);
+            return {exitCode: 0, stdout: async () => ""};
+        });
+        await f.provider.provision(f.binding, f.signal);
+        const output = await f.provider.execute(f.binding, {title: "offline", rationale: "fixture"}, f.signal);
+        expect(output.files).toEqual([{path, contentBase64: Buffer.from(after).toString("base64")}]);
+        expect(f.vm.runCommand).toHaveBeenCalledTimes(3);
+    } finally {
+        execFileSync("docker", ["rm", "-f", id]);
+    }
+}, 120_000);

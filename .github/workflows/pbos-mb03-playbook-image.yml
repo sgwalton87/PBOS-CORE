@@ -6,6 +6,8 @@ on:
       - "containers/mb03-playbook/**"
       - "pbos/master-builder/playbook-remote-mission.ts"
       - "pbos/master-builder/vercel-remote-provider.ts"
+      - "pbos/master-builder/tests/mb03-playbook-vercel-provider.test.ts"
+      - "pbos/application-readiness/playbook-canon-phase-executor.ts"
       - ".github/workflows/pbos-mb03-playbook-image.yml"
 
 permissions:
@@ -40,6 +42,14 @@ jobs:
           docker run --rm --network none --read-only --entrypoint /bin/sh \
             --mount "type=bind,src=$GITHUB_WORKSPACE/containers/mb03-playbook/smoke.sh,dst=/checks/smoke.sh,readonly" \
             pbos-mb03-playbook:ci /checks/smoke.sh "$PLAYBOOK_SOURCE_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Rehearse bootstrap, unprivileged Codex transport and exact-file collection offline
+        env:
+          MB03_OFFLINE_IMAGE_TEST: '1'
+        run: ./node_modules/.bin/vitest run pbos/master-builder/tests/mb03-playbook-vercel-provider.test.ts
       - name: Assert no publication or execution
         run: |
           echo "Image was built only on the ephemeral GitHub runner."

@@ -4,6 +4,14 @@ set -eu
 # Offline-only audit of the exact, separately scoped Playbook worker image.
 test "$(uname -m)" = x86_64
 for executable in git python3 runuser useradd sha256sum; do command -v "$executable" >/dev/null; done
+# Exercise the privileged command boundary used by Sandbox bootstrap and collection.
+sudo -n -- python3 -I -c 'import os, sys; sys.exit(os.geteuid() != 0)'
+# The controller drops privileges for worker commands. Fail if that user can regain root.
+sudo -n -- runuser -u nobody -- python3 -I -c 'import os, sys; sys.exit(os.geteuid() == 0)'
+if runuser -u nobody -- sudo -n -- id -u; then
+    echo 'Unprivileged worker surrogate unexpectedly obtained sudo access' >&2
+    exit 1
+fi
 test "$(stat -c '%u:%g:%a' /usr/local/bin/codex)" = 0:0:755
 printf '%s  %s\n' \
   b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0 /usr/local/bin/codex | sha256sum -c -
