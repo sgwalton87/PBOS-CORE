@@ -96,6 +96,47 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
         }
     );
 
+    it.each(["lost stop response", "stopping response", "wrong session", "snapshot", "lookup denied", "revocation denied"])(
+        "verifies mission cleanup before signing a disposal receipt: %s", async outcome => {
+            const f = setup();
+            const name = `pbos-playbook-${f.binding.fence}`;
+            const sessionId = f.vm.currentSession().sessionId;
+            const observed = {
+                name, image: f.policy.image, persistent: false,
+                currentSnapshotId: outcome === "snapshot" ? "synthetic-snapshot" : undefined,
+                currentSession: () => ({
+                    sessionId: outcome === "wrong session" ? "other-session" : sessionId,
+                    status: "stopped", requestedStopAt: new Date(1000), stoppedAt: new Date(1200)
+                })
+            };
+            const get = vi.fn(async () => observed);
+            if (outcome === "lookup denied") get.mockRejectedValueOnce(new Error("synthetic lookup denied"));
+            const provider = new VercelPlaybookProvider(f.policy, { create: f.api.create, get } as unknown as Pick<typeof Sandbox, "create" | "get">);
+            const provision = verifyProvision(f.binding, await provider.provision(f.binding, f.signal), f.trust, Date.now());
+            if (outcome === "stopping response") f.vm.stop.mockResolvedValueOnce({ id: sessionId, status: "stopping" });
+            else f.vm.stop.mockRejectedValueOnce(new Error("synthetic lost stop response"));
+            if (outcome === "revocation denied") f.policy.modelLeases.revoke.mockRejectedValueOnce(new Error("synthetic revocation denied"));
+
+            const started = Date.now();
+            const disposal = provider.dispose(f.binding);
+            if (outcome === "lost stop response" || outcome === "stopping response") {
+                const receipt = await disposal;
+                expect(verifyRemoteDisposal(f.binding, provision, receipt!, f.keys.publicKey, started, Date.now()).sandboxId).toBe(sessionId);
+                expect(await provider.dispose(f.binding)).toEqual(receipt);
+            } else {
+                const error = outcome === "revocation denied" ? "synthetic revocation denied" : "did not confirm disposal";
+                await expect(disposal).rejects.toThrow(error);
+                await expect(provider.dispose(f.binding)).rejects.toThrow(error);
+            }
+            expect(get).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                name, projectId: f.policy.projectId, teamId: f.policy.teamId, resume: false
+            }));
+            expect(f.api.create).toHaveBeenCalledOnce();
+            expect(f.vm.stop).toHaveBeenCalledOnce();
+            expect(f.policy.modelLeases.revoke).toHaveBeenCalledOnce();
+        }
+    );
+
     it.each(["created and found", "create rejected", "outcome unknown"] as const)(
         "preserves the Playbook reservation after an interrupted provision: %s",
         async outcome => {
