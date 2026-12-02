@@ -1,3 +1,4 @@
+import { exactPlaybookCollector } from "./fixtures/exact-playbook-collector";
 import reviewed from "../../../infra/mb03/mission-001-terminal-review.json";
 import { verifySuccessorWorkerEvidence } from "../../tools/mb03-verify-terminal-delivery";
 import { executeTerminalSuccessor } from "../hosted-terminal-successor";
@@ -7,7 +8,7 @@ import { continueHostedRemoteWorkerMission } from "../hosted-remote-worker-missi
 import { publishPlanReadyOutput } from "../hosted-plan-ready-publication";
 import type { ProductionMissionSequence } from "../production-mission-runner";
 import { createDecipheriv, createHash, randomBytes, generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, realpathSync, rmSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -116,7 +117,7 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
         image: policy.image, persistent: false, status: "running",
         expiresAt: new Date(Date.now() + 25_000),
         currentSession: () => ({ sessionId: "sandbox-isolated-fixture" }),
-        runCommand: vi.fn(async (command: { cmd: string }) => ({
+        runCommand: vi.fn(async (command: { cmd: string; args?: string[] }) => ({
             exitCode: command.cmd === "curl" ? 6 : 0,
             stdout: async () => Buffer.from(after).toString("base64")
         })),
@@ -162,10 +163,16 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
 }
 
 describe("MB-03 composed hosted Playbook Codex execution", () => {
-    it.each(["success", "base drift", "existing draft", "lost fence", "wrong nonce", "used slot", "cleanup failed"])(
+    it.each(["success", "base drift", "existing draft", "lost fence", "wrong nonce", "used slot", "cleanup failed",
+        "provision rejected and VM stopped", "provision and cleanup failed", "draft acknowledgment lost"])(
         "rehearses the terminal successor through %s", async scenario => {
             const d = reviewed.decision;
             const f = fixture("MB03-MISSION-001", undefined, true);
+            const checkout = process.env.PBOS_MB03_OFFLINE_PLAYBOOK_CHECKOUT;
+            if (scenario === "success" && checkout) {
+                f.vm.runCommand.mockImplementation(exactPlaybookCollector(f.root, checkout, d.originalSource, d.path, d.beforeBlob,
+                    f.composition.policy.playbook.after));
+            }
             const { request, approval } = f.composition.input;
             const runtime = new ProductionRuntimeService(f.state);
             const admission = f.composition.adapters.admission;
@@ -184,6 +191,12 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
             const signed = f.fixtureApproval(makeSuccessorPayload());
             if (scenario === "lost fence") vi.mocked(admission.assertFencedLease).mockResolvedValue(false);
             if (scenario === "cleanup failed") f.vm.stop.mockRejectedValue(Error("test stop unavailable"));
+            const provisionRejected = scenario === "provision and cleanup failed" || scenario === "provision rejected and VM stopped";
+            if (provisionRejected) f.vm.image = "wrong-image";
+            if (scenario === "provision and cleanup failed") {
+                f.vm.stop.mockRejectedValue(Error("fixture stop unavailable"));
+                vi.mocked(admission.releaseFencedLease).mockRejectedValue(Error("fixture lease release unavailable"));
+            }
             f.sealed.mockImplementation(checkpointSealer(randomBytes(32).toString("base64")));
             const github = new GitHubAppPlaybookPrApi("fixture", () => { throw Error("unexpected GitHub request"); });
             let branch: string | undefined;
@@ -206,8 +219,13 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
                 branch = head;
                 return head;
             });
-            const draft = vi.spyOn(github, "createPullRequest").mockResolvedValue({ number: 1,
-                url: "https://github.com/sgwalton87/playbook-platform/pull/1", baseSha: d.candidatePublicationBase, headSha: head });
+            const createdDrafts: number[] = [];
+            const draft = vi.spyOn(github, "createPullRequest").mockImplementation(async () => {
+                createdDrafts.push(1);
+                if (scenario === "draft acknowledgment lost") throw Error("fixture PR response lost");
+                return { number: 1, url: "https://github.com/sgwalton87/playbook-platform/pull/1",
+                    baseSha: d.candidatePublicationBase, headSha: head };
+            });
             const claim = vi.fn(async () => {
                 if (scenario === "used slot") throw Error("fixture existing child");
                 return "123";
@@ -231,15 +249,39 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
                 expect(trees).toHaveBeenCalledWith(d.repository, head, d.expectedHeadTree);
                 expect(f.checkpoints.commit).toHaveBeenCalledOnce();
                 expect(draft).toHaveBeenCalledOnce();
+            } else if (provisionRejected) {
+                if (scenario === "provision rejected and VM stopped") {
+                    await expect(execute).rejects.toThrow(/Sandbox provisioning rejected: IMAGE/);
+                    const files = readdirSync(join(f.root, "archive"));
+                    expect(files).toHaveLength(1);
+                    expect(f.composition.adapters.trust.archive.read(files[0])).toMatchObject({
+                        schema: "pbos.mb03.failed-provision-disposal.v1",
+                        binding: { mission: { attemptId: signed.payload.nonce } },
+                        disposal: { payload: { sandboxId: "sandbox-isolated-fixture", status: "STOPPED_AND_REVOKED" } }
+                    });
+                } else {
+                    await expect(execute).rejects.toThrow(/Sandbox provisioning rejected: IMAGE.*worker cleanup.*lease release/i);
+                    expect(readdirSync(join(f.root, "archive"))).toEqual([]);
+                }
+                expect(f.vm.runCommand).not.toHaveBeenCalled();
+                expect(f.issued).not.toHaveBeenCalled();
+                expect(f.checkpoints.commit).not.toHaveBeenCalled();
+                expect(draft).not.toHaveBeenCalled();
+            } else if (scenario === "draft acknowledgment lost") {
+                await expect(execute).rejects.toThrow("fixture PR response lost");
+                expect(f.checkpoints.commit).toHaveBeenCalledOnce();
+                expect(createdDrafts).toEqual([1]);
+                expect(branch).toBe(head);
             } else {
                 await expect(execute).rejects.toThrow();
                 expect(draft).not.toHaveBeenCalled();
                 expect(f.checkpoints.commit).not.toHaveBeenCalled();
             }
-            const booted = scenario === "success" || scenario === "cleanup failed";
+            const modelIssued = scenario === "success" || scenario === "cleanup failed" || scenario === "draft acknowledgment lost";
+            const booted = modelIssued || provisionRejected;
             expect(f.api.create).toHaveBeenCalledTimes(booted ? 1 : 0);
             expect(f.vm.stop).toHaveBeenCalledTimes(booted ? 1 : 0);
-            expect(f.revoked).toHaveBeenCalledTimes(booted ? 1 : 0);
+            expect(f.revoked).toHaveBeenCalledTimes(modelIssued ? 1 : 0);
             expect(claim).toHaveBeenCalledTimes(booted || scenario === "used slot" ? 1 : 0);
             expect(f.reserve).not.toHaveBeenCalled();
             expect(readFileSync(join(f.root, "state.json"))).toEqual(previous);

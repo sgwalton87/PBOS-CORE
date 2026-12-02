@@ -11,7 +11,7 @@ import type { SignedRemoteEvidence } from "./remote-attestation";
 import { CANARY_AFTER, CANARY_BEFORE, CANARY_PATH, CANARY_REPOSITORY, createRemoteCanaryMission } from "./remote-canary";
 import { assertPlaybookRemoteTarget, createRemotePlaybookMission, PLAYBOOK_REMOTE_REPOSITORY, type PlaybookRemoteTarget } from "./playbook-remote-mission";
 import type { GcsRemoteDispatchJournal } from "./remote-dispatch-journal";
-import type { HttpsModelLeaseIssuer, ScopedModelLease } from "./remote-model-credential";
+import { MODEL_LEASE_DEADLINE_MARGIN_MS, type HttpsModelLeaseIssuer, type ScopedModelLease } from "./remote-model-credential";
 import { MAX_REMOTE_TTL_MS, REMOTE_DISPOSAL_DOMAIN, REMOTE_PROVISION_DOMAIN, REMOTE_RETURN_DOMAIN, runTrustedRemoteMission } from "./trusted-remote-worker";
 import type { RemoteDisposal, RemoteProvision, RemoteReturn, RemoteWorkerBinding, RemoteWorkerTrust, TrustedRemoteWorkerProvider } from "./trusted-remote-worker";
 
@@ -394,7 +394,9 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
         signal.throwIfAborted();
         await this.policy.dispatch.reserve(binding, signal);
         signal.throwIfAborted();
-        const timeout = deadline - Date.now() - 500;
+        // The SDK measures timeout from provider start, after the create request.
+        // Leave the broker's existing margin for that transit, then check actual expiry.
+        const timeout = deadline - Date.now() - MODEL_LEASE_DEADLINE_MARGIN_MS;
         if (attempt.disposed || timeout < 1000) throw new Error("Vercel sandbox deadline elapsed before creation.");
         attempt.create = createSandbox(this.sandbox, { ...identity, image: this.policy.image }, `pbos-${this.policy.playbook ? "playbook" : "canary"}-${binding.fence}`, timeout, signal);
         const vm = attempt.sandbox = await attempt.create;

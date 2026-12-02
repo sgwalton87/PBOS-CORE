@@ -35,7 +35,9 @@ jobs:
       - name: Install locked dependencies
         run: npm ci --ignore-scripts
       - name: Test terminal Mission 001 reconciliation offline
-        run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_terminal_successor.py
+        run: |
+          python3 -m unittest discover -s containers/mb03-controller/tests -p test_terminal_successor.py
+          python3 -m unittest discover -s containers/mb03-controller/tests -p test_recovery_handoff.py
       - name: Typecheck
         run: npm run typecheck
       - name: Unit and integration tests

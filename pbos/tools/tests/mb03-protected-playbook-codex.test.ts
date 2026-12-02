@@ -1,4 +1,6 @@
-import { chmodSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -52,6 +54,47 @@ describe("MB-03 separate protected remote Codex job configuration", () => {
         const config = requireProtectedMb03Environment(fixture());
         expect(config.PBOS_STATE_NAMESPACE).toBe("mb03-private-staging");
         expect(config.PBOS_DISPOSABLE_STATE_FILE).not.toContain("pbos-observation");
+    });
+    it("rejects fixture keys in the actual terminal-successor CLI before opening a mission package", () => {
+        const dir = realpathSync(mkdtempSync(join(tmpdir(), "mb03-fixture-identity-")));
+        try {
+            const config = fixture();
+            for (const field of ["PBOS_APPROVAL_PUBLIC_KEY_FILE", "PBOS_PROVIDER_PUBLIC_KEY_FILE"]) {
+                config[field] = join(dir, field + ".pem");
+                const publicKey = generateKeyPairSync("ed25519").publicKey;
+                writeFileSync(config[field]!, publicKey.export({ format: "pem", type: "spki" }), { mode: 0o600 });
+            }
+            config.PBOS_MISSION_INPUT_FILE = join(dir, "absent-package.json");
+            const metadata = join(dir, "simulate-cloud-metadata.cjs");
+            writeFileSync(metadata, `
+                global.fetch = async (input, init) => {
+                    if ((init?.method ?? "GET") !== "GET") throw Error("Unexpected fixture write");
+                    const url = new URL(input);
+                    const headers = { "metadata-flavor": "Google" };
+                    if (url.hostname === "metadata.google.internal" && url.pathname.endsWith("/email"))
+                        return new Response(process.env.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT, { headers });
+                    if (url.hostname === "metadata.google.internal" && url.pathname.endsWith("/token"))
+                        return Response.json({ access_token: "fixture", expires_in: 600 }, { headers });
+                    if (url.origin === "https://storage.googleapis.com" &&
+                        url.pathname === "/storage/v1/b/pbos-genesis-staging-mb03-dispatch-journal")
+                        return Response.json({ retentionPolicy: { isLocked: true, retentionPeriod: "31536000" },
+                            iamConfiguration: { publicAccessPrevention: "enforced", uniformBucketLevelAccess: { enabled: true } } });
+                    throw Error("Unexpected fixture URL");
+                };
+            `);
+            const result = spawnSync(process.execPath, ["--require", metadata, "--import", "tsx",
+                join(__dirname, "../mb03-protected-playbook-codex.ts"), "--terminal-successor"], {
+                encoding: "utf8", env: { PATH: process.env.PATH, ...config }, timeout: 30_000,
+            });
+            expect(result.error).toBeUndefined();
+            expect(result.status).toBe(2);
+            expect(result.stdout).toBe("");
+            expect(JSON.parse(result.stderr)).toMatchObject({
+                status: "BLOCKED", reason: "Independently pinned operator and provider public keys are invalid or reused."
+            });
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
     });
     it("allows non-mission readiness without inventing execution-only identities", () => {
         const config = fixture();
