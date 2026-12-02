@@ -129,7 +129,9 @@ export class CodexModelLeaseBroker {
                 body: JSON.stringify({ ...body, model: this.#model, store: false, background: false,
                     max_output_tokens: Math.min(typeof body.max_output_tokens === "number" ? body.max_output_tokens : 4096, 4096) }),
             });
-            if (!response.ok) {
+            const mediaType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+            if (!response.ok || (body.stream === true &&
+                (response.status !== 200 || !response.body || mediaType !== "text/event-stream"))) {
                 await response.body?.cancel();
                 return new Response(null, { status: response.status === 429 ? 429 : 502 });
             }

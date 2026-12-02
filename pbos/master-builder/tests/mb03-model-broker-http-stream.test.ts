@@ -83,7 +83,7 @@ it("aborts the upstream fetch when a worker disconnects before response headers"
 });
 
 it.each(["gpt-4.1-mini", "fixture-reasoning-model"])("maps the real CLI request to %s capabilities", async model => {
-  const upstream = vi.fn<typeof fetch>(async () => new Response(null));
+  const upstream = vi.fn<typeof fetch>(async () => new Response("data: fixture\n\n", { headers: { "content-type": "text/event-stream" } }));
   const { client, close } = await openFixture(upstream, model);
   const reasoning = { summary: "auto" };
   const include = ["reasoning.encrypted_content", "message.output_text.logprobs"];
@@ -97,6 +97,29 @@ it.each(["gpt-4.1-mini", "fixture-reasoning-model"])("maps the real CLI request 
     expect(forwarded.stream).toBe(true);
     expect(forwarded.include).toEqual(model === "gpt-4.1-mini" ? include.slice(1) : include);
     expect(forwarded.reasoning).toEqual(model === "gpt-4.1-mini" ? undefined : reasoning);
+  } finally {
+    await close();
+  }
+});
+
+it.each([
+  ["no content", () => new Response(null, { status: 204 })],
+  ["partial content", () => new Response("partial", { status: 206, headers: { "content-type": "text/event-stream" } })],
+  ["unexpected JSON", () => Response.json({ detail: "synthetic upstream detail" })],
+  ["empty event stream", () => new Response("", { headers: { "content-type": "text/event-stream" } })],
+  ["failure before the first event", () => new Response(new ReadableStream({
+    start(controller) { controller.error(new Error("synthetic upstream detail")); },
+  }), { headers: { "content-type": "text/event-stream" } })],
+] as const)("returns an empty 502 for %s on a streaming request", async (_label, reply) => {
+  const { client, close } = await openFixture(async () => reply());
+  try {
+    const done = once(client, "response");
+    client.end(JSON.stringify({ model: "fixture-model", stream: true }));
+    const [response] = await done;
+    expect(response.statusCode).toBe(502);
+    const chunks = [];
+    for await (const chunk of response) chunks.push(chunk);
+    expect(Buffer.concat(chunks)).toHaveLength(0);
   } finally {
     await close();
   }

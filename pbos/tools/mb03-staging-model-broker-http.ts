@@ -6,7 +6,7 @@
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { once } from "node:events";
 import { readFileSync, lstatSync } from "node:fs";
 import { resolve } from "node:path";
 import { CodexModelLeaseBroker } from "../master-builder/codex-model-lease-broker";
@@ -85,14 +85,27 @@ export function createStagingModelBrokerHandler(broker: CodexModelLeaseBroker, a
       }
       res.setHeader("cache-control", "no-store");
       if (response.body) {
-        await pipeline(Readable.fromWeb(response.body), res, { signal: worker.signal });
+        const source = Readable.fromWeb(response.body, { signal: worker.signal });
+        let sentBytes = false;
+        for await (const chunk of source) {
+          if (!chunk.length) continue;
+          sentBytes = true;
+          if (!res.write(chunk)) await once(res, "drain", { signal: worker.signal });
+        }
+        if (!sentBytes && response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "text/event-stream") {
+          throw Error("Empty upstream event stream");
+        }
+        res.end();
       } else {
         res.end();
       }
     } catch {
       // Fail closed without request, credential, or upstream body disclosure.
       if (res.headersSent) res.destroy();
-      else if (!res.destroyed) res.writeHead(502).end();
+      else if (!res.destroyed) {
+        res.removeHeader("content-type");
+        res.writeHead(502, { "cache-control": "no-store" }).end();
+      }
     } finally {
       res.off("close", onClose);
     }

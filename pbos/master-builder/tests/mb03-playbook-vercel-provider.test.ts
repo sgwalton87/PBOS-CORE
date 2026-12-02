@@ -298,20 +298,11 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
             codexBinaryDigest: "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
             modelOrigin: "http://127.0.0.1:18883"
         });
-        // Drive the actual Codex CLI up to its first model request. This loopback
-        // server captures the actual request bytes and returns a terminal 400.
-        execFileSync("docker", ["exec", "-d", id, "python3", "-I", "-c", [
-            "from http.server import BaseHTTPRequestHandler, HTTPServer",
-            "from pathlib import Path",
-            "class Stub(BaseHTTPRequestHandler):",
-            " def do_POST(self):",
-            "  size = int(self.headers.get('Content-Length', 0))",
-            "  if not 0 < size <= 1048576: return self.send_error(413)",
-            "  Path('/tmp/mb03-request-body').write_bytes(self.rfile.read(size))",
-            "  Path('/tmp/mb03-request-path').write_text(self.path)",
-            "  self.send_error(400, 'offline end of transport test')",
-            "HTTPServer(('127.0.0.1', 18883), Stub).serve_forever()"
-        ].join("\n")]);
+        // The fixture supplies a tool call. Only the unprivileged Codex process may make the edit.
+        execFileSync("docker", ["cp", "pbos/master-builder/tests/fixture-codex-tool-turn.py",
+            id + ":/tmp/mb03-tool-fixture.py"]);
+        execFileSync("docker", ["exec", "-d", id, "python3", "-I", "/tmp/mb03-tool-fixture.py",
+            path, Buffer.from(after).toString("base64")]);
         f.vm.runCommand.mockImplementation(async command => {
             const prefix = ["exec", ...(command.cwd ? ["--workdir", command.cwd] : []), id,
                 ...(command.sudo ? ["sudo", "-n", "--"] : [])];
@@ -322,14 +313,13 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
                 if (result.status !== 0) throw Error("Offline container command failed: " + result.stderr);
                 return {exitCode: 0, stdout: async () => result.stdout};
             }
-            expect(result.status).not.toBe(0);
-            expect(result.stderr + result.stdout).toContain("400");
-            expect(run("cat", "/tmp/mb03-request-path")).toBe("/v1/responses");
+            expect(result.status, result.stderr + result.stdout).toBe(0);
+            expect(run("cat", "/tmp/mb03-tool-receipt")).toBe("call_mb03_fixture");
             // Vercel injects the lease header outside the VM. Exercise that boundary
             // using an in-memory broker and the unmodified body from the actual CLI.
             const origin = "https://broker.example.invalid";
             const admin = "synthetic-admin-credential".repeat(2);
-            const upstream = vi.fn<typeof fetch>(async () => new Response(null, {status: 200}));
+            const upstream = vi.fn<typeof fetch>(async () => new Response("data: fixture\n\n", { headers: { "content-type": "text/event-stream" } }));
             const broker = new CodexModelLeaseBroker({adminCredential: admin, openAiCredential: "synthetic-upstream-only",
                 modelOrigin: origin, model: f.policy.model}, upstream);
             const grant = await broker.administer(new Request("https://admin.example.invalid/v1/codex/leases", {
@@ -353,14 +343,12 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
             expect(forwarded).toMatchObject({model: "gpt-4.1-mini", stream: true, store: false});
             expect(forwarded).not.toHaveProperty("reasoning");
             expect(forwarded.include ?? []).not.toContain("reasoning.encrypted_content");
-            // Substitute a deterministic edit only after exercising real CLI startup.
             const binary = args.indexOf("/usr/local/bin/codex");
             expect(binary).toBeGreaterThan(0);
             const worker = [...prefix, command.cmd, ...args.slice(0, binary)];
             const asWorker = (...argv: string[]) => execFileSync("docker", [...worker, ...argv], {encoding: "utf8"});
             expect(Number(asWorker("id", "-u").trim())).toBeGreaterThan(0);
             expect(spawnSync("docker", [...worker, "sudo", "-n", "--", "id"]).status).toBe(1);
-            asWorker("python3", "-I", "-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).write_text(sys.argv[2])", path, after);
             return {exitCode: 0, stdout: async () => ""};
         });
         await f.provider.provision(f.binding, f.signal);
