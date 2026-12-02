@@ -12,6 +12,15 @@ on:
       - "pbos/master-builder/vercel-remote-provider.ts"
       - "pbos/tools/mb03-protected-playbook-codex.ts"
   workflow_dispatch:
+    inputs:
+      playbook_source_sha:
+        description: Exact reviewed Playbook source (blank uses the historical pin)
+        type: string
+        required: false
+      reviewed_core_sha:
+        description: Exact reviewed activation-branch commit (required for Mission 002)
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -23,7 +32,6 @@ concurrency:
 
 env:
   VCR_IMAGE: vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker
-  PLAYBOOK_SOURCE_SHA: b2c2259d67f30ca068f32cd1889542991f294e42
   APPROVED_CODEX_SHA256: b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0
 
 jobs:
@@ -31,21 +39,41 @@ jobs:
     if: github.repository == 'sgwalton87/PBOS-CORE' && github.ref == 'refs/heads/fix/mb03-pinned-vcr-staging-activation-20261123'
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    outputs:
+      playbook_source_sha: ${{ steps.source.outputs.playbook_source_sha }}
+      image_tag_suffix: ${{ steps.source.outputs.image_tag_suffix }}
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # reviewed v4
         with:
           persist-credentials: false
-      - name: Verify checkout is the exact requested source
+      - name: Verify checkout and select the exact reviewed source
+        id: source
+        env:
+          REQUESTED_PLAYBOOK_SHA: ${{ inputs.playbook_source_sha }}
+          REVIEWED_CORE_SHA: ${{ inputs.reviewed_core_sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$PLAYBOOK_SOURCE_SHA" = "b2c2259d67f30ca068f32cd1889542991f294e42"
+          source_sha="${REQUESTED_PLAYBOOK_SHA:-b2c2259d67f30ca068f32cd1889542991f294e42}"
+          suffix=""
+          case "$source_sha" in
+            b2c2259d67f30ca068f32cd1889542991f294e42) ;;
+            1c313d5f1ce98569a2db940ee7a64e311459c1bf)
+              test "$GITHUB_EVENT_NAME" = workflow_dispatch
+              test "$REVIEWED_CORE_SHA" = "$GITHUB_SHA"
+              suffix="-mission-002"
+              ;;
+            *) echo "::error::Unreviewed Playbook source revision"; exit 1 ;;
+          esac
+          printf 'playbook_source_sha=%s\nimage_tag_suffix=%s\n' "$source_sha" "$suffix" >> "$GITHUB_OUTPUT"
+          printf 'PLAYBOOK_SOURCE_SHA=%s\n' "$source_sha" >> "$GITHUB_ENV"
       - name: Build reviewed standalone image — no publish
         run: |
           set -euo pipefail
           docker build --platform linux/amd64 \
+            --build-arg "PLAYBOOK_SOURCE_SHA=$PLAYBOOK_SOURCE_SHA" \
             -t pbos-mb03-playbook:staging-audit \
             --file containers/mb03-playbook/Dockerfile containers/mb03-playbook
       - name: Verify source, binary digest, tracked files and no credential mount offline
@@ -54,7 +82,7 @@ jobs:
           docker run --rm --network none --read-only \
             --entrypoint /bin/sh \
             --mount "type=bind,src=$GITHUB_WORKSPACE/containers/mb03-playbook/smoke.sh,dst=/checks/smoke.sh,readonly" \
-            pbos-mb03-playbook:staging-audit /checks/smoke.sh
+            pbos-mb03-playbook:staging-audit /checks/smoke.sh "$PLAYBOOK_SOURCE_SHA"
 
   publish:
     name: Publish isolated staging worker image (never a mission)
@@ -62,6 +90,8 @@ jobs:
     if: github.repository == 'sgwalton87/PBOS-CORE' && github.ref == 'refs/heads/fix/mb03-pinned-vcr-staging-activation-20261123'
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    env:
+      PLAYBOOK_SOURCE_SHA: ${{ needs.offline-audit.outputs.playbook_source_sha }}
     # No GitHub environment: issuer sub must bind to refs/heads for the
     # team policy's exact branch restriction, not :environment:.
     # This job can publish a staging worker image only; it never dispatches.
@@ -90,8 +120,9 @@ jobs:
           file: containers/mb03-playbook/Dockerfile
           platforms: linux/amd64
           provenance: false
+          build-args: PLAYBOOK_SOURCE_SHA=${{ env.PLAYBOOK_SOURCE_SHA }}
           push: true
-          tags: vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker:core-${{ github.sha }}
+          tags: vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker:core-${{ github.sha }}${{ needs.offline-audit.outputs.image_tag_suffix }}
           outputs: type=image,push=true,oci-mediatypes=true,compression=zstd,compression-level=3,force-compression=true
       - name: Verify returned digest and record non-secret provenance
         env:

@@ -9,7 +9,11 @@ printf '%s  %s\n' \
   b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0 /usr/local/bin/codex | sha256sum -c -
 
 source=/opt/pbos-source
-sha=b2c2259d67f30ca068f32cd1889542991f294e42
+sha=${1:-b2c2259d67f30ca068f32cd1889542991f294e42}
+case "$sha" in
+  b2c2259d67f30ca068f32cd1889542991f294e42|1c313d5f1ce98569a2db940ee7a64e311459c1bf) ;;
+  *) echo "Unreviewed Playbook source revision" >&2; exit 1 ;;
+esac
 test "$(git -C "$source" rev-parse HEAD)" = "$sha"
 test "$(git -C "$source" rev-parse --abbrev-ref HEAD)" = HEAD
 test "$(git -C "$source" remote get-url origin)" = https://github.com/sgwalton87/playbook-platform.git
