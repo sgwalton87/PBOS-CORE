@@ -114,7 +114,7 @@ def verify_publication_absent(read):
     check(read("/pulls?state=all&head=sgwalton87%3A" + BRANCH + "&per_page=1") == [], "existing mission PR")
 
 
-def inspect(read=gh, storage=pinned, gcp=cloud, logs=boot_logs, *, deployed_job_check=None):
+def verify_terminal_state(storage):
     state = storage(STATE, STATE_GEN)
     check(digest(state) == STATE_SHA, "terminal state SHA-256")
     records = json.loads(state)
@@ -127,21 +127,9 @@ def inspect(read=gh, storage=pinned, gcp=cloud, logs=boot_logs, *, deployed_job_
           and [lease["status"] for lease in records["executionLeases"]] == ["STALE", "RELEASED"], "terminal leases")
     journal = json.loads(storage(JOURNAL, JOURNAL_GEN))
     check(journal == {"sourceSha": SOURCE, "bindingDigest": BINDING}, "original reservation")
-    job = json.loads(gcp("run", "jobs", "describe", JOB, "--region=us-west1", "--format=json"))
-    status = job["status"]
-    if deployed_job_check is not None:
-        deployed_job_check(job)
-    check((deployed_job_check is not None or int(job["metadata"]["generation"]) == 38) and status["executionCount"] == 32
-          and status["latestCreatedExecution"]["name"] == EXECUTION
-          and status["latestCreatedExecution"]["completionStatus"] == "EXECUTION_FAILED", "signed controller history")
-    execution = json.loads(gcp("run", "jobs", "executions", "describe", EXECUTION, "--region=us-west1", "--format=json"))
-    container, = execution["spec"]["template"]["spec"]["containers"]
-    check(execution["metadata"]["uid"] == UID and container["image"] == AMD64_IMAGE
-          and execution["status"]["failedCount"] == 1 and execution["status"]["completionTime"], "terminal execution")
-    for name, version in (("mb03-staging-writer-grant", "9"), ("mb03-mission-001-recovery-approval", "3")):
-        check(gcp("secrets", "versions", "describe", version, "--secret=" + name,
-                  "--format=value(state)").strip() == b"DISABLED", "retired " + name)
 
+
+def inspect_publication(read, storage):
     package = json.loads(storage(PACKAGE, PACKAGE_GEN))
     before = package["target"]["before"].encode()
     after = package["target"]["after"].encode()
@@ -157,6 +145,27 @@ def inspect(read=gh, storage=pinned, gcp=cloud, logs=boot_logs, *, deployed_job_
     result = projected_tree(read, tree, TARGET.split("/"), git_id("blob", after))
     verify_publication_absent(read)
     check(read("/git/ref/heads/main")["object"]["sha"] == CANDIDATE, "main changed during inspection")
+    return tree, result
+
+
+def inspect(read=gh, storage=pinned, gcp=cloud, logs=boot_logs, *, deployed_job_check=None):
+    verify_terminal_state(storage)
+    job = json.loads(gcp("run", "jobs", "describe", JOB, "--region=us-west1", "--format=json"))
+    status = job["status"]
+    if deployed_job_check is not None:
+        deployed_job_check(job)
+    check((deployed_job_check is not None or int(job["metadata"]["generation"]) == 38) and status["executionCount"] == 32
+          and status["latestCreatedExecution"]["name"] == EXECUTION
+          and status["latestCreatedExecution"]["completionStatus"] == "EXECUTION_FAILED", "signed controller history")
+    execution = json.loads(gcp("run", "jobs", "executions", "describe", EXECUTION, "--region=us-west1", "--format=json"))
+    container, = execution["spec"]["template"]["spec"]["containers"]
+    check(execution["metadata"]["uid"] == UID and container["image"] == AMD64_IMAGE
+          and execution["status"]["failedCount"] == 1 and execution["status"]["completionTime"], "terminal execution")
+    for name, version in (("mb03-staging-writer-grant", "9"), ("mb03-mission-001-recovery-approval", "3")):
+        check(gcp("secrets", "versions", "describe", version, "--secret=" + name,
+                  "--format=value(state)").strip() == b"DISABLED", "retired " + name)
+
+    tree, result = inspect_publication(read, storage)
     decision = {"schema": "pbos.mb03.terminal-successor-review.v1", "repository": PLATFORM,
                 "missionId": MISSION, "runId": PIN, "terminalExecution": EXECUTION, "executionUid": UID,
                 "executedImage": AMD64_IMAGE, "providerCase": "CSE_014aYsyk2M69khdh",

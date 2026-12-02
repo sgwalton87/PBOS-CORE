@@ -38,7 +38,7 @@ import { executeTerminalSuccessor } from "../production-runtime/hosted-terminal-
 import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "../production-runtime/hosted-signed-mission-approval";
 import { originalPlanReadyPublicKey } from "../production-runtime/hosted-plan-ready-inspection";
 import { successorLineage, policyDigest } from "../production-runtime/terminal-successor-admission";
-import terminalReview from "../../infra/mb03/mission-001-terminal-review.json";
+import terminalReview from "../../infra/mb03/mission-001-continuation-review.json";
 import { recoveryPreview, recoveryKeyFingerprint } from "./mb03-sign-mission";
 import { inspectOriginalRecoveryPackage, validateProtectedPlaybookMissionFile, type ProtectedPlaybookMissionFile } from "./mb03-mission-package";
 
@@ -518,9 +518,11 @@ export async function runProtectedMb03PlaybookCodex(
             if (!response.ok || response.headers.get("x-goog-generation") !== d.reservationGeneration ||
                 !isDeepStrictEqual(await response.json(), { bindingDigest: d.reservationBinding, sourceSha: d.originalSource }))
                 throw Error("SUCCESSOR_PARENT_RESERVATION_DRIFT");
+            // The custodian reads both locked generations before signing. This runtime can read
+            // the original object and the two unique consumed nonce rows under its existing grants.
             const existing = await readOnlyDb.query(
-                `SELECT EXISTS(SELECT 1 FROM pbos_runner.mission_approval_nonce WHERE nonce=$1::uuid) AS consumed,
-                 NOT EXISTS(SELECT 1 FROM pbos_runner.mission_checkpoint WHERE mission_id=$2) AS clear`, [interruptedPlan.nonce, d.missionId]);
+                `SELECT (SELECT count(nonce) FROM pbos_runner.mission_approval_nonce WHERE nonce IN ($1::uuid, $3::uuid)) = 2 AS consumed,
+                 NOT EXISTS(SELECT 1 FROM pbos_runner.mission_checkpoint WHERE mission_id=$2) AS clear`, [interruptedPlan.nonce, d.missionId, d.predecessorNonce]);
             if (existing.rows.length !== 1 || existing.rows[0].consumed !== true || existing.rows[0].clear !== true)
                 throw Error("SUCCESSOR_NEON_LINEAGE");
         };

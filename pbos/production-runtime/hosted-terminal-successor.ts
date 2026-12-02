@@ -3,25 +3,25 @@
 import { evidenceDigest } from "../master-builder/remote-attestation";
 import type { GcsRemoteDispatchJournal } from "../master-builder/remote-dispatch-journal";
 import type { VercelPlaybookProvider } from "../master-builder/vercel-remote-provider";
-import reviewed from "../../infra/mb03/mission-001-terminal-review.json";
+import reviewed from "../../infra/mb03/mission-001-continuation-review.json";
 import { prepareHostedPlaybookCodexMission, type HostedPlaybookCodexComposition } from "./hosted-playbook-codex-composition";
 import { terminalWorkerExecutor } from "./hosted-remote-worker-mission";
 import { withHostedFence } from "./hosted-approved-mission";
 import { createFencedPlaybookPr } from "./fenced-playbook-pr-executor";
 import type { GitHubAppPlaybookPrApi } from "./github-app-playbook-pr-api";
 import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "./hosted-signed-mission-approval";
-import { policyDigest, submitReviewedMission001Successor, successorLineage } from "./terminal-successor-admission";
+import { isFreshTerminalNonce, isNewTerminalExecution, policyDigest, submitReviewedMission001Successor, successorLineage } from "./terminal-successor-admission";
 
 export async function executeTerminalSuccessor(composition: HostedPlaybookCodexComposition,
     approval: SignedTerminalSuccessorApproval, ownerNonce: string, github: GitHubAppPlaybookPrApi,
-    journal: Pick<GcsRemoteDispatchJournal, "claimMission001Successor">, inspectTerminal: () => Promise<void>,
+    journal: Pick<GcsRemoteDispatchJournal, "claimMission001Continuation">, inspectTerminal: () => Promise<void>,
     executionName: string, sandbox?: ConstructorParameters<typeof VercelPlaybookProvider>[1]) {
     const d = reviewed.decision;
-    if (!/^pbos-mb03-playbook-codex-[a-z0-9]+$/.test(executionName) || executionName === d.terminalExecution)
+    if (!isNewTerminalExecution(executionName))
         throw Error("SUCCESSOR_EXECUTION_IDENTITY");
     const { input, policy } = composition;
     const admission = composition.adapters.admission;
-    const authorized = () => ownerNonce === approval.payload.nonce &&
+    const authorized = () => isFreshTerminalNonce(approval.payload.nonce) && ownerNonce === approval.payload.nonce &&
         verifyTerminalSuccessorApproval(approval, successorLineage, admission.trustedPublicKeyPem, new Date(), policyDigest);
     if (!authorized() || policy.image !== d.laterBoot.image || policy.teamId !== d.laterBoot.teamId ||
         policy.projectId !== d.laterBoot.projectId || policy.sourceSha !== d.originalSource ||
@@ -89,9 +89,9 @@ export async function executeTerminalSuccessor(composition: HostedPlaybookCodexC
                     path: d.path, missionId: d.missionId, content, title: "Review " + d.missionId + " bounded Playbook change",
                     body: "Terminal successor for " + d.runId + ". Worker evidence SHA-256: " + output.remoteEvidenceDigest
                 }, { verifyHeadTree: head => github.assertCommitTree(d.repository, head, d.expectedHeadTree) });
-                const receipt = { schema: "pbos.mb03.terminal-successor-result.v1", decisionSha256: policyDigest,
+                const receipt = { schema: "pbos.mb03.terminal-continuation-result.v1", decisionSha256: policyDigest,
                     executionName, runId: d.runId, missionId: d.missionId, nonce, claimGeneration: generation,
-                    parentGeneration: d.reservationGeneration, workerEvidenceSha256: output.remoteEvidenceDigest,
+                    originalGeneration: d.reservationGeneration, parentGeneration: d.predecessorGeneration, workerEvidenceSha256: output.remoteEvidenceDigest,
                     checkpointSha256: evidenceDigest(Buffer.from(checkpoint)), draft, certificationGranted: false };
                 return { ...receipt, receiptSha256: await adapters.trust.archive.preserve(receipt) };
             }

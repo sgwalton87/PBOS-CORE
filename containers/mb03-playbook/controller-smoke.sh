@@ -4,6 +4,7 @@ cd /app
 test -f pbos/tools/mb03-protected-playbook-codex.ts
 test -f pbos/production-runtime/hosted-playbook-codex-composition.ts
 test -f pbos/production-runtime/hosted-remote-worker-mission.ts
+test -r infra/mb03/mission-001-continuation-review.json
 test -x node_modules/.bin/tsx
 test ! -e /var/lib/pbos
 test ! -e /var/run/pbos-operator

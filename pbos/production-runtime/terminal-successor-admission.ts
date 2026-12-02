@@ -1,15 +1,26 @@
-import reviewed from "../../infra/mb03/mission-001-terminal-review.json";
+import historical from "../../infra/mb03/mission-001-terminal-review.json";
+import { interruptedPlan } from "./hosted-plan-ready-inspection";
+import reviewed from "../../infra/mb03/mission-001-continuation-review.json";
 import { evidenceDigest, evidenceJson } from "../master-builder/remote-attestation";
 import type { GcsRemoteDispatchJournal } from "../master-builder/remote-dispatch-journal";
 import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "./hosted-signed-mission-approval";
 
-export const policyDigest = "fea4c7a857de010af1319553f74601a2001f245caee693a1dc86af186822189a";
+export const policyDigest = "a237997d338592f635826878c3b9b7763adbaf90ca68429175e3a89f92e56ec4";
 const { decision } = reviewed;
 export const successorLineage = {
   missionId: decision.missionId, repository: decision.repository, commit: decision.originalSource,
   operatorId: "viveca-walton",
   scope: { branch: decision.branch, path: decision.path, contentSha256: decision.contentSha256 }
 };
+
+export function isNewTerminalExecution(name: string) {
+  return /^pbos-mb03-playbook-codex-[a-z0-9]+$/.test(name) &&
+    name !== reviewed.decision.terminalExecution && name !== historical.decision.terminalExecution;
+}
+
+export function isFreshTerminalNonce(nonce: string) {
+  return nonce !== interruptedPlan.nonce && nonce !== decision.predecessorNonce;
+}
 
 interface SuccessorSubmission {
   readonly generation: string;
@@ -27,7 +38,7 @@ export async function submitReviewedMission001Successor<T>(input: {
   approval: SignedTerminalSuccessorApproval;
   registeredPublicKey: string;
   ownerConfirmedNonce: string;
-  journal: Pick<GcsRemoteDispatchJournal, "claimMission001Successor">;
+  journal: Pick<GcsRemoteDispatchJournal, "claimMission001Continuation">;
   submitOnce: (submission: SuccessorSubmission, signal: AbortSignal) => Promise<T>;
   signal: AbortSignal;
 }, clock: () => Date = () => new Date()): Promise<T> {
@@ -43,12 +54,12 @@ export async function submitReviewedMission001Successor<T>(input: {
   const nonce = approval.payload.nonce;
   function verifyAuthority() {
     input.signal.throwIfAborted();
-    if (ownerConfirmedNonce !== nonce || !verifyTerminalSuccessorApproval(approval, successorLineage,
+    if (!isFreshTerminalNonce(nonce) || ownerConfirmedNonce !== nonce || !verifyTerminalSuccessorApproval(approval, successorLineage,
       registeredPublicKey, clock(), policyDigest)) throw Error("SUCCESSOR_AUTHORITY_REJECTED");
   }
   verifyAuthority();
-  const generation = await input.journal.claimMission001Successor({
-    decisionSha256: policyDigest, nonce, parentGeneration: decision.reservationGeneration
+  const generation = await input.journal.claimMission001Continuation({
+    decisionSha256: policyDigest, nonce, originalGeneration: decision.reservationGeneration, parentGeneration: decision.predecessorGeneration
   }, input.signal);
   // An expired or interrupted handoff leaves the claim in place, even if it never reached a worker.
   verifyAuthority();

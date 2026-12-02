@@ -101,10 +101,10 @@ export class GcsRemoteDispatchJournal {
     }
 
     /** Separate, fixed staging slot. Its identity never depends on a nonce, image or decision revision. */
-    async claimMission001Successor(evidence: { decisionSha256: string; nonce: string; parentGeneration: string },
+    async claimMission001Continuation(evidence: { decisionSha256: string; nonce: string; originalGeneration: string; parentGeneration: string },
         signal: AbortSignal): Promise<string> {
         if (this.bucket !== "pbos-genesis-staging-mb03-dispatch-journal") throw Error("SUCCESSOR_JOURNAL_BUCKET");
-        const name = this.reservationName("sgwalton87/playbook-platform", "MB03-MISSION-001") + ".successor-1";
+        const name = this.reservationName("sgwalton87/playbook-platform", "MB03-MISSION-001") + ".successor-2";
         const response = await this.createOnly(name, evidence, signal);
         if (response.status !== 200) {
             await response.body?.cancel();

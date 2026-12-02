@@ -48,7 +48,7 @@ def timestamp(iso):
 
 
 def approved_step(bound, api=gh_json, now=time.time, *, job_name=None, step=STEP,
-                  baseline="Verify interrupted readiness baseline", window=180):
+                  baseline="Verify interrupted readiness baseline", window=180, return_deadline=False):
     base = "repos/" + REPO + "/actions/runs/" + bound["run"]
     run = api(base)
     require(str(run["id"]) == bound["run"] and run["run_attempt"] == 1 and run["head_sha"] == bound["sha"]
@@ -72,9 +72,10 @@ def approved_step(bound, api=gh_json, now=time.time, *, job_name=None, step=STEP
                 and any(e["name"] == "pbos-genesis-staging" for e in r["environments"]) for r in reviews),
             "Independent staging approval missing")
     # Charge the time spent retrieving the review to the caller’s time budget.
-    require(-2 <= now() - timestamp(active[0]["started_at"]) < window,
+    opened = timestamp(active[0]["started_at"])
+    require(-2 <= now() - opened < window,
             "Insufficient protected handoff time remaining")
-    return True
+    return opened + window if return_deadline else True
 
 
 def grant_expiry(comments, bound, start, now):

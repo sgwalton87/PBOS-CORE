@@ -72,8 +72,8 @@ class RecoveryCustody:
         self.stored = None
         self.add_sent = False
 
-    def approved(self, bound, reserve=0):
-        return h.approved(bound, reserve)
+    def approved(self, bound, reserve=0, *, return_deadline=False):
+        return h.approved(bound, reserve, return_deadline=return_deadline)
 
     def preflight(self):
         require(sys.stdin.isatty() and sys.stderr.isatty(), "Custodians need their interactive local terminal")
@@ -108,17 +108,24 @@ class RecoveryCustody:
         require(0 < len(raw) <= 8192, "Unexpected signer output")
         envelope = json.loads(raw)
         payload = self.check_envelope(envelope)
-        require(self.approved(bound, reserve=self.owner_timeout + self.store_margin)
-                and timestamp(payload["expiresAt"]) - time.time() >= 680 + self.owner_timeout + self.store_margin,
-                "Insufficient time for owner confirmation and approval storage")
+        # The signature clock starts before the human enters the passphrase.
+        # Leave both the protected handoff and the signed dispatch margin intact.
+        expiry = timestamp(payload["expiresAt"])
+        workflow_deadline = self.approved(bound, reserve=self.store_margin, return_deadline=True)
+        require(workflow_deadline, "Protected handoff closed before owner confirmation")
+        owner_deadline = min(workflow_deadline, expiry - 680 - self.store_margin)
+        owner_wait = min(self.owner_timeout, owner_deadline - time.time())
+        require(owner_wait > 0, "Insufficient time for owner confirmation and approval storage")
         phrase = "EXECUTE " + payload["nonce"]
         print("Owner: authorize one submission for protected run " + bound["run"] + " by entering " + phrase,
               file=sys.stderr, flush=True)
-        require(select.select([sys.stdin], [], [], self.owner_timeout)[0] and sys.stdin.readline().strip() == phrase,
+        require(select.select([sys.stdin], [], [], owner_wait)[0] and sys.stdin.readline().strip() == phrase,
                 "Owner did not confirm this nonce")
-        require(timestamp(payload["expiresAt"]) >= time.time() + 680 and self.approved(bound),
+        require(time.time() < owner_deadline and self.approved(bound),
                 "Handoff too late; do not submit")
         writer.disabled_predecessors(self.approval_version, h.APPROVAL, RESOURCE)
+        require(time.time() < min(workflow_deadline + self.store_margin, expiry - 680),
+                "Approval storage deadline elapsed; do not submit")
         self.add_sent = True
         status, result = writer.request("secretmanager.googleapis.com", "/v1/projects/" + writer.PROJECT +
                                         "/secrets/" + h.APPROVAL + ":addVersion", "POST", access,
@@ -208,7 +215,7 @@ def main(run, sha, version, private, public, image=None):
 
 if __name__ == "__main__":
     try:
-        successor = sys.argv[1:2] == ["--terminal-successor"]
+        successor = sys.argv[1:2] == ["--mission-001-continuation"]
         args = sys.argv[2:] if successor else sys.argv[1:]
         require(len(args) == (6 if successor else 5), "Usage: recovery_custodian.py RUN_OR_--preflight-only CORE_SHA WRITER_VERSION PRIVATE_PEM PUBLIC_PEM")
         if successor:

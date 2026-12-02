@@ -13,6 +13,7 @@ on:
       - containers/mb03-controller/staging-smoke.sh
       - containers/mb03-controller/pin-readiness.sh
       - job.mb03-readiness.yaml
+      - infra/mb03/mission-001-continuation-review.json
       - pbos/tools/mb03-protected-playbook-codex.ts
       - pbos/production-runtime/**
       - pbos/master-builder/**
@@ -36,6 +37,8 @@ on:
       - containers/mb03-controller/worker_boot.py
       - containers/mb03-controller/tests/test_worker_boot.py
       - containers/mb03-controller/successor_handoff.py
+      - containers/mb03-controller/continuation_review.py
+      - containers/mb03-controller/tests/test_continuation_review.py
       - containers/mb03-controller/tests/test_terminal_handoff.py
       - containers/mb03-controller/recovery_handoff.py
       - containers/mb03-controller/recovery_custodian.py
@@ -56,12 +59,12 @@ on:
         required: false
         type: string
       successor_image_digest:
-        description: Published controller digest from this exact main commit (terminal successor only)
+        description: Published controller digest from this exact main commit (Mission 001 continuation only)
         type: string
       writer_action:
         description: Separate protected action on the existing readiness job
         type: choice
-        options: [none, update, check, inspect-completed, verify-worker-boot, recover-mission-001, promote-terminal-successor, terminal-successor]
+        options: [none, update, check, inspect-completed, verify-worker-boot, recover-mission-001, promote-mission-001-continuation, mission-001-continuation]
         default: none
       writer_manifest_sha256:
         description: Approved writer manifest SHA-256, or the deployed signed job spec SHA-256 for recovery
@@ -94,6 +97,14 @@ jobs:
           node-version: 22
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
+      - name: Verify the custodian and signer display the same continuation
+        shell: bash
+        env:
+          PYTHONPATH: containers/mb03-controller
+        run: |
+          set -euo pipefail
+          node --import tsx pbos/tools/mb03-sign-mission.ts --preview-terminal-successor |
+            python3 -c 'import json, sys; from recovery_custodian import TerminalCustody; TerminalCustody(None, None, None).check_preview(json.load(sys.stdin))'
       - run: ./node_modules/.bin/vitest run tests/terminal-successor-admission.test.ts pbos/production-runtime/tests/hosted-playbook-codex-composition.test.ts pbos/tools/tests/mb03-sign-mission.test.ts pbos/tools/tests/mb03-protected-playbook-codex.test.ts
       - run: python3 -m unittest discover -s containers/mb03-controller/tests
   offline-build:
@@ -397,16 +408,16 @@ jobs:
           path: ${{ runner.temp }}/mb03-readiness-pinned.yaml
           retention-days: 7
 
-  terminal-successor:
-    name: Mission 001 terminal successor
+  mission-001-continuation:
+    name: Mission 001 reviewed continuation
     if: >-
       github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
       github.actor_id == '294628948' && github.repository == 'sgwalton87/PBOS-CORE' &&
       github.ref == 'refs/heads/main' && inputs.successor_image_digest &&
       !inputs.publish_image_source_sha && !inputs.readiness_manifest_sha256 &&
-      inputs.writer_manifest_sha256 == 'fea4c7a857de010af1319553f74601a2001f245caee693a1dc86af186822189a' &&
-      ((inputs.writer_action == 'promote-terminal-successor' && !inputs.writer_secret_version) ||
-       (inputs.writer_action == 'terminal-successor' && inputs.writer_secret_version == '11'))
+      inputs.writer_manifest_sha256 == 'a237997d338592f635826878c3b9b7763adbaf90ca68429175e3a89f92e56ec4' &&
+      ((inputs.writer_action == 'promote-mission-001-continuation' && !inputs.writer_secret_version) ||
+       (inputs.writer_action == 'mission-001-continuation' && inputs.writer_secret_version == '12'))
     runs-on: ubuntu-latest
     environment: pbos-genesis-staging
     timeout-minutes: 35
@@ -428,20 +439,12 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
       - name: Verify protected controller publication and Linux image
         shell: bash
-        env:
-          ACTION: ${{ inputs.writer_action }}
         run: |
           set -euo pipefail
           [[ "$SUCCESSOR_IMAGE" =~ ^sha256:[a-f0-9]{64}$ ]]
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           repo=us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller
-          publication_sha=$GITHUB_SHA
-          if [[ "$ACTION" == terminal-successor ]]; then
-            # The handoff runs at the reviewed workflow SHA. Generation 39 runs this earlier publication.
-            publication_sha=02ab46fc0990f465bb8097871ea882a1dede5268
-            test "$SUCCESSOR_IMAGE" = sha256:3ec93aa3684dbcc36973caf507fc80cebcc064584642dbf50fc0de1b98b12ee6
-          fi
-          test "$(gcloud artifacts docker images describe "$repo:$publication_sha" --format='value(image_summary.digest)')" = "$SUCCESSOR_IMAGE"
+          test "$(gcloud artifacts docker images describe "$repo:$GITHUB_SHA" --format='value(image_summary.digest)')" = "$SUCCESSOR_IMAGE"
           gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
           docker buildx imagetools inspect --raw "$repo@$SUCCESSOR_IMAGE" > "$RUNNER_TEMP/manifest.json"
           if jq -e 'has("manifests")' "$RUNNER_TEMP/manifest.json" >/dev/null; then
@@ -453,10 +456,10 @@ jobs:
           [[ "$amd64" =~ ^sha256:[a-f0-9]{64}$ ]]
           echo "SUCCESSOR_AMD64=$amd64" >> "$GITHUB_ENV"
       - name: Apply independently approved image-only rollout
-        if: inputs.writer_action == 'promote-terminal-successor'
+        if: inputs.writer_action == 'promote-mission-001-continuation'
         run: python3 -u containers/mb03-controller/successor_handoff.py --apply
       - name: Verify successor controller and prior receipts
-        if: inputs.writer_action == 'terminal-successor'
+        if: inputs.writer_action == 'mission-001-continuation'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -465,7 +468,7 @@ jobs:
           python3 -u containers/mb03-controller/successor_handoff.py preflight
           echo "RECOVERY_BASELINE_TIME=$(date -u +%s)" >> "$GITHUB_ENV"
       - name: Await successor signature and owner nonce
-        if: inputs.writer_action == 'terminal-successor'
+        if: inputs.writer_action == 'mission-001-continuation'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -u containers/mb03-controller/successor_handoff.py handoff

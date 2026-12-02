@@ -1,5 +1,5 @@
 import { exactPlaybookCollector } from "./fixtures/exact-playbook-collector";
-import reviewed from "../../../infra/mb03/mission-001-terminal-review.json";
+import reviewed from "../../../infra/mb03/mission-001-continuation-review.json";
 import { verifySuccessorWorkerEvidence } from "../../tools/mb03-verify-terminal-delivery";
 import { executeTerminalSuccessor } from "../hosted-terminal-successor";
 import { makeSuccessorPayload } from "../../tools/mb03-sign-mission";
@@ -231,11 +231,11 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
                 return "123";
             });
             const execute = executeTerminalSuccessor(f.composition, signed, scenario === "wrong nonce" ? randomUUID() : signed.payload.nonce,
-                github, {claimMission001Successor: claim}, async () => {}, "pbos-mb03-playbook-codex-fixture", f.api);
+                github, {claimMission001Continuation: claim}, async () => {}, "pbos-mb03-playbook-codex-fixture", f.api);
             if (scenario === "success") {
                 const receipt = await execute;
                 expect(receipt).toMatchObject({ executionName: "pbos-mb03-playbook-codex-fixture", draft: { headSha: head }, certificationGranted: false,
-                    parentGeneration: d.reservationGeneration, nonce: signed.payload.nonce });
+                    originalGeneration: d.reservationGeneration, parentGeneration: d.predecessorGeneration, nonce: signed.payload.nonce });
                 expect(f.composition.adapters.trust.archive.read(receipt.workerEvidenceSha256)).toMatchObject({
                     binding: {mission: {attemptId: signed.payload.nonce}}, manifest: [{path:d.path, digest:d.contentSha256}]
                 });
