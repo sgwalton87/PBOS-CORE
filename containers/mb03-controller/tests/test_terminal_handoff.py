@@ -5,11 +5,13 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recovery_custodian as custodian
+import writer_handoff as gate
 import successor_handoff as s
 from test_recovery_handoff import START, confirmation
 
 DIGEST = "sha256:" + "a" * 64
-BOUND = s.binding("123", "a" * 40, "10", DIGEST)
+BOUND = s.binding("123", "a" * 40, "11", DIGEST)
 NONCE = "9ab94732-bb86-42d5-9b13-8d04d5c37968"
 
 
@@ -34,6 +36,71 @@ class SuccessorHandoff(unittest.TestCase):
         self.resource = s.h.JOB[4:] + "/executions/" + s.terminal.JOB + "-fixture"
         self.posts = []
 
+    def simulate_handoff_age(self, age):
+        opened = "2026-12-02T07:29:17Z"
+        run = {"id": 123, "run_attempt": 1, "head_sha": BOUND["sha"], "repository": {"full_name": gate.REPO},
+               "head_branch": "main", "path": gate.WORKFLOW, "event": "workflow_dispatch",
+               "actor": {"id": gate.OWNER_ID}, "status": "in_progress"}
+        job = {"name": s.NAME, "status": "in_progress", "steps": [
+            {"name": s.PRECHECK, "conclusion": "success"},
+            {"name": s.WAIT, "status": "in_progress", "started_at": opened}]}
+        reviews = [{"user": {"login": "PlaybookNoReply"}, "state": "approved",
+                    "environments": [{"name": "pbos-genesis-staging"}]}]
+
+        def check(bound, **kwargs):
+            api = Mock(side_effect=[run, {"jobs": [job]}, reviews])
+            return gate.approved_step(bound, api, lambda: gate.timestamp(opened) + age, **kwargs)
+        patch.object(s, "approved_step", side_effect=check).start()
+        return custodian.TerminalCustody("private-fixture", "public-fixture", DIGEST)
+
+    def test_66_seconds_left_never_issues_a_grant_or_creates_the_marker(self):
+        custody = self.simulate_handoff_age(12 * 60 - 66)
+        w = custodian.writer
+        with patch.object(custody, "preflight"), patch.object(w, "check_writer_access"), \
+             patch.object(w, "disabled_predecessors"), patch.object(w, "verify_version_state"), \
+             patch.object(w, "preflight_access_token"), patch.object(w, "app_jwt"), \
+             patch.object(w.os, "open") as marker, patch.object(w, "github") as issue:
+            with self.assertRaisesRegex(gate.HandoffError, "Insufficient protected handoff"):
+                w.issue_and_watch(BOUND, custody)
+            marker.assert_not_called()
+            issue.assert_not_called()
+
+    def test_18_seconds_left_never_opens_the_signer(self):
+        custody = self.simulate_handoff_age(12 * 60 - 18)
+        with patch.object(custody, "preflight"), patch.object(custody, "check_publication"), \
+             patch.object(custodian.writer, "preflight_access_token"), \
+             patch.object(custodian.subprocess, "check_output") as sign:
+            with self.assertRaisesRegex(gate.HandoffError, "Insufficient protected handoff"):
+                custody.confirm(BOUND, {"expires_at": "2099-12-02T08:00:00Z"}, "fixture")
+            sign.assert_not_called()
+
+    def test_on_time_start_passes_all_phase_budgets(self):
+        custody = self.simulate_handoff_age(30)
+        for reserve in (custody.issuance_budget, custody.signing_budget, custody.owner_timeout + custody.store_margin):
+            self.assertTrue(custody.approved(BOUND, reserve))
+
+    def test_owner_budget_rechecked_after_signing_before_nonce_prompt(self):
+        custody = self.simulate_handoff_age(0)
+        payload = {"expiresAt": "2099-12-02T08:00:00Z", "nonce": NONCE}
+        def signer(*args, **kwargs):
+            self.simulate_handoff_age(12 * 60 - 18)
+            return b'{}'
+        with patch.object(custody, "preflight"), patch.object(custody, "check_publication"), \
+             patch.object(custodian.writer, "preflight_access_token"), patch.object(custody, "check_envelope", return_value=payload), \
+             patch.object(custodian.subprocess, "check_output", side_effect=signer), patch.object(custodian.select, "select") as prompt, \
+             patch.object(custodian.writer, "request") as store:
+            with self.assertRaisesRegex(gate.HandoffError, "Insufficient protected handoff"):
+                custody.confirm(BOUND, {"expires_at": payload["expiresAt"]}, "fixture")
+            prompt.assert_not_called()
+            store.assert_not_called()
+
+    def test_consumed_writer_version_rejected_and_fresh_version_matches_workflow(self):
+        with self.assertRaises(ValueError):
+            s.binding(BOUND["run"], BOUND["sha"], "10", DIGEST)
+        workflow = (s.h.HERE.parents[1] / ".github/workflows/mb03-playbook-controller-image.yml").read_text()
+        self.assertIn("inputs.writer_secret_version == '" + s.WRITER + "'", workflow.split("\n  terminal-successor:")[1])
+        self.assertEqual(BOUND["approvalVersion"], "4")
+
     def request(self, method, url, data=None):
         if method == "GET":
             return copy.deepcopy({s.h.promotion["ENDPOINT"]:self.v1, s.h.JOB:self.v2}[url])
@@ -52,7 +119,7 @@ class SuccessorHandoff(unittest.TestCase):
         override, = self.posts[0]["overrides"]["containerOverrides"]
         self.assertEqual(override["args"][-1], "--terminal-successor")
         self.assertEqual(override["env"][-1], {"name":"PBOS_SUCCESSOR_OWNER_NONCE","value":NONCE})
-        s.h.verify_executed_refs({"maxRetries":0,"containers":[dict(override,image=self.image)]}, "10",
+        s.h.verify_executed_refs({"maxRetries":0,"containers":[dict(override,image=self.image)]}, "11",
                                  approval_version="4",mode="--terminal-successor",images=(self.image,))
         self.assertEqual(len(self.posts), 1)
 

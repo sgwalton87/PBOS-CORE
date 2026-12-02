@@ -168,6 +168,7 @@ def issue_and_watch(bound, recovery=None):
     check_writer_access(version)
     if recovery:
         recovery.preflight()
+        print("Local preflight passed. Waiting for protected approval and live preflight before issuance.", flush=True)
         wait_for_approval(bound, recovery.approved)
     else:
         wait_for_approval(bound)
@@ -181,6 +182,8 @@ def issue_and_watch(bound, recovery=None):
         verify_version_state(access, RESOURCE + str(int(version) - 1), "DISABLED")
         require(active(bound), "Protected handoff closed during metadata preflight")
     jwt = app_jwt()
+    if recovery:
+        require(recovery.approved(bound, reserve=recovery.issuance_budget), "Too late to issue a writer grant")
     os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     token = None
     stored = None
@@ -198,7 +201,8 @@ def issue_and_watch(bound, recovery=None):
         require(status == 200 and listing["total_count"] == 1 and selected(listing["repositories"]),
                 "Installation repository mismatch")
         disabled_predecessors(version)
-        require(active(bound), "Protected handoff window has closed")
+        require(recovery.approved(bound, reserve=recovery.signing_budget) if recovery else active(bound),
+                "Protected handoff window has closed")
         # Exactly one add request. Never put grant bytes in argv, environment, files or command output.
         payload = base64.b64encode(json.dumps(grant).encode()).decode()
         add_sent = True
