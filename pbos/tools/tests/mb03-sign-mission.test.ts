@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-import { assertRegisteredStagingKey, makeUnsignedMissionPayload, signMissionPayload, makeRecoveryPayload, signRecoveryPayload, recoveryPreview, recoveryLineage } from "../mb03-sign-mission";
+import { describe, expect, it, vi } from "vitest";
+import { confirmSigningPhrase, makeSuccessorPayload, signSuccessorPayload, assertRegisteredStagingKey, makeUnsignedMissionPayload, signMissionPayload, makeRecoveryPayload, signRecoveryPayload, recoveryPreview, recoveryLineage } from "../mb03-sign-mission";
 import { verifyHostedMissionApproval, verifyPlanReadyRecoveryApproval } from "../../production-runtime/hosted-signed-mission-approval";
 
 describe("MB-03 custodian signer", () => {
@@ -59,4 +59,24 @@ describe("interrupted Mission 001 custodian approval", () => {
     const wrong = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
     expect(() => signRecoveryPayload(payload, privatePem, "", wrong, now)).toThrow("RECOVERY_SIGNATURE_INVALID");
   });
+});
+
+describe("interactive Mission 001 continuation confirmation", () => {
+  const phrase = "SUCCESSOR f634c6a2-57ca-41f2-8f02-1975ac8f7ef2 MB03-MISSION-001";
+  it("accepts a corrected phrase and signs the original payload once with a disposable key", async () => {
+    const payload = makeSuccessorPayload();
+    const ask = vi.fn().mockResolvedValueOnce(phrase.slice(1)).mockResolvedValueOnce(phrase);
+    await confirmSigningPhrase(phrase, true, ask);
+    expect(ask).toHaveBeenCalledTimes(2);
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const envelope = signSuccessorPayload(payload, Buffer.from(privateKey.export({ format: "pem", type: "pkcs8" })),
+      "", publicKey.export({ format: "pem", type: "spki" }).toString());
+    expect(envelope.payload).toBe(payload);
+  });
+  it.each([["", true, 1], ["CANCEL", true, 1], [phrase.slice(1), false, 1], [phrase + " ", true, 2]] as const)(
+    "rejects %j with correction enabled=%s after %i prompt(s)", async (answer, successor, count) => {
+      const ask = vi.fn().mockResolvedValue(answer);
+      await expect(confirmSigningPhrase(phrase, successor, ask)).rejects.toThrow("Signing cancelled");
+      expect(ask).toHaveBeenCalledTimes(count);
+    });
 });

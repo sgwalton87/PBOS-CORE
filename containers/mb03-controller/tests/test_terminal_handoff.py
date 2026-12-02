@@ -11,7 +11,7 @@ import successor_handoff as s
 from test_continuation_review import failed_execution
 from test_recovery_handoff import START, confirmation, utc
 
-DIGEST = "sha256:" + "a" * 64
+DIGEST = "sha256:5e45b6e393dba7ecb666fc7a7d9236b933731d3f13e9c0777fd085b14621e94f"
 BOUND = s.binding("123", "a" * 40, s.WRITER, DIGEST)
 NONCE = "9ab94732-bb86-42d5-9b13-8d04d5c37968"
 
@@ -126,10 +126,22 @@ class SuccessorHandoff(unittest.TestCase):
 
     def test_consumed_writer_version_rejected_and_fresh_version_matches_workflow(self):
         with self.assertRaises(ValueError):
-            s.binding(BOUND["run"], BOUND["sha"], "11", DIGEST)
+            s.binding(BOUND["run"], BOUND["sha"], "12", DIGEST)
+        self.assertEqual(s.WRITER, "13")
         workflow = (s.h.HERE.parents[1] / ".github/workflows/mb03-playbook-controller-image.yml").read_text()
         self.assertIn("inputs.writer_secret_version == '" + s.WRITER + "'", workflow.split("\n  mission-001-continuation:")[1])
         self.assertEqual(BOUND["approvalVersion"], "5")
+
+    def test_only_the_deployed_digest_resolves_to_its_publication_commit(self):
+        with patch.object(sys, "argv", ["successor_handoff.py", "--deployed-image-source"]), \
+             patch.dict(s.os.environ, SUCCESSOR_IMAGE=DIGEST), patch("builtins.print") as output:
+            s.main()
+            output.assert_called_once_with("87fffbf53221cf4d6dc567d9a3f3803150a68137")
+            with patch.dict(s.os.environ, SUCCESSOR_IMAGE="sha256:" + "a" * 64):
+                with self.assertRaisesRegex(ValueError, "generation-40 controller digest"):
+                    s.main()
+                with self.assertRaisesRegex(ValueError, "Unreviewed successor"):
+                    s.binding(BOUND["run"], BOUND["sha"], s.WRITER, s.os.environ["SUCCESSOR_IMAGE"])
 
     def request(self, method, url, data=None):
         if method == "GET":

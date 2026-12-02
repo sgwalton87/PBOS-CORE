@@ -20,7 +20,9 @@ DECISION = "a237997d338592f635826878c3b9b7763adbaf90ca68429175e3a89f92e56ec4"
 NAME = "Mission 001 reviewed continuation"
 PRECHECK = "Verify successor controller and prior receipts"
 WAIT = "Await successor signature and owner nonce"
-WRITER, APPROVAL = "12", "5"
+WRITER, APPROVAL = "13", "5"
+DEPLOYED_IMAGE_SOURCE = "87fffbf53221cf4d6dc567d9a3f3803150a68137"
+DEPLOYED_DIGEST = "sha256:5e45b6e393dba7ecb666fc7a7d9236b933731d3f13e9c0777fd085b14621e94f"
 PRE_ROLLOUT_GENERATION, DEPLOYED_GENERATION, EXECUTIONS = 39, 40, 33
 PREDECESSOR_PATH = h.promotion["ENDPOINT"].rsplit("/jobs/", 1)[0] + "/executions/" + continuation.EXECUTION
 
@@ -35,7 +37,7 @@ def checked_image(digest):
 
 
 def binding(run, sha, version, image):
-    require(version == WRITER and checked_image(image) not in (h.IMAGE, continuation.IMAGE)
+    require(version == WRITER and image == DEPLOYED_DIGEST
             and PACKET["executionAuthorized"] is False and PACKET["status"] == "READY_FOR_POLICY_REVIEW"
             and PACKET["decisionSha256"] == checksum(PACKET["decision"]) == DECISION,
             "Unreviewed successor binding")
@@ -114,6 +116,10 @@ def inspect_before_signing(image, read=terminal.gh):
 def main():
     mode, = sys.argv[1:]
     image = os.environ["SUCCESSOR_IMAGE"]
+    if mode == "--deployed-image-source":
+        require(image == DEPLOYED_DIGEST, "Expected generation-40 controller digest")
+        print(DEPLOYED_IMAGE_SOURCE)
+        return
     if mode in ("--preview", "--apply"):
         print(rollout(h.request_cloud, image, mode))
         return

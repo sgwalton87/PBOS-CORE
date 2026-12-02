@@ -125,6 +125,16 @@ export function assertRegisteredStagingKey(publicPem: string): void {
     throw Error("RECOVERY_PUBLIC_KEY_PIN");
 }
 
+export async function confirmSigningPhrase(phrase: string, successor: boolean, ask: (prompt: string) => Promise<string>): Promise<void> {
+  const answer = await ask(`Type ${phrase} to continue: `);
+  if (answer === phrase) return;
+  if (successor && answer !== "" && answer.toUpperCase() !== "CANCEL") {
+    const correction = await ask(`Phrase did not match. Paste the exact line below once, or press Return to cancel.\n${phrase}\n> `);
+    if (correction === phrase) return;
+  }
+  throw Error("Signing cancelled.");
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === "--preview-plan-ready") {
@@ -150,9 +160,10 @@ async function main(): Promise<void> {
   console.error(JSON.stringify({ reviewRequired: true, ...MISSIONS[id], ...(successor ? terminalSuccessorPreview() : recovery ? recoveryPreview() : {}), ...payload }, null, 2));
   const phrase = successor ? `SUCCESSOR ${interruptedPlan.runId} ${missionId}` : recovery ? `RECOVER ${interruptedPlan.runId} ${missionId}` : `SIGN ${missionId}`;
   const rl = createInterface({ input, output });
-  let confirm: string;
-  try { confirm = await rl.question(`Type ${phrase} to continue: `); } finally { rl.close(); }
-  if (confirm !== phrase) throw Error("Signing cancelled.");
+  const signal = AbortSignal.timeout(Math.max(0, Date.parse(payload.expiresAt) - Date.now()));
+  try {
+    await confirmSigningPhrase(phrase, successor, prompt => rl.question(prompt, { signal }));
+  } finally { rl.close(); }
   const passphrase = await hidden("Private-key passphrase (hidden): ");
   const privatePem = readProtected(privatePath);
   try {

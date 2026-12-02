@@ -59,7 +59,7 @@ on:
         required: false
         type: string
       successor_image_digest:
-        description: Published controller digest from this exact main commit (Mission 001 continuation only)
+        description: Exact published controller digest for the reviewed promotion or continuation
         type: string
       writer_action:
         description: Separate protected action on the existing readiness job
@@ -417,7 +417,7 @@ jobs:
       !inputs.publish_image_source_sha && !inputs.readiness_manifest_sha256 &&
       inputs.writer_manifest_sha256 == 'a237997d338592f635826878c3b9b7763adbaf90ca68429175e3a89f92e56ec4' &&
       ((inputs.writer_action == 'promote-mission-001-continuation' && !inputs.writer_secret_version) ||
-       (inputs.writer_action == 'mission-001-continuation' && inputs.writer_secret_version == '12'))
+       (inputs.writer_action == 'mission-001-continuation' && inputs.writer_secret_version == '13'))
     runs-on: ubuntu-latest
     environment: pbos-genesis-staging
     timeout-minutes: 35
@@ -444,7 +444,11 @@ jobs:
           [[ "$SUCCESSOR_IMAGE" =~ ^sha256:[a-f0-9]{64}$ ]]
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           repo=us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller
-          test "$(gcloud artifacts docker images describe "$repo:$GITHUB_SHA" --format='value(image_summary.digest)')" = "$SUCCESSOR_IMAGE"
+          image_source="$GITHUB_SHA"
+          if [[ -n "$RECOVERY_WRITER_VERSION" ]]; then
+            image_source=$(python3 containers/mb03-controller/successor_handoff.py --deployed-image-source)
+          fi
+          test "$(gcloud artifacts docker images describe "$repo:$image_source" --format='value(image_summary.digest)')" = "$SUCCESSOR_IMAGE"
           gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
           docker buildx imagetools inspect --raw "$repo@$SUCCESSOR_IMAGE" > "$RUNNER_TEMP/manifest.json"
           if jq -e 'has("manifests")' "$RUNNER_TEMP/manifest.json" >/dev/null; then
