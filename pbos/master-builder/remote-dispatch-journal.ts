@@ -92,14 +92,38 @@ export class GcsRemoteDispatchJournal {
     async reserve(binding: RemoteWorkerBinding, signal: AbortSignal): Promise<void> {
         const { mission } = binding;
         const name = this.reservationName(mission.repository, mission.missionId);
-        const endpoint = new URL(`https://storage.googleapis.com/upload/storage/v1/b/${this.bucket}/o`);
-        endpoint.search = new URLSearchParams({ uploadType: "media", name, ifGenerationMatch: "0" }).toString();
-        const token = await this.verifiedAccessToken(signal);
-        const response = await this.http(endpoint, { method: "POST", redirect: "error", signal,
-            headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-            body: evidenceJson({ bindingDigest: evidenceDigest(evidenceJson(binding)), sourceSha: mission.sourceSha }) });
+        const response = await this.createOnly(name, {
+            bindingDigest: evidenceDigest(evidenceJson(binding)), sourceSha: mission.sourceSha
+        }, signal);
         await response.body?.cancel();
         if (response.status === 412) throw new Error("Remote mission is already reserved in the independent dispatch journal.");
         if (response.status !== 200) throw new Error("Independent dispatch journal is unavailable or refused admission.");
+    }
+
+    /** Separate, fixed staging slot. Its identity never depends on a nonce, image or decision revision. */
+    async claimMission001Successor(evidence: { decisionSha256: string; nonce: string; parentGeneration: string },
+        signal: AbortSignal): Promise<string> {
+        if (this.bucket !== "pbos-genesis-staging-mb03-dispatch-journal") throw Error("SUCCESSOR_JOURNAL_BUCKET");
+        const name = this.reservationName("sgwalton87/playbook-platform", "MB03-MISSION-001") + ".successor-1";
+        const response = await this.createOnly(name, evidence, signal);
+        if (response.status !== 200) {
+            await response.body?.cancel();
+            throw Error(response.status === 412 ? "SUCCESSOR_ALREADY_RESERVED" : "SUCCESSOR_CLAIM_UNCONFIRMED");
+        }
+        const receipt = await response.json() as { bucket?: unknown; name?: unknown; generation?: unknown } | null;
+        if (receipt?.bucket !== this.bucket || receipt.name !== name ||
+            typeof receipt.generation !== "string" || !/^[1-9][0-9]*$/.test(receipt.generation)) {
+            throw Error("SUCCESSOR_CLAIM_UNCONFIRMED");
+        }
+        return receipt.generation;
+    }
+
+    private async createOnly(name: string, data: unknown, signal: AbortSignal): Promise<Response> {
+        const endpoint = new URL(`https://storage.googleapis.com/upload/storage/v1/b/${this.bucket}/o`);
+        endpoint.search = new URLSearchParams({ uploadType: "media", name, ifGenerationMatch: "0" }).toString();
+        const token = await this.verifiedAccessToken(signal);
+        return this.http(endpoint, { method: "POST", redirect: "error", signal,
+            headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+            body: evidenceJson(data) });
     }
 }

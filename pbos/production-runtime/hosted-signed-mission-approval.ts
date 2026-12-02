@@ -84,12 +84,26 @@ export function verifyPlanReadyRecoveryApproval(recovery: PlanReadyRecoveryAutho
     verifyEnvelope(approval, expected, key, now, "pbos.hosted-plan-ready-recovery.v1", planReadyRecoveryDigest(pin, publicationBase));
 }
 
-export function hostedApprovalSigningBytes(p: (SignedHostedMissionApproval | SignedPlanReadyApproval)["payload"]): Buffer {
+export interface SignedTerminalSuccessorApproval {
+  readonly payload: Omit<SignedHostedMissionApproval["payload"], "schema"> & {
+    readonly schema: "pbos.hosted-terminal-successor.v1";
+  };
+  readonly signatureBase64: string;
+}
+
+type HostedApproval = SignedHostedMissionApproval | SignedPlanReadyApproval | SignedTerminalSuccessorApproval;
+
+export function verifyTerminalSuccessorApproval(approval: SignedTerminalSuccessorApproval,
+  expected: HostedMissionLineage, key: string, now: Date, reviewedDecisionDigest: string): boolean {
+  return verifyEnvelope(approval, expected, key, now, "pbos.hosted-terminal-successor.v1", reviewedDecisionDigest);
+}
+
+export function hostedApprovalSigningBytes(p: HostedApproval["payload"]): Buffer {
   return Buffer.from(JSON.stringify([p.schema, p.missionId, p.repository, p.commit,
     p.operatorId, p.scopeDigest, p.issuedAt, p.expiresAt, p.nonce]), "utf8");
 }
 
-function verifyEnvelope(approval: SignedHostedMissionApproval | SignedPlanReadyApproval, expected: HostedMissionLineage,
+function verifyEnvelope(approval: HostedApproval, expected: HostedMissionLineage,
   trustedEd25519PublicKeyPem: string, now: Date, schema: typeof approval.payload.schema, digest: string): boolean {
   try {
     const p = approval.payload;
