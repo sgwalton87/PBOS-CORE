@@ -10,7 +10,7 @@ import type { GitHubAppPlaybookPrApi } from "./github-app-playbook-pr-api";
 import { createHash } from "node:crypto";
 import type { ProductionMissionRunner, ProductionMissionRequest, ProductionMissionExecutor } from "./production-mission-runner";
 import { runHostedApprovedMission, type HostedExecutionDependencies, type HostedExecutionLease } from "./hosted-approved-mission";
-import type { SignedHostedMissionApproval, HostedMissionScope, PlanReadyRecoveryAuthorization } from "./hosted-signed-mission-approval";
+import type { SignedHostedMissionApproval, HostedMissionScope, SignedTerminalSuccessorApproval, PlanReadyRecoveryAuthorization } from "./hosted-signed-mission-approval";
 import type { NeonFencedMissionCheckpoint } from "./neon-fenced-mission-checkpoint";
 import { evidenceDigest, evidenceJson, evidenceSha256 } from "../master-builder/remote-attestation";
 import type { Mb03Mission } from "../master-builder/mb03-disposable-mission";
@@ -98,9 +98,17 @@ export async function continueHostedRemoteWorkerMission(input: HostedRemoteWorke
         adapters.admission, fence, github, remoteExecutor(input, adapters, fence, recovery, committed), transfer);
 }
 
+/** Use the existing worker, return verification, disposal and fenced checkpoint for
+ * a terminal successor. The admission caller owns the create-only claim and lease. */
+export function terminalWorkerExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWorkerAdapters,
+    lease: HostedExecutionLease, successor: SignedTerminalSuccessorApproval, committed: (bytes: Uint8Array) => void) {
+    assertBoundedInput(input, adapters);
+    return remoteExecutor(input, adapters, lease, undefined, committed, successor);
+}
+
 function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWorkerAdapters, lease: HostedExecutionLease,
-    recovery?: PlanReadyRecoveryAuthorization, committed?: (plaintext: Uint8Array) => void): ProductionMissionExecutor {
-    const authority = recovery?.approval ?? input.approval;
+    recovery?: PlanReadyRecoveryAuthorization, committed?: (plaintext: Uint8Array) => void, successor?: SignedTerminalSuccessorApproval): ProductionMissionExecutor {
+    const authority = successor ?? recovery?.approval ?? input.approval;
     return async ({ mission: candidate }) => {
         const startedAt = Date.now();
         const deadlineMs = Math.min(startedAt + adapters.trust.timeoutMs, Date.parse(authority.payload.expiresAt));
@@ -111,7 +119,7 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
             authorityId: adapters.trust.authorityId,
             fence: lease.ownerId,
             approvalDigest: createHash("sha256").update(authority.signatureBase64).digest("hex"),
-            mission: input.mission,
+            mission: successor ? { ...input.mission, attemptId: successor.payload.nonce } : input.mission,
             deadline: new Date(deadlineMs).toISOString()
         });
         let disposed: ReturnType<TrustedRemoteWorkerProvider["dispose"]> | undefined;
@@ -157,7 +165,7 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
             const evidenceId = await adapters.trust.archive.preserve({
                 schema: "pbos.mb03.hosted-remote-worker.v1",
                 binding, provision: provisionEnvelope, receipt: delivered.receipt,
-                disposal: disposalEnvelope, manifest, ...(recovery ? { recovery } : {})
+                disposal: disposalEnvelope, manifest, ...(recovery ? { recovery } : {}), ...(successor ? { successor } : {})
             });
             controller.signal.throwIfAborted();
             if (!(await adapters.admission.assertFencedLease(lease))) throw new Error("Remote worker lease lost.");
@@ -166,6 +174,7 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
                 missionId: input.mission.missionId, repository: input.mission.repository,
                 revision: input.mission.sourceSha, path: input.scope.path,
                 contentBase64: encoded, remoteEvidenceDigest: evidenceId,
+                ...(successor ? { successorNonce: successor.payload.nonce, decisionSha256: successor.payload.scopeDigest } : {}),
                 ...(recovery ? { recoveryRunId: recovery.pin.runId, publicationBase: recovery.publicationBase,
                     recoveryNonce: authority.payload.nonce, recoveryApprovalDigest: binding.approvalDigest } : {})
             }), "utf8");
@@ -175,7 +184,7 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
             );
             controller.signal.throwIfAborted();
             if (!(await adapters.admission.assertFencedLease(lease))) throw new Error("Remote worker lease lost.");
-            if (recovery && version !== 1n) throw Error("RECOVERY_CHECKPOINT_VERSION");
+            if ((recovery || successor) && version !== 1n) throw Error("RECOVERY_CHECKPOINT_VERSION");
             committed?.(plaintext);
             return {
                 outputs: { revision: input.mission.sourceSha, providerEvidenceDigest: evidenceId },

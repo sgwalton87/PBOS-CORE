@@ -127,11 +127,11 @@ def live_ticket(bound, start, now, api):
     return matches[0] if matches else None
 
 
-def submit(bound, start, request, api, now=time.time, pause=time.sleep):
+def submit(bound, start, request, api, now=time.time, pause=time.sleep, *, prepare=None, previous=LAST_SIGNED):
     while 0 <= now() - start < 15 * 60:
         ticket = live_ticket(bound, start, now(), api)
         if ticket:
-            body = baseline(request, bound["version"])
+            body = prepare(request, ticket) if prepare else baseline(request, bound["version"])
             require(now() - start < 15 * 60 and live_ticket(bound, start, now(), api) == ticket,
                     "Recovery confirmation changed")
             checked_at = now()
@@ -143,19 +143,19 @@ def submit(bound, start, request, api, now=time.time, pause=time.sleep):
             require("error" not in op and isinstance(resource, str) and re.fullmatch(
                 readiness["common"]["LOCATION_PATTERN"] + "/jobs/" + promotion["JOB"] +
                 "/executions/" + promotion["JOB"] + "-[a-z0-9]+", resource)
-                and resource.split("/")[-1] not in (LAST_SIGNED, promotion["PREVIOUS"]), "Reconcile the existing execution")
+                and resource.split("/")[-1] not in (previous, promotion["PREVIOUS"]), "Reconcile the existing execution")
             return resource
         pause(4)
     raise ValueError("Confirmation window closed before submission")
 
 
-def verify_executed_refs(task, version):
+def verify_executed_refs(task, version, *, approval_version=APPROVAL_VERSION, mode="--recover-plan-ready", images=(IMAGE, AMD64_IMAGE)):
     c, = task["containers"]
-    require(int(task["maxRetries"]) == 0 and c["args"][-1] == "--recover-plan-ready"
-            and c["image"] in (IMAGE, AMD64_IMAGE),
+    require(int(task["maxRetries"]) == 0 and c["args"][-1] == mode
+            and c["image"] in images,
             "Executed recovery task options differ")
     for key, secret, version in (("PBOS_GITHUB_APP_WRITER_GRANT_JSON", readiness["SECRET"], checked_writer_version(version)),
-                                ("PBOS_RECOVERY_APPROVAL_JSON", APPROVAL, APPROVAL_VERSION)):
+                                ("PBOS_RECOVERY_APPROVAL_JSON", APPROVAL, approval_version)):
         matches = [e for e in c["env"] if e.get("name") == key]
         require(len(matches) == 1 and any(matches[0] == {"name": key, "valueSource": {"secretKeyRef": {
             "secret": prefix + secret, "version": version}}} for prefix in
@@ -163,7 +163,7 @@ def verify_executed_refs(task, version):
             "Executed secret reference differs")
 
 
-def observe(resource, request, version, pause=time.sleep):
+def observe(resource, request, version, pause=time.sleep, *, verify=None, generation=GENERATION, executions=EXECUTIONS):
     print("Cloud Run execution:", resource, flush=True)
     for _ in range(160):
         info = request("GET", "/v2/" + resource)
@@ -174,10 +174,10 @@ def observe(resource, request, version, pause=time.sleep):
                             for c in info.get("conditions", [])), "Recovery execution unsuccessful; reconcile only")
         if info.get("completionTime"):
             require(int(info.get("succeededCount", 0)) == 1, "Recovery success unconfirmed")
-            verify_executed_refs(info["template"], version)
+            (verify or verify_executed_refs)(info["template"], version)
             current = request("GET", JOB)
-            require(current["uid"] == promotion["UID"] and int(current["generation"]) == int(current["observedGeneration"]) == GENERATION and
-                    readiness["history"](current) == (EXECUTIONS + 1, resource.split("/")[-1]), "Execution history changed")
+            require(current["uid"] == promotion["UID"] and int(current["generation"]) == int(current["observedGeneration"]) == generation and
+                    readiness["history"](current) == (executions + 1, resource.split("/")[-1]), "Execution history changed")
             print("Single task completed; draft, receipts and independent certification still require verification.")
             return
         pause(5)

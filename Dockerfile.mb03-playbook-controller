@@ -12,6 +12,7 @@ RUN npm ci --ignore-scripts --no-audit --no-fund \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pbos ./pbos
+COPY infra/mb03/mission-001-terminal-review.json ./infra/mb03/mission-001-terminal-review.json
 COPY tsconfig.json tsconfig.cloud-run.json ./
 
 # Admission and worker both refuse any missing identity/approval. The image

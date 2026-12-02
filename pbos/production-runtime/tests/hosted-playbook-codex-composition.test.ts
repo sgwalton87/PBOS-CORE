@@ -1,3 +1,7 @@
+import reviewed from "../../../infra/mb03/mission-001-terminal-review.json";
+import { executeTerminalSuccessor } from "../hosted-terminal-successor";
+import { makeSuccessorPayload } from "../../tools/mb03-sign-mission";
+import type { SignedTerminalSuccessorApproval } from "../hosted-signed-mission-approval";
 import { continueHostedRemoteWorkerMission } from "../hosted-remote-worker-mission";
 import { publishPlanReadyOutput } from "../hosted-plan-ready-publication";
 import type { ProductionMissionSequence } from "../production-mission-runner";
@@ -38,7 +42,7 @@ afterEach(() => {
     for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
-function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepository.createDisposable) {
+function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepository.createDisposable, successor = false) {
     const keys = generateKeyPairSync("ed25519");
     const providerKeys = generateKeyPairSync("ed25519");
     const root = realpathSync(mkdtempSync(join(tmpdir(), "mb03-playbook-hosted-")));
@@ -55,22 +59,23 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
         status: "QUEUED", dependencies: [], approvalRequired: true, evidenceIds: []
     }]);
     const repository = "sgwalton87/playbook-platform";
-    const sourceSha = "a".repeat(40);
+    const d = reviewed.decision;
+    const sourceSha = successor ? d.originalSource : "a".repeat(40);
     const branch = "pbos/mission-" + missionId;
-    const before = "# Tracked synthetic input\n";
-    const after = "# Independently review this proposed Codex output\n";
+    const before = successor ? readFileSync(join(__dirname,"fixtures/mission-001-reviewed-input.md"), "utf8") : "# Tracked synthetic input\n";
+    const after = successor ? readFileSync(join(__dirname,"fixtures/mission-001-reviewed-output.md"), "utf8") : "# Independently review this proposed Codex output\n";
     const target = { missionId, before, after };
     const path = playbookRemotePath(missionId);
     const scope = { branch, path, contentSha256: createHash("sha256").update(after).digest("hex") };
     const nonce = randomUUID();
     const payload = {
         schema: "pbos.hosted-mission-approval.v1" as const,
-        missionId, repository, commit: sourceSha, operatorId: "registered-operator",
+        missionId, repository, commit: sourceSha, operatorId: successor ? "viveca-walton" : "registered-operator",
         scopeDigest: hostedMissionScopeDigest(scope),
         issuedAt: new Date(Date.now() - 1000).toISOString(),
         expiresAt: new Date(Date.now() + 60_000).toISOString(), nonce
     };
-    function fixtureApproval<T extends typeof payload | SignedPlanReadyApproval["payload"]>(value: T, signingKey = keys.privateKey) {
+    function fixtureApproval<T extends typeof payload | SignedPlanReadyApproval["payload"] | SignedTerminalSuccessorApproval["payload"]>(value: T, signingKey = keys.privateKey) {
         const canonical = JSON.stringify([
             value.schema, value.missionId, value.repository, value.commit,
             value.operatorId, value.scopeDigest, value.issuedAt, value.expiresAt, value.nonce
@@ -91,7 +96,7 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
         }
     };
     const mission = createRemotePlaybookMission(sourceSha, "reviewed-remote-worker", namespace, nonce, target);
-    const identity = { teamId: "team_Fixture", projectId: "prj_Fixture", token: "sandbox-controller-secret" };
+    const identity = { teamId: successor ? d.laterBoot.teamId : "team_Fixture", projectId: successor ? d.laterBoot.projectId : "prj_Fixture", token: "sandbox-controller-secret" };
     const issued = vi.fn(async () => ({
         id: nonce, token: "scoped-model-secret", expiresAt: new Date(Date.now() + 20_000).toISOString()
     }));
@@ -100,7 +105,7 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
     const policy = {
         ...identity, providerId: "vercel-playbook-staging", authorityId: "registered-provider-authority",
         sourceSha, workerId: mission.workerId, playbook: target,
-        image: "vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker@sha256:" + "b".repeat(64),
+        image: successor ? d.laterBoot.image : "vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker@sha256:" + "b".repeat(64),
         codexBinaryDigest: "c".repeat(64), model: "reviewed-model",
         credentials: async () => identity,
         signer: providerKeys.privateKey, dispatch: { reserve },
@@ -156,6 +161,81 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
 }
 
 describe("MB-03 composed hosted Playbook Codex execution", () => {
+    it.each(["success", "base drift", "existing draft", "lost fence", "wrong nonce", "used slot", "cleanup failed"])(
+        "rehearses the terminal successor through %s", async scenario => {
+            const d = reviewed.decision;
+            const f = fixture("MB03-MISSION-001", undefined, true);
+            const { request, approval } = f.composition.input;
+            const runtime = new ProductionRuntimeService(f.state);
+            const admission = f.composition.adapters.admission;
+            Object.assign(admission, { durableStateVerified: async () => true });
+            const run = runtime.begin({ ...request, runId: d.runId, mission: f.state.missionQueue(request.systemId)[0].title,
+                objective: "fixture", rationale: "terminal fixture", disposableAttempt: {
+                    namespace: admission.disposableNamespace, attemptId: approval.payload.nonce, missionId: d.missionId,
+                    approvalDigest: createHash("sha256").update(approval.signatureBase64).digest("hex"),
+                    scopeDigest: approval.payload.scopeDigest } });
+            runtime.transition(run.runId, "QUEUED", "fixture");
+            runtime.transition(run.runId, "STARTING", "fixture");
+            runtime.transition(run.runId, "FAILED", "historical fixture");
+            f.state.saveMissionQueue(f.state.missionQueue(request.systemId).map(q =>
+                ({...q, status: "BLOCKED", blockedRunId: run.runId})), request.systemId);
+            const previous = readFileSync(join(f.root, "state.json"));
+            const signed = f.fixtureApproval(makeSuccessorPayload());
+            if (scenario === "lost fence") vi.mocked(admission.assertFencedLease).mockResolvedValue(false);
+            if (scenario === "cleanup failed") f.vm.stop.mockRejectedValue(Error("test stop unavailable"));
+            f.sealed.mockImplementation(checkpointSealer(randomBytes(32).toString("base64")));
+            const github = new GitHubAppPlaybookPrApi("fixture", () => { throw Error("unexpected GitHub request"); });
+            let branch: string | undefined;
+            const head = "c".repeat(40);
+            vi.spyOn(github, "getBranchSha").mockImplementation(async (_, ref) => {
+                if (ref === "main") return scenario === "base drift" ? head : d.candidatePublicationBase;
+                if (branch) return branch;
+                throw Error("GITHUB_BRANCH_NOT_FOUND");
+            });
+            const trees = vi.spyOn(github, "assertCommitTree").mockResolvedValue(undefined);
+            vi.spyOn(github, "assertUnpublished").mockImplementation(async () => {
+                if (scenario === "existing draft") throw Error("SUCCESSOR_PUBLICATION_EXISTS_OR_UNKNOWN");
+            });
+            vi.spyOn(github, "getTrackedFileBlob").mockResolvedValue(d.beforeBlob);
+            vi.spyOn(github, "findPullRequest").mockResolvedValue(null);
+            vi.spyOn(github, "assertSingleTrackedEdit").mockResolvedValue(undefined);
+            vi.spyOn(github, "createBranch").mockImplementation(async (_, __, from) => { branch = from; });
+            vi.spyOn(github, "updateTrackedFile").mockImplementation(async input => {
+                expect(createHash("sha256").update(input.content).digest("hex")).toBe(d.contentSha256);
+                branch = head;
+                return head;
+            });
+            const draft = vi.spyOn(github, "createPullRequest").mockResolvedValue({ number: 1,
+                url: "https://github.com/sgwalton87/playbook-platform/pull/1", baseSha: d.candidatePublicationBase, headSha: head });
+            const claim = vi.fn(async () => {
+                if (scenario === "used slot") throw Error("fixture existing child");
+                return "123";
+            });
+            const execute = executeTerminalSuccessor(f.composition, signed, scenario === "wrong nonce" ? randomUUID() : signed.payload.nonce,
+                github, {claimMission001Successor: claim}, async () => {}, "pbos-mb03-playbook-codex-fixture", f.api);
+            if (scenario === "success") {
+                const receipt = await execute;
+                expect(receipt).toMatchObject({ executionName: "pbos-mb03-playbook-codex-fixture", draft: { headSha: head }, certificationGranted: false,
+                    parentGeneration: d.reservationGeneration, nonce: signed.payload.nonce });
+                expect(f.composition.adapters.trust.archive.read(receipt.workerEvidenceSha256)).toMatchObject({
+                    binding: {mission: {attemptId: signed.payload.nonce}}, manifest: [{path:d.path, digest:d.contentSha256}]
+                });
+                expect(trees).toHaveBeenCalledWith(d.repository, head, d.expectedHeadTree);
+                expect(f.checkpoints.commit).toHaveBeenCalledOnce();
+                expect(draft).toHaveBeenCalledOnce();
+            } else {
+                await expect(execute).rejects.toThrow();
+                expect(draft).not.toHaveBeenCalled();
+                expect(f.checkpoints.commit).not.toHaveBeenCalled();
+            }
+            const booted = scenario === "success" || scenario === "cleanup failed";
+            expect(f.api.create).toHaveBeenCalledTimes(booted ? 1 : 0);
+            expect(f.vm.stop).toHaveBeenCalledTimes(booted ? 1 : 0);
+            expect(f.revoked).toHaveBeenCalledTimes(booted ? 1 : 0);
+            expect(claim).toHaveBeenCalledTimes(booted || scenario === "used slot" ? 1 : 0);
+            expect(f.reserve).not.toHaveBeenCalled();
+            expect(readFileSync(join(f.root, "state.json"))).toEqual(previous);
+        });
     it("passes the plan-ready state write under 429 throttling and hands off exactly once", async () => {
         let injected = false;
         const f = fixture("MB03-MISSION-001", (path, namespace) => {

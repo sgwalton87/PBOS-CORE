@@ -114,7 +114,7 @@ def verify_publication_absent(read):
     check(read("/pulls?state=all&head=sgwalton87%3A" + BRANCH + "&per_page=1") == [], "existing mission PR")
 
 
-def inspect(read=gh, storage=pinned, gcp=cloud, logs=boot_logs):
+def inspect(read=gh, storage=pinned, gcp=cloud, logs=boot_logs, *, deployed_job_check=None):
     state = storage(STATE, STATE_GEN)
     check(digest(state) == STATE_SHA, "terminal state SHA-256")
     records = json.loads(state)
@@ -129,7 +129,9 @@ def inspect(read=gh, storage=pinned, gcp=cloud, logs=boot_logs):
     check(journal == {"sourceSha": SOURCE, "bindingDigest": BINDING}, "original reservation")
     job = json.loads(gcp("run", "jobs", "describe", JOB, "--region=us-west1", "--format=json"))
     status = job["status"]
-    check(int(job["metadata"]["generation"]) == 38 and status["executionCount"] == 32
+    if deployed_job_check is not None:
+        deployed_job_check(job)
+    check((deployed_job_check is not None or int(job["metadata"]["generation"]) == 38) and status["executionCount"] == 32
           and status["latestCreatedExecution"]["name"] == EXECUTION
           and status["latestCreatedExecution"]["completionStatus"] == "EXECUTION_FAILED", "signed controller history")
     execution = json.loads(gcp("run", "jobs", "executions", "describe", EXECUTION, "--region=us-west1", "--format=json"))

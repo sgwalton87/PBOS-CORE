@@ -35,6 +35,8 @@ on:
       - containers/mb03-controller/tests/test_existing_readiness.py
       - containers/mb03-controller/worker_boot.py
       - containers/mb03-controller/tests/test_worker_boot.py
+      - containers/mb03-controller/successor_handoff.py
+      - containers/mb03-controller/tests/test_terminal_handoff.py
       - containers/mb03-controller/recovery_handoff.py
       - containers/mb03-controller/recovery_custodian.py
       - containers/mb03-controller/tests/test_recovery_handoff.py
@@ -53,10 +55,13 @@ on:
         description: Exact authorized manifest for one update and check of the existing staging readiness job (leave both inputs blank for build only)
         required: false
         type: string
+      successor_image_digest:
+        description: Published controller digest from this exact main commit (terminal successor only)
+        type: string
       writer_action:
         description: Separate protected action on the existing readiness job
         type: choice
-        options: [none, update, check, inspect-completed, verify-worker-boot, recover-mission-001]
+        options: [none, update, check, inspect-completed, verify-worker-boot, recover-mission-001, promote-terminal-successor, terminal-successor]
         default: none
       writer_manifest_sha256:
         description: Approved writer manifest SHA-256, or the deployed signed job spec SHA-256 for recovery
@@ -72,6 +77,25 @@ concurrency:
   cancel-in-progress: ${{ !inputs.readiness_manifest_sha256 && (!inputs.writer_action || inputs.writer_action == 'none') }}
 
 jobs:
+  successor-contract:
+    name: Test terminal successor on exact PR head
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: ./node_modules/.bin/vitest run tests/terminal-successor-admission.test.ts pbos/production-runtime/tests/hosted-playbook-codex-composition.test.ts pbos/tools/tests/mb03-sign-mission.test.ts pbos/tools/tests/mb03-protected-playbook-codex.test.ts
+      - run: python3 -m unittest discover -s containers/mb03-controller/tests
   offline-build:
     name: Build and test protected controller image — no mission
     if: github.repository == 'sgwalton87/PBOS-CORE' && (!inputs.writer_action || inputs.writer_action == 'none') && (!inputs.readiness_manifest_sha256 || inputs.publish_image_source_sha)
@@ -97,6 +121,8 @@ jobs:
         run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_existing_readiness.py
       - name: Test writer readiness handoff offline
         run: python3 -m unittest discover -s containers/mb03-controller/tests -p 'test_writer*.py'
+      - name: Rehearse terminal successor handoff offline
+        run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_terminal_handoff.py
       - name: Rehearse paired recovery handoff offline
         run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_recovery_handoff.py
       - name: Exercise the single boot and historical receipt guards offline
@@ -370,3 +396,68 @@ jobs:
           name: mb03-readiness-pinned-${{ github.sha }}
           path: ${{ runner.temp }}/mb03-readiness-pinned.yaml
           retention-days: 7
+
+  terminal-successor:
+    name: Mission 001 terminal successor
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.actor_id == '294628948' && github.repository == 'sgwalton87/PBOS-CORE' &&
+      github.ref == 'refs/heads/main' && inputs.successor_image_digest &&
+      !inputs.publish_image_source_sha && !inputs.readiness_manifest_sha256 &&
+      inputs.writer_manifest_sha256 == 'fea4c7a857de010af1319553f74601a2001f245caee693a1dc86af186822189a' &&
+      ((inputs.writer_action == 'promote-terminal-successor' && !inputs.writer_secret_version) ||
+       (inputs.writer_action == 'terminal-successor' && inputs.writer_secret_version == '10'))
+    runs-on: ubuntu-latest
+    environment: pbos-genesis-staging
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      issues: read
+      id-token: write
+    env:
+      SUCCESSOR_IMAGE: ${{ inputs.successor_image_digest }}
+      RECOVERY_WRITER_VERSION: ${{ inputs.writer_secret_version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Match protected publication to this commit and Linux image
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SUCCESSOR_IMAGE" =~ ^sha256:[a-f0-9]{64}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          repo=us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller
+          test "$(gcloud artifacts docker images describe "$repo:$GITHUB_SHA" --format='value(image_summary.digest)')" = "$SUCCESSOR_IMAGE"
+          gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
+          docker buildx imagetools inspect --raw "$repo@$SUCCESSOR_IMAGE" > "$RUNNER_TEMP/manifest.json"
+          if jq -e 'has("manifests")' "$RUNNER_TEMP/manifest.json" >/dev/null; then
+            amd64=$(jq -er '[.manifests[] | select(.platform.os=="linux" and .platform.architecture=="amd64") | .digest] | select(length==1) | .[0]' "$RUNNER_TEMP/manifest.json")
+          else
+            docker buildx imagetools inspect "$repo@$SUCCESSOR_IMAGE" --format '{{json .Image}}' | jq -e '.os=="linux" and .architecture=="amd64"' >/dev/null
+            amd64=$SUCCESSOR_IMAGE
+          fi
+          [[ "$amd64" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "SUCCESSOR_AMD64=$amd64" >> "$GITHUB_ENV"
+      - name: Apply independently approved image-only rollout
+        if: inputs.writer_action == 'promote-terminal-successor'
+        run: python3 -u containers/mb03-controller/successor_handoff.py --apply
+      - name: Verify successor controller and prior receipts
+        if: inputs.writer_action == 'terminal-successor'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api 'repos/sgwalton87/PBOS-CORE/issues/95/comments?per_page=1' --silent
+          python3 -u containers/mb03-controller/successor_handoff.py preflight
+          echo "RECOVERY_BASELINE_TIME=$(date -u +%s)" >> "$GITHUB_ENV"
+      - name: Await successor signature and owner nonce
+        if: inputs.writer_action == 'terminal-successor'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -u containers/mb03-controller/successor_handoff.py handoff

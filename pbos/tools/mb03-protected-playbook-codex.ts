@@ -34,8 +34,13 @@ import { GcsRemoteDispatchJournal } from "../master-builder/remote-dispatch-jour
 import { HttpsModelLeaseIssuer } from "../master-builder/remote-model-credential";
 import { GcsHostedEvidence } from "../master-builder/gcs-hosted-evidence";
 import { GitHubAppPlaybookPrApi } from "../production-runtime/github-app-playbook-pr-api";
-import { recoveryPreview } from "./mb03-sign-mission";
-import { inspectOriginalRecoveryPackage, type ProtectedPlaybookMissionFile } from "./mb03-mission-package";
+import { executeTerminalSuccessor } from "../production-runtime/hosted-terminal-successor";
+import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "../production-runtime/hosted-signed-mission-approval";
+import { originalPlanReadyPublicKey } from "../production-runtime/hosted-plan-ready-inspection";
+import { successorLineage, policyDigest } from "../production-runtime/terminal-successor-admission";
+import terminalReview from "../../infra/mb03/mission-001-terminal-review.json";
+import { recoveryPreview, recoveryKeyFingerprint } from "./mb03-sign-mission";
+import { inspectOriginalRecoveryPackage, validateProtectedPlaybookMissionFile, type ProtectedPlaybookMissionFile } from "./mb03-mission-package";
 
 const REQUIRED = [
     "PBOS_DATABASE_URL", "PBOS_EXPECTED_NEON_HOST", "PBOS_EXPECTED_NEON_ROLE",
@@ -307,9 +312,9 @@ export async function verifyEvidenceMount(env: NodeJS.ProcessEnv) {
 
 export async function runProtectedMb03PlaybookCodex(
     env: NodeJS.ProcessEnv = process.env,
-    mode: boolean | "inspect-plan-ready" | "verify-recovery-package" | "recover-plan-ready" = false
+    mode: boolean | "inspect-plan-ready" | "verify-recovery-package" | "recover-plan-ready" | "terminal-successor" = false
 ): Promise<Readonly<Record<string, unknown>>> {
-    const verifyOnly = mode !== false && mode !== "recover-plan-ready";
+    const verifyOnly = mode !== false && mode !== "recover-plan-ready" && mode !== "terminal-successor";
     const config = requireProtectedMb03Environment(env, verifyOnly);
     if (!await googleRuntimeIdentity(config.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT, env, verifyOnly)) {
         throw new Error("Protected Cloud Run worker identity is not attested.");
@@ -337,12 +342,13 @@ export async function runProtectedMb03PlaybookCodex(
 
     // The private writable state must exist. Neither the observer nor this
     // entrypoint is allowed to initialize or silently recover Genesis.
-    readProtectedMb03File(config.PBOS_DISPOSABLE_STATE_FILE, 32 * 1024 * 1024, "disposable-state");
-    const versionedObject = verifyOnly ? undefined : disposableStateObject(config.PBOS_DISPOSABLE_STATE_FILE);
+    const mountedState = readProtectedMb03File(config.PBOS_DISPOSABLE_STATE_FILE, 32 * 1024 * 1024, "disposable-state");
+    const readOnlyState = verifyOnly || mode === "terminal-successor";
+    const versionedObject = readOnlyState ? undefined : disposableStateObject(config.PBOS_DISPOSABLE_STATE_FILE);
     const state = new GenesisStateRepository(config.PBOS_DISPOSABLE_STATE_FILE, config.PBOS_STATE_NAMESPACE,
         // Readiness inspects the mount. The mission writer fences the same staging
         // object directly; GCSFuse cannot supply the POSIX lock/rename contract.
-        { readOnlyRemote: verifyOnly, managedRemote: !verifyOnly, versionedObject });
+        { readOnlyRemote: readOnlyState, managedRemote: !readOnlyState, versionedObject });
     state.assertDisposableAuthority(config.PBOS_DISPOSABLE_AUTHORITY_ID);
     const runtime = new ProductionRuntimeService(state);
     if (!runtime.verifyIntegrity().valid) throw new Error("Disposable state integrity failed.");
@@ -480,6 +486,46 @@ export async function runProtectedMb03PlaybookCodex(
             sealCheckpoint: checkpointSealer(config.PBOS_CHECKPOINT_KEY_BASE64)
         }
     };
+    if (mode === "terminal-successor") {
+        const d = terminalReview.decision;
+        const raw = env.PBOS_RECOVERY_APPROVAL_JSON;
+        if (env.CLOUD_RUN_TASK_ATTEMPT !== "0" || env.CLOUD_RUN_TASK_INDEX !== "0" || env.CLOUD_RUN_TASK_COUNT !== "1" ||
+            config.PBOS_APPROVAL_PUBLIC_KEY_SHA256 !== recoveryKeyFingerprint ||
+            config.PBOS_MISSION_INPUT_FILE !== "/var/lib/pbos-missions/mission.json" ||
+            config.PBOS_DISPOSABLE_STATE_FILE !== "/var/lib/pbos-missions/genesis-state.json" ||
+            createHash("sha256").update(mountedState).digest("hex") !== d.stateSha256 ||
+            !raw || Buffer.byteLength(raw) > 8192 || !env.PBOS_GITHUB_APP_WRITER_GRANT_JSON)
+            throw Error("SUCCESSOR_CONTROLLER_BINDING");
+        const approval: SignedTerminalSuccessorApproval = JSON.parse(raw);
+        const nonce = env.PBOS_SUCCESSOR_OWNER_NONCE;
+        if (!nonce || nonce !== approval?.payload?.nonce ||
+            !verifyTerminalSuccessorApproval(approval, successorLineage, operatorPublicKey, new Date(), policyDigest))
+            throw Error("SUCCESSOR_AUTHORITY_REJECTED");
+        if (mission!.approval.payload.nonce !== interruptedPlan.nonce) throw Error("SUCCESSOR_PACKAGE_NONCE");
+        validateProtectedPlaybookMissionFile(mission!, originalPlanReadyPublicKey(interruptedPlan, operatorPublicKey),
+            new Date(mission!.approval.payload.issuedAt));
+        const github = await GitHubAppPlaybookPrApi.fromRecoveryWriterGrant(env.PBOS_GITHUB_APP_WRITER_GRANT_JSON, approval.payload.expiresAt);
+        const inspect = async () => {
+            const current = disposableStateObject(config.PBOS_DISPOSABLE_STATE_FILE).read();
+            if (current.generation !== d.stateGeneration || createHash("sha256").update(current.bytes).digest("hex") !== d.stateSha256)
+                throw Error("SUCCESSOR_TERMINAL_STATE_DRIFT");
+            const signal = AbortSignal.timeout(10_000);
+            const name = new URL(d.reservation);
+            const url = new URL("https://storage.googleapis.com/storage/v1/b/" + name.host + "/o/" + encodeURIComponent(name.pathname.slice(1)));
+            url.search = new URLSearchParams({ alt: "media", ifGenerationMatch: d.reservationGeneration }).toString();
+            const response = await fetch(url, { method: "GET", redirect: "error", signal,
+                headers: { authorization: "Bearer " + await googleAccessToken(signal) } });
+            if (!response.ok || response.headers.get("x-goog-generation") !== d.reservationGeneration ||
+                !isDeepStrictEqual(await response.json(), { bindingDigest: d.reservationBinding, sourceSha: d.originalSource }))
+                throw Error("SUCCESSOR_PARENT_RESERVATION_DRIFT");
+            const existing = await readOnlyDb.query(
+                `SELECT EXISTS(SELECT 1 FROM pbos_runner.mission_approval_nonce WHERE nonce=$1::uuid) AS consumed,
+                 NOT EXISTS(SELECT 1 FROM pbos_runner.mission_checkpoint WHERE mission_id=$2) AS clear`, [interruptedPlan.nonce, d.missionId]);
+            if (existing.rows.length !== 1 || existing.rows[0].consumed !== true || existing.rows[0].clear !== true)
+                throw Error("SUCCESSOR_NEON_LINEAGE");
+        };
+        return executeTerminalSuccessor(composition, approval, nonce, github, dispatchJournal, inspect, env.CLOUD_RUN_EXECUTION ?? "");
+    }
     if (mode === "recover-plan-ready") {
         const preview = recoveryPreview();
         if (env.CLOUD_RUN_TASK_ATTEMPT !== "0" || env.CLOUD_RUN_TASK_INDEX !== "0" || env.CLOUD_RUN_TASK_COUNT !== "1" ||
@@ -530,6 +576,7 @@ export async function runProtectedMb03PlaybookCodex(
 if (require.main === module) {
     const verifyOnly = process.argv[2] === "--verify-bindings" && process.argv.length === 3;
     const inspect = process.argv[2] === "--inspect-plan-ready" && process.argv.length === 3;
+    const successor = process.argv[2] === "--terminal-successor" && process.argv.length === 3;
     const recover = process.argv[2] === "--recover-plan-ready" && process.argv.length === 3;
     const recoveryPackage = process.argv[2] === "--verify-recovery-package" && process.argv.length === 3;
     const probe = process.argv[2] === "--verify-evidence-mount" && process.argv.length === 3;
@@ -539,8 +586,8 @@ if (require.main === module) {
     const bootProbe = process.argv[2] === "--verify-worker-image-boot" && process.argv.length === 3;
     const check = bootProbe ? verifyWorkerImageBoot : writerProbe ? verifyRecoveryWriterGrant : journalProbe ? verifyMission001JournalRead :
         stateProbe ? verifyStateWriter : probe ? verifyEvidenceMount : undefined;
-    if (process.argv.length > 2 && !verifyOnly && !inspect && !recoveryPackage && !recover && !check) throw new Error("Unsupported protected controller argument.");
-    (check ? check(process.env) : runProtectedMb03PlaybookCodex(process.env, recover ? "recover-plan-ready" : recoveryPackage ? "verify-recovery-package" : inspect ? "inspect-plan-ready" : verifyOnly)).then(result => {
+    if (process.argv.length > 2 && !verifyOnly && !inspect && !recoveryPackage && !recover && !successor && !check) throw new Error("Unsupported protected controller argument.");
+    (check ? check(process.env) : runProtectedMb03PlaybookCodex(process.env, successor ? "terminal-successor" : recover ? "recover-plan-ready" : recoveryPackage ? "verify-recovery-package" : inspect ? "inspect-plan-ready" : verifyOnly)).then(result => {
         process.stdout.write(JSON.stringify(result) + "\n");
     }).catch(error => {
         process.stderr.write(JSON.stringify({
