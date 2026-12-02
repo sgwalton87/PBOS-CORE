@@ -456,6 +456,9 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
             "--config", "model_providers.pbos_broker.requires_openai_auth=false",
             "--config", "model_providers.pbos_broker.supports_websockets=false", "--config", 'web_search="disabled"'];
         const target = this.target();
+        // The single Playbook worker needs no delegation. The pinned CLI otherwise
+        // advertises multi_agent_v1, which the restricted Responses broker rejects.
+        if (this.policy.playbook) providerConfig.push("--config", "agents.enabled=false");
         const agent = new CodexCanonPhaseImplementationAgent({
             run: async (args) => {
                 const result = await vm.runCommand({ cmd: "runuser", args: ["-u", USER, "--", "/usr/bin/env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin",

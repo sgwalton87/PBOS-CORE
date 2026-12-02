@@ -338,10 +338,13 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
                     deadline: f.binding.deadline, audience: origin, permission: "responses:create"})
             }));
             expect(grant.status).toBe(201);
-            const {token} = await grant.json();
+            const issued: unknown = await grant.json();
+            if (!issued || typeof issued !== "object" || !("token" in issued) || typeof issued.token !== "string") {
+                throw new Error("Offline broker did not issue a lease token");
+            }
             const body = run("cat", "/tmp/mb03-request-body");
             const admitted = await broker.respond(new Request(origin + "/v1/responses", {
-                method: "POST", headers: {authorization: `Bearer ${token}`}, body
+                method: "POST", headers: {authorization: `Bearer ${issued.token}`}, body
             }));
             expect(admitted.status, "tool types supplied by CLI: " +
                 JSON.stringify(JSON.parse(body).tools?.map((tool: {type: string}) => tool.type))).toBe(200);
