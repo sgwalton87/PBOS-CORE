@@ -44,7 +44,8 @@ export async function createFencedPlaybookPr(
   api: GitHubPrApi,
   lease: HostedExecutionLease,
   assertLease: (lease: HostedExecutionLease) => Promise<boolean>,
-  input: FencedPrInput
+  input: FencedPrInput,
+  successor?: { verifyHeadTree: (head: string) => Promise<void> }
 ): Promise<FencedPrResult> {
   if (input.repository !== "sgwalton87/playbook-platform" ||
       !/^[a-f0-9]{40}$/i.test(input.baseSha) ||
@@ -78,6 +79,7 @@ export async function createFencedPlaybookPr(
   await fence();
   const existing = await api.findPullRequest(input.repository,input.branch,"main");
   if (existing) {
+    if (successor) throw Error("SUCCESSOR_EXISTING_PR");
     await fence();
     if (tracked) {
       const head = await verifyHead();
@@ -108,6 +110,7 @@ export async function createFencedPlaybookPr(
   await fence();
   const verifiedHead = tracked ? await verifyHead() : undefined;
   if (tracked && verifiedHead !== writtenHead) throw new Error("Mission branch moved after conditional commit.");
+  if (successor && verifiedHead) await successor.verifyHeadTree(verifiedHead);
   await fence();
   const pr=await api.createPullRequest(input.repository,input.branch,"main",input.title,input.body);
   if (!/^https:\/\/github\.com\/sgwalton87\/playbook-platform\/pull\/\d+$/.test(pr.url)) {

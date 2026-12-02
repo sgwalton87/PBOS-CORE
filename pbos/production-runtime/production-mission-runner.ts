@@ -66,6 +66,24 @@ export class ProductionMissionRunner {
         private readonly runtime = new ProductionRuntimeService(state),
         private readonly report: (stage: string, message: string) => void = () => undefined) {}
 
+    terminalSuccessorContext(runId: string, input: { request: ProductionMissionRequest; approval: SignedHostedMissionApproval }) {
+        const { request, approval } = input;
+        const runs = this.state.productionRuns();
+        const queue = this.state.missionQueue(request.systemId);
+        const run = runs[0], mission = queue[0];
+        if (runs.length !== 1 || queue.length !== 1 || run.runId !== runId || run.status !== "FAILED" ||
+            run.repository !== request.repository || run.currentCommit !== request.commit ||
+            run.startingCommit !== request.commit || run.currentBranch !== request.branch || run.startingBranch !== request.branch ||
+            run.authorizationArtifactId !== request.authorizationArtifactId || run.actorId !== request.actorId ||
+            run.disposableAttempt?.attemptId !== approval.payload.nonce || run.disposableAttempt.missionId !== approval.payload.missionId ||
+            run.disposableAttempt.scopeDigest !== approval.payload.scopeDigest ||
+            run.disposableAttempt.approvalDigest !== createHash("sha256").update(approval.signatureBase64).digest("hex") ||
+            mission.missionId !== approval.payload.missionId || mission.blockedRunId !== runId ||
+            !mission.approvalRequired || mission.status !== "BLOCKED" || this.state.executionLeases().some(l => l.status === "ACTIVE"))
+            throw Error("SUCCESSOR_TERMINAL_CONTEXT");
+        return { run, mission, report: this.report };
+    }
+
     assertHostedDisposableAdmission(request: ProductionMissionRequest, attempt: DisposableProductionAttempt): void {
         this.state.assertDisposableNamespace(attempt.namespace);
         if (this.runtime.activeRun(request.repository) || this.state.executionLeases().some(lease =>

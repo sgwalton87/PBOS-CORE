@@ -94,6 +94,21 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     if(!/^pbos\/mission-[a-zA-Z0-9_-]{1,90}$/.test(branch)||!/^[a-f0-9]{40}$/i.test(fromSha))throw new Error("Branch mutation invalid.");
     await this.api("POST",`${this.repo(repository)}/git/refs`,{ref:`refs/heads/${branch}`,sha:fromSha});
   }
+  async assertCommitTree(repository: string, revision: string, expectedTree: string) {
+    if (!/^[a-f0-9]{40}$/.test(revision) || !/^[a-f0-9]{40}$/.test(expectedTree)) throw Error("SUCCESSOR_TREE_PIN");
+    const commit = await this.api("GET", this.repo(repository) + "/git/commits/" + revision);
+    if (commit.sha !== revision || (commit.tree as Json | undefined)?.sha !== expectedTree) throw Error("SUCCESSOR_TREE_DRIFT");
+  }
+
+  async assertUnpublished(repository: string, branch: string) {
+    if (branch !== "pbos/mission-MB03-MISSION-001") throw Error("SUCCESSOR_BRANCH_SCOPE");
+    const repo = this.repo(repository);
+    const refs = await this.api("GET", repo + "/git/matching-refs/heads/" + branch);
+    const prs = await this.api("GET", repo + "/pulls?state=all&head=sgwalton87%3A" + encodeURIComponent(branch) + "&per_page=1");
+    if (!Array.isArray(refs) || refs.some(ref => typeof ref?.ref !== "string" || ref.ref === "refs/heads/" + branch) ||
+        !Array.isArray(prs) || prs.length) throw Error("SUCCESSOR_PUBLICATION_EXISTS_OR_UNKNOWN");
+  }
+
   async getTrackedFileBlob(repository: string, revision: string, path: string): Promise<string> {
     if (!/^[a-f0-9]{40}$/.test(revision) || !/^docs\/pbos-missions\/MB03-MISSION-(001|002)\.md$/.test(path)) {
       throw new Error("Tracked mission tree lookup is outside its allowed scope.");

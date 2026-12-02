@@ -5,11 +5,15 @@ import { createInterface } from "node:readline/promises";
 import { stdin as input, stderr as output } from "node:process";
 import {
   hostedApprovalSigningBytes, hostedMissionScopeDigest, planReadyRecoveryDigest, verifyHostedMissionApproval, verifyPlanReadyRecoveryApproval,
-  type SignedPlanReadyApproval,
+  verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval, type SignedPlanReadyApproval,
   type SignedHostedMissionApproval, type HostedMissionLineage
 } from "../production-runtime/hosted-signed-mission-approval";
 
 import { interruptedPlan } from "../production-runtime/hosted-plan-ready-inspection";
+
+import reviewed from "../../infra/mb03/mission-001-terminal-review.json";
+import { policyDigest, successorLineage } from "../production-runtime/terminal-successor-admission";
+import { evidenceDigest, evidenceJson } from "../master-builder/remote-attestation";
 
 export const MB03_PLAYBOOK_SOURCE_SHA = "b2c2259d67f30ca068f32cd1889542991f294e42";
 export const MB03_PLAYBOOK_REPOSITORY = "sgwalton87/playbook-platform";
@@ -42,6 +46,29 @@ export function recoveryPreview() {
   return { schema: "pbos.hosted-plan-ready-recovery.v1" as const, lineage: recoveryLineage,
     pin: interruptedPlan, publicationBase: recoveryPublicationBase, operatorPublicKeySha256: recoveryKeyFingerprint,
     scopeDigest: planReadyRecoveryDigest(interruptedPlan, recoveryPublicationBase) };
+}
+
+export function terminalSuccessorPreview() {
+  if (reviewed.executionAuthorized !== false || reviewed.decisionSha256 !== policyDigest ||
+      evidenceDigest(evidenceJson(reviewed.decision)) !== policyDigest) throw Error("SUCCESSOR_PACKET_CHANGED");
+  return { schema: "pbos.hosted-terminal-successor.v1" as const, lineage: successorLineage,
+    decision: reviewed.decision, scopeDigest: policyDigest, operatorPublicKeySha256: recoveryKeyFingerprint };
+}
+
+export function makeSuccessorPayload(now = new Date(), nonce = randomUUID()): SignedTerminalSuccessorApproval["payload"] {
+  const preview = terminalSuccessorPreview();
+  return { ...makeUnsignedMissionPayload("MB03-MISSION-001", successorLineage.operatorId, now, nonce),
+    schema: preview.schema, scopeDigest: preview.scopeDigest };
+}
+
+export function signSuccessorPayload(payload: SignedTerminalSuccessorApproval["payload"], privatePem: Buffer,
+    passphrase: string, publicPem: string, now = new Date()): SignedTerminalSuccessorApproval {
+  const key = createPrivateKey({ key: privatePem, format: "pem", passphrase });
+  if (key.asymmetricKeyType !== "ed25519") throw Error("SUCCESSOR_SIGNER_KEY_TYPE");
+  const approval = { payload, signatureBase64: sign(null, hostedApprovalSigningBytes(payload), key).toString("base64") };
+  if (!verifyTerminalSuccessorApproval(approval, successorLineage, publicPem, now, policyDigest))
+    throw Error("SUCCESSOR_SIGNATURE_INVALID");
+  return approval;
 }
 
 function readProtected(path: string, max = 64 * 1024): Buffer {
@@ -104,19 +131,24 @@ async function main(): Promise<void> {
     console.log(JSON.stringify(recoveryPreview(), null, 2));
     return;
   }
+  if (args.length === 1 && args[0] === "--preview-terminal-successor") {
+    console.log(JSON.stringify(terminalSuccessorPreview(), null, 2));
+    return;
+  }
+  const successor = args[0] === "--sign-terminal-successor";
   const recovery = args[0] === "--recover-plan-ready";
-  if (recovery) args.shift();
+  if (recovery || successor) args.shift();
   const [missionId, operatorId, privatePath, publicPath] = args;
   if (args.length !== 4 || !Object.hasOwn(MISSIONS, missionId) || !operatorId || !privatePath || !publicPath)
     throw Error("Expected a supported mission, operator ID, private-key path and public-key path.");
-  if (operatorId !== recoveryLineage.operatorId || (recovery && missionId !== recoveryLineage.missionId)) throw Error("RECOVERY_OPERATOR_OR_MISSION");
+  if (operatorId !== recoveryLineage.operatorId || ((recovery || successor) && missionId !== recoveryLineage.missionId)) throw Error("RECOVERY_OPERATOR_OR_MISSION");
   if (!input.isTTY || !output.isTTY) throw Error("Signing requires the custodian's interactive terminal.");
   const publicPem = readProtected(publicPath).toString("utf8");
   assertRegisteredStagingKey(publicPem);
   const id = missionId as keyof typeof MISSIONS;
-  const payload = recovery ? makeRecoveryPayload() : makeUnsignedMissionPayload(id, operatorId);
-  console.error(JSON.stringify({ reviewRequired: true, ...MISSIONS[id], ...(recovery ? recoveryPreview() : {}), ...payload }, null, 2));
-  const phrase = recovery ? `RECOVER ${interruptedPlan.runId} ${missionId}` : `SIGN ${missionId}`;
+  const payload = successor ? makeSuccessorPayload() : recovery ? makeRecoveryPayload() : makeUnsignedMissionPayload(id, operatorId);
+  console.error(JSON.stringify({ reviewRequired: true, ...MISSIONS[id], ...(successor ? terminalSuccessorPreview() : recovery ? recoveryPreview() : {}), ...payload }, null, 2));
+  const phrase = successor ? `SUCCESSOR ${interruptedPlan.runId} ${missionId}` : recovery ? `RECOVER ${interruptedPlan.runId} ${missionId}` : `SIGN ${missionId}`;
   const rl = createInterface({ input, output });
   let confirm: string;
   try { confirm = await rl.question(`Type ${phrase} to continue: `); } finally { rl.close(); }
@@ -124,7 +156,9 @@ async function main(): Promise<void> {
   const passphrase = await hidden("Private-key passphrase (hidden): ");
   const privatePem = readProtected(privatePath);
   try {
-    const signed = payload.schema === "pbos.hosted-plan-ready-recovery.v1"
+    const signed = payload.schema === "pbos.hosted-terminal-successor.v1"
+      ? signSuccessorPayload(payload, privatePem, passphrase, publicPem)
+      : payload.schema === "pbos.hosted-plan-ready-recovery.v1"
       ? signRecoveryPayload(payload, privatePem, passphrase, publicPem)
       : signMissionPayload(payload, privatePem, passphrase, publicPem);
     console.log(JSON.stringify(signed));

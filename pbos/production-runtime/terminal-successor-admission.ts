@@ -3,9 +3,9 @@ import { evidenceDigest, evidenceJson } from "../master-builder/remote-attestati
 import type { GcsRemoteDispatchJournal } from "../master-builder/remote-dispatch-journal";
 import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "./hosted-signed-mission-approval";
 
-const policyDigest = "fea4c7a857de010af1319553f74601a2001f245caee693a1dc86af186822189a";
+export const policyDigest = "fea4c7a857de010af1319553f74601a2001f245caee693a1dc86af186822189a";
 const { decision } = reviewed;
-const lineage = {
+export const successorLineage = {
   missionId: decision.missionId, repository: decision.repository, commit: decision.originalSource,
   operatorId: "viveca-walton",
   scope: { branch: decision.branch, path: decision.path, contentSha256: decision.contentSha256 }
@@ -20,7 +20,7 @@ interface SuccessorSubmission {
 
 /** inspect must perform the authenticated terminal_successor inspection
  * on each invocation. The protected caller supplies the registered key and independent owner confirmation.
- * The submitOnce transport must have retransmission disabled. No live transport is wired here.
+ * The submitOnce transport must have retransmission disabled.
  */
 export async function submitReviewedMission001Successor<T>(input: {
   inspect: () => Promise<typeof reviewed>;
@@ -43,7 +43,7 @@ export async function submitReviewedMission001Successor<T>(input: {
   const nonce = approval.payload.nonce;
   function verifyAuthority() {
     input.signal.throwIfAborted();
-    if (ownerConfirmedNonce !== nonce || !verifyTerminalSuccessorApproval(approval, lineage,
+    if (ownerConfirmedNonce !== nonce || !verifyTerminalSuccessorApproval(approval, successorLineage,
       registeredPublicKey, clock(), policyDigest)) throw Error("SUCCESSOR_AUTHORITY_REJECTED");
   }
   verifyAuthority();

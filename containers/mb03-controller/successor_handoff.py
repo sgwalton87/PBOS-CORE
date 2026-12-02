@@ -1,0 +1,137 @@
+"""One image-only rollout or one separate, owner-confirmed terminal successor. No retry."""
+import copy
+import hashlib
+from urllib.parse import quote, urlsplit
+
+import writer_custodian as writer
+import json
+import os
+import re
+import sys
+import time
+
+import recovery_handoff as h
+import terminal_successor as terminal
+from writer_handoff import require, approved_step
+
+PACKET = json.loads((h.HERE.parents[1] / "infra/mb03/mission-001-terminal-review.json").read_text())
+DECISION = "fea4c7a857de010af1319553f74601a2001f245caee693a1dc86af186822189a"
+NAME = "Mission 001 terminal successor"
+PRECHECK = "Verify successor controller and prior receipts"
+WAIT = "Await successor signature and owner nonce"
+WRITER, APPROVAL = "10", "4"
+
+
+def checksum(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def checked_image(digest):
+    require(isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest), "Exact controller digest required")
+    return h.CONTROLLER.split("@")[0] + "@" + digest
+
+
+def binding(run, sha, version, image):
+    require(version == WRITER and checked_image(image) != h.IMAGE
+            and PACKET["decisionSha256"] == checksum(PACKET["decision"]) == DECISION,
+            "Unreviewed successor binding")
+    return {**h.binding(run, sha, version), "approvalVersion": APPROVAL, "scopeDigest": DECISION,
+            "controllerDigest": image, "generation": 39}
+
+
+def approved(bound):
+    return approved_step(bound, job_name=NAME, step=WAIT, baseline=PRECHECK, window=12 * 60)
+
+
+def check_job(job, generation, image):
+    meta, status = job["metadata"], job["status"]
+    last = status["latestCreatedExecution"]
+    require(meta["name"] == terminal.JOB and meta["uid"] == h.promotion["UID"] and meta["namespace"] == "211508256780"
+            and meta.get("resourceVersion") and int(meta["generation"]) == int(status["observedGeneration"]) == generation
+            and status["executionCount"] == 32 and last["name"] == terminal.EXECUTION
+            and last["completionStatus"] == "EXECUTION_FAILED"
+            and [c["status"] for c in status["conditions"] if c["type"] == "Ready"] == ["True"],
+            "Signed controller or historical execution changed")
+    spec = copy.deepcopy(job["spec"])
+    container = h.promotion["container"](spec)
+    require(container["image"] == image, "Controller image differs")
+    container["image"] = h.IMAGE
+    require(checksum(spec) == h.SPEC_HASH, "Signed controller spec changed beyond image")
+
+
+def rollout(request, image, mode):
+    desired = checked_image(image)
+    require(desired != h.IMAGE and mode in ("--preview", "--apply"), "Successor rollout scope")
+    live = request("GET", h.promotion["ENDPOINT"])
+    check_job(live, 38, h.IMAGE)
+    spec = copy.deepcopy(live["spec"])
+    h.promotion["container"](spec)["image"] = desired
+    manifest = {"apiVersion": "run.googleapis.com/v1", "kind": "Job", "metadata": {"name": terminal.JOB}, "spec": spec}
+    return h.promotion["apply_reviewed"](mode, request, time.sleep, live, manifest, h.promotion["effective_spec"](spec),
+        lambda job, gen: check_job(job, gen, desired if gen == 39 else h.IMAGE), 38)
+
+
+def baseline(request, bound, nonce=None):
+    image = checked_image(bound["controllerDigest"])
+    check_job(request("GET", h.promotion["ENDPOINT"]), 39, image)
+    job = request("GET", h.JOB)
+    require(not job.get("reconciling"), "Signed controller is reconciling")
+    preview = h.promotion["writer_validation_request"](job, bound["version"], generation=39, image=image,
+                                                      executions=32, previous=terminal.EXECUTION)
+    override, = preview["overrides"]["containerOverrides"]
+    task = job["template"]["template"]
+    require(int(job["template"]["taskCount"]) == 1 and int(task["maxRetries"]) == 0, "Unsafe task count or retries")
+    override["args"] = [*task["containers"][0]["args"][:-1], "--terminal-successor"]
+    override["env"].append({"name": "PBOS_RECOVERY_APPROVAL_JSON", "valueSource": {"secretKeyRef": {
+        "secret": h.APPROVAL, "version": bound["approvalVersion"]}}})
+    if nonce is not None:
+        override["env"].append({"name": "PBOS_SUCCESSOR_OWNER_NONCE", "value": nonce})
+    return {"etag": preview["etag"], "overrides": preview["overrides"]}
+
+
+def require_unused_slot():
+    parent = urlsplit(terminal.JOURNAL)
+    name = parent.path[1:] + ".successor-1"
+    path = "/storage/v1/b/" + parent.netloc + "/o/" + quote(name, safe="") + "?fields=generation"
+    status, _ = writer.request("storage.googleapis.com", path, "GET", writer.preflight_access_token())
+    require(status == 404, "Successor reservation present or unreadable; reconcile only")
+
+
+def inspect_before_signing(image, read=terminal.gh):
+    # The custodian can read both projects. The staging runner keeps its limited GitHub installation.
+    observed = terminal.inspect(read=read, deployed_job_check=lambda job: check_job(job, 39, checked_image(image)))
+    require(observed == PACKET, "Terminal successor packet changed")
+
+
+def main():
+    mode, = sys.argv[1:]
+    image = os.environ["SUCCESSOR_IMAGE"]
+    if mode in ("--preview", "--apply"):
+        print(rollout(h.request_cloud, image, mode))
+        return
+    bound = binding(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_SHA"], os.environ["RECOVERY_WRITER_VERSION"], image)
+    require(os.environ["GITHUB_RUN_ATTEMPT"] == "1", "Repeated protected run")
+    if mode == "preflight":
+        baseline(h.request_cloud, bound)
+        perms = {"run.jobs.runWithOverrides", "run.executions.get"}
+        require(perms.issubset(h.request_cloud("POST", h.JOB + ":testIamPermissions",
+                {"permissions": sorted(perms)}).get("permissions", [])), "Missing protected caller permission")
+        print(json.dumps(h.verified_readiness_receipts(h.request_cloud, h.readiness["scoped_receipt"])))
+        return
+    require(mode == "handoff", "Unsupported successor operation")
+    submitted = {}
+    def prepare(request, ticket):
+        submitted.update(nonce=ticket["nonce"])
+        return baseline(request, bound, ticket["nonce"])
+    resource = h.submit(bound, int(os.environ["RECOVERY_BASELINE_TIME"]), h.request_cloud, h.gh_json,
+                        prepare=prepare, previous=terminal.EXECUTION)
+    def verify(task, version):
+        h.verify_executed_refs(task, version, approval_version=APPROVAL, mode="--terminal-successor",
+                               images=(checked_image(image), checked_image(os.environ["SUCCESSOR_AMD64"])))
+        require([e for e in task["containers"][0]["env"] if e["name"] == "PBOS_SUCCESSOR_OWNER_NONCE"] ==
+                [{"name": "PBOS_SUCCESSOR_OWNER_NONCE", "value": submitted["nonce"]}], "Executed owner nonce differs")
+    h.observe(resource, h.request_cloud, WRITER, verify=verify, generation=39, executions=32)
+
+
+if __name__ == "__main__":
+    main()

@@ -44,12 +44,30 @@ def github_preflight(token):
 
 
 class RecoveryCustody:
+    approval_version = h.APPROVAL_VERSION
+    preview_mode = "--preview-plan-ready"
+    sign_mode = "--recover-plan-ready"
+
+    def check_preview(self, preview):
+        require(preview["pin"]["runId"] == h.PIN and preview["scopeDigest"] == h.DIGEST
+                and preview["publicationBase"] == h.BASE, "Local signer preview differs")
+
+    def check_envelope(self, envelope):
+        payload = envelope["approval"]["payload"]
+        require(payload["scopeDigest"] == h.DIGEST and envelope["pin"]["runId"] == h.PIN
+                and envelope["publicationBase"] == h.BASE, "Signed recovery binding differs")
+        return payload
+
+    def check_publication(self, token):
+        github_preflight(token)
+
     def __init__(self, private, public):
         self.private, self.public = private, public
         self.stored = None
         self.add_sent = False
 
-    approved = staticmethod(h.approved)
+    def approved(self, bound):
+        return h.approved(bound)
 
     def preflight(self):
         require(sys.stdin.isatty() and sys.stderr.isatty(), "Custodians need their interactive local terminal")
@@ -59,42 +77,39 @@ class RecoveryCustody:
             require(path.is_absolute() and path.resolve(strict=True) == path and stat.S_ISREG(meta.st_mode)
                     and meta.st_uid == os.getuid() and not meta.st_mode & 0o077 and 0 < meta.st_size <= 65536,
                     "Protected signer path or permissions differ")
-        writer.disabled_predecessors(h.APPROVAL_VERSION, h.APPROVAL, RESOURCE)
+        writer.disabled_predecessors(self.approval_version, h.APPROVAL, RESOURCE)
         access = writer.preflight_access_token()
         needs = {"secretmanager.versions." + verb for verb in ("list", "get", "add", "disable")}
         status, iam = writer.request("secretmanager.googleapis.com", "/v1/projects/" + writer.PROJECT +
                                      "/secrets/" + h.APPROVAL + ":testIamPermissions", "POST", access,
                                      {"permissions": sorted(needs)})
         require(status == 200 and needs.issubset(iam.get("permissions", [])), "Approval custodian permissions incomplete")
-        preview = json.loads(subprocess.check_output([*SIGNER, "--preview-plan-ready"], cwd=ROOT, timeout=30))
+        preview = json.loads(subprocess.check_output([*SIGNER, self.preview_mode], cwd=ROOT, timeout=30))
         der = writer.command(["openssl", "pkey", "-pubin", "-in", self.public, "-outform", "DER"])
         require(hashlib.sha256(der).hexdigest() == preview["operatorPublicKeySha256"], "Registered public key differs")
-        require(preview["pin"]["runId"] == h.PIN and preview["scopeDigest"] == h.DIGEST
-                and preview["publicationBase"] == h.BASE, "Local signer preview differs")
+        self.check_preview(preview)
 
     def confirm(self, bound, grant, token):
-        github_preflight(token)
+        self.check_publication(token)
         self.preflight()
-        require(h.approved(bound) and timestamp(grant["expires_at"]) > time.time() + 900,
+        require(self.approved(bound) and timestamp(grant["expires_at"]) > time.time() + 900,
                 "Protected preflight or writer lifetime changed")
         access = writer.preflight_access_token()
-        require(h.approved(bound), "Protected handoff closed before signing")
+        require(self.approved(bound), "Protected handoff closed before signing")
         print("Writer scope and protected preflight passed. Viveca may now review the recovery signer.", flush=True)
-        raw = subprocess.check_output([*SIGNER, "--recover-plan-ready", "MB03-MISSION-001", "viveca-walton",
+        raw = subprocess.check_output([*SIGNER, self.sign_mode, "MB03-MISSION-001", "viveca-walton",
                                        self.private, self.public], cwd=ROOT, timeout=180)
         require(0 < len(raw) <= 8192, "Unexpected signer output")
         envelope = json.loads(raw)
-        payload = envelope["approval"]["payload"]
-        require(payload["scopeDigest"] == h.DIGEST and envelope["pin"]["runId"] == h.PIN
-                and envelope["publicationBase"] == h.BASE, "Signed recovery binding differs")
+        payload = self.check_envelope(envelope)
         phrase = "EXECUTE " + payload["nonce"]
         print("Owner: authorize one submission for protected run " + bound["run"] + " by entering " + phrase,
               file=sys.stderr, flush=True)
         require(select.select([sys.stdin], [], [], 90)[0] and sys.stdin.readline().strip() == phrase,
                 "Owner did not confirm this nonce")
-        require(timestamp(payload["expiresAt"]) >= time.time() + 680 and h.approved(bound),
+        require(timestamp(payload["expiresAt"]) >= time.time() + 680 and self.approved(bound),
                 "Handoff too late; do not submit")
-        writer.disabled_predecessors(h.APPROVAL_VERSION, h.APPROVAL, RESOURCE)
+        writer.disabled_predecessors(self.approval_version, h.APPROVAL, RESOURCE)
         self.add_sent = True
         status, result = writer.request("secretmanager.googleapis.com", "/v1/projects/" + writer.PROJECT +
                                         "/secrets/" + h.APPROVAL + ":addVersion", "POST", access,
@@ -103,9 +118,9 @@ class RecoveryCustody:
         require(status == 200 and name.startswith(RESOURCE) and name[len(RESOURCE):].isdigit(),
                 "Approval add ambiguous; reconcile only")
         self.stored = name[len(RESOURCE):]
-        require(self.stored == h.APPROVAL_VERSION and result["state"] == "ENABLED", "Unexpected approval version")
+        require(self.stored == self.approval_version and result["state"] == "ENABLED", "Unexpected approval version")
         writer.verify_version_state(access, name, "ENABLED")
-        require(h.approved(bound) and timestamp(payload["expiresAt"]) >= time.time() + 680,
+        require(self.approved(bound) and timestamp(payload["expiresAt"]) >= time.time() + 680,
                 "Handoff closed or approval lifetime insufficient after storage")
         return h.PREFIX + json.dumps({**bound, **{k: payload[k] for k in ("nonce", "issuedAt", "expiresAt")},
                                       "grantExpiresAt": grant["expires_at"]}, sort_keys=True)
@@ -117,7 +132,45 @@ class RecoveryCustody:
             print("Approval version creation ambiguous. Reconcile metadata before proceeding.", file=sys.stderr)
 
 
-def main(run, sha, version, private, public):
+class TerminalCustody(RecoveryCustody):
+    preview_mode = "--preview-terminal-successor"
+    sign_mode = "--sign-terminal-successor"
+
+    def __init__(self, private, public, image):
+        import successor_handoff as successor
+        super().__init__(private, public)
+        self.flow = successor
+        self.image = image
+        self.approved = successor.approved
+        self.approval_version = successor.APPROVAL
+
+    def preflight(self):
+        super().preflight()
+        self.flow.inspect_before_signing(self.image)
+        self.flow.require_unused_slot()
+
+    def check_publication(self, token):
+        def read(path):
+            status, data = writer.github("GET", "/repos/" + writer.PLATFORM + path, token)
+            require(status == 200, "Scoped writer cannot inspect successor publication")
+            return data
+        self.flow.terminal.verify_publication_absent(read)
+        require(read("/git/ref/heads/main")["object"]["sha"] == self.flow.terminal.CANDIDATE, "Playbook main moved")
+
+    def check_preview(self, preview):
+        require(preview["decision"] == self.flow.PACKET["decision"] and preview["scopeDigest"] == self.flow.DECISION
+                and preview["schema"] == "pbos.hosted-terminal-successor.v1", "Local successor preview differs")
+
+    def check_envelope(self, envelope):
+        payload = envelope["payload"]
+        require(payload["schema"] == "pbos.hosted-terminal-successor.v1" and payload["scopeDigest"] == self.flow.DECISION
+                and payload["commit"] == SOURCE and payload["operatorId"] == "viveca-walton"
+                and payload["repository"] == writer.PLATFORM and payload["missionId"] == "MB03-MISSION-001",
+                "Signed successor binding differs")
+        return payload
+
+
+def main(run, sha, version, private, public, image=None):
     h.checked_writer_version(version)
     if sys.platform == "darwin":
         os.environ.setdefault("SSL_CERT_FILE", "/etc/ssl/cert.pem")
@@ -125,7 +178,7 @@ def main(run, sha, version, private, public):
     require(writer.command(["git", "rev-parse", "HEAD"]).decode().strip() == sha
             and not writer.command(["git", "status", "--porcelain", "--untracked-files=no"]),
             "Use clean tracked source at the reviewed SHA")
-    custody = RecoveryCustody(private, public)
+    custody = TerminalCustody(private, public, image) if image else RecoveryCustody(private, public)
     if run == "--preflight-only":
         access = writer.check_writer_access(version)
         writer.verify_version_state(access, writer.RESOURCE + str(int(version) - 1), "DISABLED")
@@ -134,7 +187,7 @@ def main(run, sha, version, private, public):
                 "Writer issuance marker already exists; reconcile only")
         print("Local recovery preflight passed. No grant issued or signature requested.")
         return
-    bound = h.binding(run, sha, version)
+    bound = custody.flow.binding(run, sha, version, image) if image else h.binding(run, sha, version)
     def terminate(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, terminate)
@@ -146,8 +199,14 @@ def main(run, sha, version, private, public):
 
 if __name__ == "__main__":
     try:
-        require(len(sys.argv) == 6, "Usage: recovery_custodian.py RUN_OR_--preflight-only CORE_SHA WRITER_VERSION PRIVATE_PEM PUBLIC_PEM")
-        main(*sys.argv[1:])
+        successor = sys.argv[1:2] == ["--terminal-successor"]
+        args = sys.argv[2:] if successor else sys.argv[1:]
+        require(len(args) == (6 if successor else 5), "Usage: recovery_custodian.py RUN_OR_--preflight-only CORE_SHA WRITER_VERSION PRIVATE_PEM PUBLIC_PEM")
+        if successor:
+            import successor_handoff
+            successor_handoff.checked_image(args[-1])
+            require(args[2] == successor_handoff.WRITER, "Unexpected successor writer version")
+        main(*args)
     except (Exception, KeyboardInterrupt) as exc:
         print(str(exc) if isinstance(exc, HandoffError) else "Recovery stopped; reconcile run and secret versions.",
               file=sys.stderr)

@@ -73,7 +73,7 @@ describe("MB-03 readiness is a non-executing, secret-staged Cloud Run job", () =
     });
 
     it("limits the image publisher to registry and artifact operations", () => {
-        const publisher = workflow.split("\n  publish-staging-image:\n")[1];
+        const publisher = workflow.split("\n  publish-staging-image:\n")[1]?.split(/^  [\w-]+:\s*$/m, 1)[0];
         expect(publisher).toBeDefined();
         expect(publisher).toContain("docker push");
         expect(publisher).toContain("actions/upload-artifact@");
@@ -100,7 +100,7 @@ describe("MB-03 readiness is a non-executing, secret-staged Cloud Run job", () =
                 GITHUB_ENV: resolve(dir, "env"), GITHUB_STEP_SUMMARY: resolve(dir, "summary"), PINNED: ""
             };
             writeFileSync(env.GITHUB_ENV, "");
-            const publisher = workflow.split("\n  publish-staging-image:\n")[1];
+            const publisher = workflow.split("\n  publish-staging-image:\n")[1]?.split(/^  [\w-]+:\s*$/m, 1)[0];
             const blocks = [...publisher.matchAll(/^        run: \|\n((?:          [^\n]*\n|\n)+)/gm)];
             expect(blocks.length).toBeGreaterThan(0);
             for (const [, script] of blocks) {
