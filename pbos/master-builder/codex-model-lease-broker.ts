@@ -114,6 +114,11 @@ export class CodexModelLeaseBroker {
             (!Array.isArray(body.tools) || body.tools.some(tool => !tool || !["function", "custom"].includes(tool.type))))) {
             return new Response(null, { status: 403 });
         }
+        // The custom-provider CLI uses reasoning-model defaults even for GPT-4.1 mini.
+        if (this.#model === "gpt-4.1-mini") {
+            delete body.reasoning;
+            if (Array.isArray(body.include)) body.include = body.include.filter(field => field !== "reasoning.encrypted_content");
+        }
         const remaining = lease.expires - Date.now();
         if (remaining <= 0 || lease.abort.signal.aborted || lease.remaining <= 0) return new Response(null, { status: 403 });
         lease.remaining--;
@@ -124,7 +129,9 @@ export class CodexModelLeaseBroker {
                 body: JSON.stringify({ ...body, model: this.#model, store: false, background: false,
                     max_output_tokens: Math.min(typeof body.max_output_tokens === "number" ? body.max_output_tokens : 4096, 4096) }),
             });
-            if (!response.ok) {
+            const mediaType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+            if (!response.ok || (body.stream === true &&
+                (response.status !== 200 || !response.body || mediaType !== "text/event-stream"))) {
                 await response.body?.cancel();
                 return new Response(null, { status: response.status === 429 ? 429 : 502 });
             }

@@ -5,7 +5,7 @@ import type { GenesisStateRepository, OperatorIdentityService } from "../genesis
 import type { VerifiableApproval } from "../genesis-state/operator-identity";
 import type { ProductionMissionRequest } from "../production-runtime/production-mission-runner";
 import type { DisposableCodexContext, Mb03Mission } from "./mb03-disposable-mission";
-import { CodexCanonPhaseImplementationAgent } from "../application-readiness/playbook-canon-phase-executor";
+import { CodexCanonPhaseImplementationAgent, DISPOSABLE_CODEX_SANDBOX_CONFIG } from "../application-readiness/playbook-canon-phase-executor";
 import { evidenceDigest, evidenceGitSha, evidenceJson, evidenceSha256, evidenceSignatureInput, remoteKeyFingerprint } from "./remote-attestation";
 import type { SignedRemoteEvidence } from "./remote-attestation";
 import { CANARY_AFTER, CANARY_BEFORE, CANARY_PATH, CANARY_REPOSITORY, createRemoteCanaryMission } from "./remote-canary";
@@ -60,6 +60,16 @@ for directory, folders, files in os.walk(worktree, followlinks=False):
         if stat.S_ISREG(info.st_mode):
             os.chown(target, 0, 0)
             os.chmod(target, 0o755 if info.st_mode & 0o111 else 0o644)
+# Codex rust-v0.171.0 protects .git, .agents, .codex and .aws in workspace-write mode.
+# Git already created the .git worktree file. Prepare the directory mount points
+# before dropping privileges, preserving any tracked content.
+if origin == "https://github.com/${PLAYBOOK_REMOTE_REPOSITORY}":
+    for name in (".agents", ".codex", ".aws"):
+        mountpoint = pathlib.Path(worktree, name)
+        mountpoint.mkdir(mode=0o755, exist_ok=True)
+        mountinfo = mountpoint.lstat()
+        if not stat.S_ISDIR(mountinfo.st_mode) or mountinfo.st_uid != 0 or mountinfo.st_mode & 0o022:
+            raise SystemExit("insecure Codex workspace mount point")
 target = os.path.join(worktree, path)
 info = os.lstat(target)
 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or pathlib.Path(target).read_text() != expected:
@@ -132,12 +142,23 @@ export interface VercelPlaybookPolicy extends VercelCanaryPolicy {
 type Vm = Awaited<ReturnType<typeof Sandbox.create>>;
 type SandboxApi = Pick<typeof Sandbox, "create" | "get">;
 
+const workerCommand = ["-u", USER, "--", "/usr/bin/env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin",
+    `HOME=${HOME}`, `CODEX_HOME=${CODEX_HOME}`, `TMPDIR=${SCRATCH}`, CODEX];
+
+
 async function bootstrap(vm: Vm, sha: string, codexBinaryDigest: string, signal: AbortSignal,
     target: RemoteSandboxTarget = CANARY_TARGET) {
     const result = await vm.runCommand({ cmd: "python3", sudo: true, signal, args: ["-I", "-c", BOOTSTRAP,
         "/opt/pbos-source", ROOT, WORKTREE, HOME, CODEX_HOME, SCRATCH, USER, target.path,
         `https://github.com/${target.repository}`, sha, CODEX, codexBinaryDigest, target.before] });
     if (result.exitCode !== 0) throw new Error("Vercel Sandbox source, binary, or write boundary could not be verified.");
+    if (target.repository === PLAYBOOK_REMOTE_REPOSITORY) {
+        // Exercise the pinned CLI's actual Linux sandbox before acquiring a model lease.
+        const probe = await vm.runCommand({ cmd: "runuser", sudo: true, cwd: WORKTREE, signal, timeoutMs: 6000,
+            args: [...workerCommand, "sandbox", "--config", 'sandbox_mode="workspace-write"',
+                ...DISPOSABLE_CODEX_SANDBOX_CONFIG, "--", "/usr/bin/test", "-w", target.path] });
+        if (probe.exitCode !== 0) throw new Error("Playbook worker tool sandbox preflight failed before model lease issuance.");
+    }
 }
 
 export interface VercelCanaryReadinessInput extends VercelControlIdentity {
@@ -456,11 +477,12 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
             "--config", "model_providers.pbos_broker.requires_openai_auth=false",
             "--config", "model_providers.pbos_broker.supports_websockets=false", "--config", 'web_search="disabled"'];
         const target = this.target();
+        // The single Playbook worker needs no delegation. The pinned CLI otherwise
+        // advertises multi_agent_v1, which the restricted Responses broker rejects.
+        if (this.policy.playbook) providerConfig.push("--config", "agents.enabled=false");
         const agent = new CodexCanonPhaseImplementationAgent({
             run: async (args) => {
-                const result = await vm.runCommand({ cmd: "runuser", args: ["-u", USER, "--", "/usr/bin/env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin",
-                    `HOME=${HOME}`, `CODEX_HOME=${CODEX_HOME}`, `TMPDIR=${SCRATCH}`, CODEX,
-                    args[0], ...providerConfig, ...args.slice(1)], cwd: WORKTREE, sudo: true, timeoutMs: Math.max(1, time()), signal });
+                const result = await vm.runCommand({ cmd: "runuser", args: [...workerCommand, args[0], ...providerConfig, ...args.slice(1)], cwd: WORKTREE, sudo: true, timeoutMs: Math.max(1, time()), signal });
                 if (result.exitCode !== 0) throw new Error("The Vercel Codex canary exited unsuccessfully.");
                 return { stdout: "", stderr: "" };
             },

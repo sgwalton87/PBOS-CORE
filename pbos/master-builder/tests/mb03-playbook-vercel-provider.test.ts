@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import type { Sandbox } from "@vercel/sandbox";
 import { describe, expect, it, vi } from "vitest";
@@ -5,6 +6,7 @@ import {
     assertPlaybookRemoteTarget, createRemotePlaybookMission, playbookRemotePath
 } from "../playbook-remote-mission";
 import type { PlaybookMb03MissionId, PlaybookRemoteTarget } from "../playbook-remote-mission";
+import { CodexModelLeaseBroker } from "../codex-model-lease-broker";
 import { VercelPlaybookProvider } from "../vercel-remote-provider";
 import { fixtureDispatchBucket } from "./fixture-dispatch-journal";
 import { evidenceDigest, evidenceJson, requireRemoteSignature } from "../remote-attestation";
@@ -15,9 +17,11 @@ const sourceSha = "a".repeat(40);
 const before = "# MB-03 placeholder — not completed\n";
 const after = "# MB-03 output verified by Codex\n";
 
-function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001") {
-    const target: PlaybookRemoteTarget = { missionId, before, after };
-    const mission = createRemotePlaybookMission(sourceSha, "playbook-worker", "staging-fixture", "attempt-fixture", target);
+function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001", imageTest?: {
+    sourceSha: string; before: string; codexBinaryDigest: string; modelOrigin: string;
+}) {
+    const target: PlaybookRemoteTarget = { missionId, before: imageTest?.before ?? before, after };
+    const mission = createRemotePlaybookMission(imageTest?.sourceSha ?? sourceSha, "playbook-worker", "staging-fixture", "attempt-fixture", target);
     const binding: RemoteWorkerBinding = {
         authorityId: randomUUID(), fence: randomUUID(), approvalDigest: "b".repeat(64),
         deadline: new Date(Date.now() + 60_000).toISOString(), mission
@@ -26,13 +30,13 @@ function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001") {
     const identity = { teamId: "team_Fixture", projectId: "prj_Fixture", token: "synthetic-credential" };
     const policy = {
         ...identity, providerId: "playbook-provider-fixture", authorityId: binding.authorityId,
-        sourceSha, workerId: mission.workerId, playbook: target,
+        sourceSha: mission.sourceSha, workerId: mission.workerId, playbook: target,
         image: "vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker@sha256:" + "a".repeat(64),
-        codexBinaryDigest: "a".repeat(64), model: "reviewed-model",
+        codexBinaryDigest: imageTest?.codexBinaryDigest ?? "a".repeat(64), model: imageTest ? "gpt-4.1-mini" : "reviewed-model",
         credentials: async () => identity, signer: keys.privateKey,
         dispatch: { reserve: vi.fn(async () => undefined) },
         modelLeases: {
-            modelOrigin: "https://broker.example.invalid",
+            modelOrigin: imageTest?.modelOrigin ?? "https://broker.example.invalid",
             issue: vi.fn(async () => ({
                 id: binding.fence, token: "fixture-lease", expiresAt: new Date(Date.now() + 30_000).toISOString()
             })),
@@ -45,7 +49,7 @@ function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001") {
         currentSession: () => ({ sessionId: "playbook-sandbox-fixture" }),
         stop: vi.fn(async () => ({ id: "playbook-sandbox-fixture", status: "stopped" })),
         updateNetworkPolicy: vi.fn(async () => undefined),
-        runCommand: vi.fn(async (command: { cmd: string }) => ({
+        runCommand: vi.fn(async (command: { cmd: string; args?: string[]; sudo?: boolean; cwd?: string }) => ({
             exitCode: command.cmd === "curl" ? 6 : 0,
             stdout: async () => Buffer.from(after).toString("base64")
         }))
@@ -82,7 +86,7 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
             expect(output.files).toEqual([{
                 path: playbookRemotePath(missionId), contentBase64: Buffer.from(after).toString("base64")
             }]);
-            const invocation = f.vm.runCommand.mock.calls.find(([command]) => command.cmd === "runuser")?.[0];
+            const invocation = f.vm.runCommand.mock.calls.find(([command]) => command.cmd === "runuser" && command.args?.includes("exec"))?.[0];
             expect(invocation).toBeDefined();
             expect(JSON.stringify(invocation)).not.toContain("fixture-lease");
             expect(JSON.stringify(invocation)).not.toContain("synthetic-credential");
@@ -266,6 +270,21 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
         expect(altered.isolationProfile).not.toBe(first.provider.isolationProfile);
     });
 
+    it("stops before issuing credentials when the actual tool sandbox cannot start", async () => {
+        const f = setup();
+        f.vm.runCommand.mockResolvedValueOnce({exitCode: 0, stdout: async () => ""})
+            .mockResolvedValueOnce({exitCode: 1, stdout: async () => ""});
+        await expect(f.provider.provision(f.binding, f.signal)).rejects.toThrow("tool sandbox preflight");
+        const probe = f.vm.runCommand.mock.calls[1][0];
+        expect(probe.cmd).toBe("runuser");
+        expect(probe.args).toEqual(expect.arrayContaining(["sandbox", "sandbox_workspace_write.network_access=false",
+            "/usr/bin/test", "-w", playbookRemotePath("MB03-MISSION-001")]));
+        expect(f.policy.modelLeases.issue).not.toHaveBeenCalled();
+        expect(f.vm.updateNetworkPolicy).not.toHaveBeenCalled();
+        await f.provider.dispose(f.binding);
+        expect(f.vm.stop).toHaveBeenCalledOnce();
+    });
+
     it("performs a non-dispatch sandbox probe without model credentials or a reservation", async () => {
         const f = setup();
         await expect(f.provider.probe(f.signal)).resolves.toMatchObject({
@@ -274,6 +293,89 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
         expect(f.policy.dispatch.reserve).not.toHaveBeenCalled();
         expect(f.policy.modelLeases.issue).not.toHaveBeenCalled();
         expect(f.vm.stop).toHaveBeenCalledOnce();
-        expect(f.vm.runCommand.mock.calls.map(([command]) => command.cmd)).toEqual(["python3", "curl"]);
+        expect(f.vm.runCommand.mock.calls.map(([command]) => command.cmd)).toEqual(["python3", "runuser", "curl"]);
     });
 });
+
+// The image workflow sets this only on a disposable Linux runner. Real guest
+// processes run with no external network, host mounts, tokens, or model service.
+it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider commands inside the built Playbook image", async () => {
+    const sha = process.env.PLAYBOOK_SOURCE_SHA!;
+    expect([ "b2c2259d67f30ca068f32cd1889542991f294e42", "1c313d5f1ce98569a2db940ee7a64e311459c1bf" ]).toContain(sha);
+    const path = playbookRemotePath("MB03-MISSION-001");
+    const guest = (cwd: string, ...args: string[]) => JSON.parse(execFileSync("python3", [
+        "pbos/master-builder/tests/offline-worker/client.py", cwd, ...args
+    ], {encoding: "utf8", timeout: 45_000})) as {status: number; stdout: string; stderr: string};
+    const run = (...args: string[]) => {
+        const result = guest("/", ...args);
+        expect(result.status, result.stderr).toBe(0);
+        return result.stdout;
+    };
+    const blob = run("git", "-C", "/opt/pbos-source", "rev-parse", sha + ":" + path).trim();
+    expect(blob).toBe("7e046b0a3b1526a8a683eef2e3a9991c40325094");
+    const f = setup("MB03-MISSION-001", {
+        sourceSha: sha, before: run("git", "-C", "/opt/pbos-source", "cat-file", "blob", blob),
+        codexBinaryDigest: "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        modelOrigin: "http://127.0.0.1:18883"
+    });
+    // The fixture supplies a tool call. Only the unprivileged Codex process may make the edit.
+    run("python3", "-I", "-c",
+        "import subprocess,sys; subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)",
+        "python3", "-I", "/tmp/mb03-tool-fixture.py", path, Buffer.from(after).toString("base64"));
+    f.vm.runCommand.mockImplementation(async command => {
+        const prefix = command.sudo ? ["sudo", "-n", "--"] : [];
+        const cwd = command.cwd ?? "/";
+        const args = command.args ?? [];
+        const result = guest(cwd, ...prefix, command.cmd, ...args);
+        if (command.cmd !== "runuser" || args.includes("sandbox")) {
+            if (result.status !== 0) throw Error("Offline container command failed: " + result.stderr);
+            return {exitCode: 0, stdout: async () => result.stdout};
+        }
+        expect(result.status, result.stderr + result.stdout).toBe(0);
+        expect(run("cat", "/tmp/mb03-tool-receipt")).toBe("call_mb03_fixture");
+        // Vercel injects the lease header outside the VM. Exercise that boundary
+        // using an in-memory broker and the unmodified body from the actual CLI.
+        const origin = "https://broker.example.invalid";
+        const admin = "synthetic-admin-credential".repeat(2);
+        const upstream = vi.fn<typeof fetch>(async () => new Response("data: fixture\n\n", { headers: { "content-type": "text/event-stream" } }));
+        const broker = new CodexModelLeaseBroker({adminCredential: admin, openAiCredential: "synthetic-upstream-only",
+            modelOrigin: origin, model: f.policy.model}, upstream);
+        const grant = await broker.administer(new Request("https://admin.example.invalid/v1/codex/leases", {
+            method: "POST", headers: {authorization: `Bearer ${admin}`},
+            body: JSON.stringify({fence: f.binding.fence, bindingDigest: evidenceDigest(evidenceJson(f.binding)),
+                deadline: f.binding.deadline, audience: origin, permission: "responses:create"})
+        }));
+        expect(grant.status).toBe(201);
+        const issued: unknown = await grant.json();
+        if (!issued || typeof issued !== "object" || !("token" in issued) || typeof issued.token !== "string") {
+            throw new Error("Offline broker did not issue a lease token");
+        }
+        const body = run("cat", "/tmp/mb03-request-body");
+        const admitted = await broker.respond(new Request(origin + "/v1/responses", {
+            method: "POST", headers: {authorization: `Bearer ${issued.token}`}, body
+        }));
+        expect(admitted.status, "tool types supplied by CLI: " +
+            JSON.stringify(JSON.parse(body).tools?.map((tool: {type: string}) => tool.type))).toBe(200);
+        expect(upstream).toHaveBeenCalledOnce();
+        const forwarded = JSON.parse(String(upstream.mock.calls[0][1]?.body));
+        expect(forwarded).toMatchObject({model: "gpt-4.1-mini", stream: true, store: false});
+        expect(forwarded).not.toHaveProperty("reasoning");
+        expect(forwarded.include ?? []).not.toContain("reasoning.encrypted_content");
+        const binary = args.indexOf("/usr/local/bin/codex");
+        expect(binary).toBeGreaterThan(0);
+        const worker = [...prefix, command.cmd, ...args.slice(0, binary)];
+        expect(Number(guest(cwd, ...worker, "id", "-u").stdout.trim())).toBeGreaterThan(0);
+        expect(guest(cwd, ...worker, "sudo", "-n", "--", "id").status).toBe(1);
+        expect(guest(cwd, ...worker, "test", "-f", ".git").status).toBe(0);
+        expect(guest(cwd, ...worker, "test", "-w", ".git").status).toBe(1);
+        for (const directory of [".", ".agents", ".codex", ".aws"]) {
+            expect(guest(cwd, ...worker, "test", "-d", directory).status).toBe(0);
+            expect(guest(cwd, ...worker, "test", "-w", directory).status).toBe(1);
+        }
+        return {exitCode: 0, stdout: async () => ""};
+    });
+    await f.provider.provision(f.binding, f.signal);
+    const output = await f.provider.execute(f.binding, {title: "offline", rationale: "fixture"}, f.signal);
+    expect(output.files).toEqual([{path, contentBase64: Buffer.from(after).toString("base64")}]);
+    expect(f.vm.runCommand).toHaveBeenCalledTimes(4);
+}, 120_000);

@@ -5,6 +5,8 @@
  * No mission execution, Genesis access or Cloud Run resource creation.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { Readable } from "node:stream";
+import { once } from "node:events";
 import { readFileSync, lstatSync } from "node:fs";
 import { resolve } from "node:path";
 import { CodexModelLeaseBroker } from "../master-builder/codex-model-lease-broker";
@@ -46,6 +48,11 @@ function privateSecret(name: string, minimum: number): string {
 export function createStagingModelBrokerHandler(broker: CodexModelLeaseBroker, adminOrigin: string, modelOrigin: string) {
   if (adminOrigin === modelOrigin) throw Error("Distinct broker origins required");
   return async (req: IncomingMessage, res: ServerResponse) => {
+    const worker = new AbortController();
+    const onClose = () => {
+      if (!res.writableFinished) worker.abort();
+    };
+    res.once("close", onClose);
     try {
       // Never trust forwarded-host headers for origin selection.
       const host = req.headers.host?.toLowerCase();
@@ -68,7 +75,7 @@ export function createStagingModelBrokerHandler(broker: CodexModelLeaseBroker, a
       const request = new Request(`https://${host}${req.url}`, {
         method: "POST",
         headers: { authorization: req.headers.authorization ?? "", "content-type": req.headers["content-type"] ?? "" },
-        body: Buffer.concat(chunks),
+        body: Buffer.concat(chunks), signal: worker.signal,
       });
       const response = isAdmin ? await broker.administer(request) : await broker.respond(request);
       res.statusCode = response.status;
@@ -77,11 +84,30 @@ export function createStagingModelBrokerHandler(broker: CodexModelLeaseBroker, a
         if (value) res.setHeader(key, value);
       }
       res.setHeader("cache-control", "no-store");
-      res.end(Buffer.from(await response.arrayBuffer()));
+      if (response.body) {
+        const source = Readable.fromWeb(response.body, { signal: worker.signal });
+        let sentBytes = false;
+        for await (const chunk of source) {
+          if (!chunk.length) continue;
+          sentBytes = true;
+          if (!res.write(chunk)) await once(res, "drain", { signal: worker.signal });
+        }
+        if (!sentBytes && response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "text/event-stream") {
+          throw Error("Empty upstream event stream");
+        }
+        res.end();
+      } else {
+        res.end();
+      }
     } catch {
       // Fail closed without request, credential, or upstream body disclosure.
-      if (!res.headersSent) res.writeHead(502);
-      res.end();
+      if (res.headersSent) res.destroy();
+      else if (!res.destroyed) {
+        res.removeHeader("content-type");
+        res.writeHead(502, { "cache-control": "no-store" }).end();
+      }
+    } finally {
+      res.off("close", onClose);
     }
   };
 }
