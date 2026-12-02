@@ -406,7 +406,7 @@ jobs:
       !inputs.publish_image_source_sha && !inputs.readiness_manifest_sha256 &&
       inputs.writer_manifest_sha256 == 'fea4c7a857de010af1319553f74601a2001f245caee693a1dc86af186822189a' &&
       ((inputs.writer_action == 'promote-terminal-successor' && !inputs.writer_secret_version) ||
-       (inputs.writer_action == 'terminal-successor' && inputs.writer_secret_version == '10'))
+       (inputs.writer_action == 'terminal-successor' && inputs.writer_secret_version == '11'))
     runs-on: ubuntu-latest
     environment: pbos-genesis-staging
     timeout-minutes: 35
@@ -426,14 +426,22 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@v2
-      - name: Match protected publication to this commit and Linux image
+      - name: Verify protected controller publication and Linux image
         shell: bash
+        env:
+          ACTION: ${{ inputs.writer_action }}
         run: |
           set -euo pipefail
           [[ "$SUCCESSOR_IMAGE" =~ ^sha256:[a-f0-9]{64}$ ]]
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           repo=us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller
-          test "$(gcloud artifacts docker images describe "$repo:$GITHUB_SHA" --format='value(image_summary.digest)')" = "$SUCCESSOR_IMAGE"
+          publication_sha=$GITHUB_SHA
+          if [[ "$ACTION" == terminal-successor ]]; then
+            # The handoff runs at the reviewed workflow SHA. Generation 39 runs this earlier publication.
+            publication_sha=02ab46fc0990f465bb8097871ea882a1dede5268
+            test "$SUCCESSOR_IMAGE" = sha256:3ec93aa3684dbcc36973caf507fc80cebcc064584642dbf50fc0de1b98b12ee6
+          fi
+          test "$(gcloud artifacts docker images describe "$repo:$publication_sha" --format='value(image_summary.digest)')" = "$SUCCESSOR_IMAGE"
           gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
           docker buildx imagetools inspect --raw "$repo@$SUCCESSOR_IMAGE" > "$RUNNER_TEMP/manifest.json"
           if jq -e 'has("manifests")' "$RUNNER_TEMP/manifest.json" >/dev/null; then

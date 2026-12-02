@@ -64,14 +64,16 @@ def approved_step(bound, api=gh_json, now=time.time, *, job_name=None, step=STEP
     active = [s for s in steps if s["name"] == step and s["status"] == "in_progress"]
     if not active:
         return False
-    require(len(active) == 1 and -2 <= now() - timestamp(active[0]["started_at"]) < window,
-            "Insufficient protected handoff time remaining")
+    require(len(active) == 1, "Ambiguous protected handoff")
     require(any(s["name"] == baseline and s["conclusion"] == "success" for s in steps),
             "Staging preflight did not pass")
     reviews = api(base + "/approvals")
     require(any(r["user"]["login"] == "PlaybookNoReply" and r["state"] == "approved"
                 and any(e["name"] == "pbos-genesis-staging" for e in r["environments"]) for r in reviews),
             "Independent staging approval missing")
+    # Charge the time spent retrieving the review to the caller’s time budget.
+    require(-2 <= now() - timestamp(active[0]["started_at"]) < window,
+            "Insufficient protected handoff time remaining")
     return True
 
 

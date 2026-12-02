@@ -44,6 +44,12 @@ def github_preflight(token):
 
 
 class RecoveryCustody:
+    signer_timeout = 180
+    owner_timeout = 90
+    # Allow for the secret inventory, write, verification and handoff acknowledgement.
+    store_margin = 60
+    signing_budget = signer_timeout + owner_timeout + store_margin
+    issuance_budget = signing_budget + 120
     approval_version = h.APPROVAL_VERSION
     preview_mode = "--preview-plan-ready"
     sign_mode = "--recover-plan-ready"
@@ -66,8 +72,8 @@ class RecoveryCustody:
         self.stored = None
         self.add_sent = False
 
-    def approved(self, bound):
-        return h.approved(bound)
+    def approved(self, bound, reserve=0):
+        return h.approved(bound, reserve)
 
     def preflight(self):
         require(sys.stdin.isatty() and sys.stderr.isatty(), "Custodians need their interactive local terminal")
@@ -95,17 +101,20 @@ class RecoveryCustody:
         require(self.approved(bound) and timestamp(grant["expires_at"]) > time.time() + 900,
                 "Protected preflight or writer lifetime changed")
         access = writer.preflight_access_token()
-        require(self.approved(bound), "Protected handoff closed before signing")
+        require(self.approved(bound, reserve=self.signing_budget), "Too late to start signing")
         print("Writer scope and protected preflight passed. Viveca may now review the recovery signer.", flush=True)
         raw = subprocess.check_output([*SIGNER, self.sign_mode, "MB03-MISSION-001", "viveca-walton",
-                                       self.private, self.public], cwd=ROOT, timeout=180)
+                                       self.private, self.public], cwd=ROOT, timeout=self.signer_timeout)
         require(0 < len(raw) <= 8192, "Unexpected signer output")
         envelope = json.loads(raw)
         payload = self.check_envelope(envelope)
+        require(self.approved(bound, reserve=self.owner_timeout + self.store_margin)
+                and timestamp(payload["expiresAt"]) - time.time() >= 680 + self.owner_timeout + self.store_margin,
+                "Insufficient time for owner confirmation and approval storage")
         phrase = "EXECUTE " + payload["nonce"]
         print("Owner: authorize one submission for protected run " + bound["run"] + " by entering " + phrase,
               file=sys.stderr, flush=True)
-        require(select.select([sys.stdin], [], [], 90)[0] and sys.stdin.readline().strip() == phrase,
+        require(select.select([sys.stdin], [], [], self.owner_timeout)[0] and sys.stdin.readline().strip() == phrase,
                 "Owner did not confirm this nonce")
         require(timestamp(payload["expiresAt"]) >= time.time() + 680 and self.approved(bound),
                 "Handoff too late; do not submit")

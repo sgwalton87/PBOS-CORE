@@ -19,7 +19,7 @@ DECISION = "fea4c7a857de010af1319553f74601a2001f245caee693a1dc86af186822189a"
 NAME = "Mission 001 terminal successor"
 PRECHECK = "Verify successor controller and prior receipts"
 WAIT = "Await successor signature and owner nonce"
-WRITER, APPROVAL = "10", "4"
+WRITER, APPROVAL = "11", "4"
 
 
 def checksum(value):
@@ -39,8 +39,8 @@ def binding(run, sha, version, image):
             "controllerDigest": image, "generation": 39}
 
 
-def approved(bound):
-    return approved_step(bound, job_name=NAME, step=WAIT, baseline=PRECHECK, window=12 * 60)
+def approved(bound, reserve=0):
+    return approved_step(bound, job_name=NAME, step=WAIT, baseline=PRECHECK, window=12 * 60 - reserve)
 
 
 def check_job(job, generation, image):
