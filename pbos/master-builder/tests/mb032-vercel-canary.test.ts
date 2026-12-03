@@ -391,6 +391,31 @@ describe("independent replay anchor and narrow model leases", () => {
         await expect(issuer.issue(late, signal)).rejects.toThrow(/issuance failed/);
     });
 
+    it("grants the disposable target at most one upstream call even under concurrent worker requests", async () => {
+        const upstream = vi.fn<typeof fetch>(async () => new Response("synthetic response"));
+        const broker = new CodexModelLeaseBroker({ adminCredential, openAiCredential: "synthetic-upstream-credential",
+            modelOrigin, model: "reviewed-model" }, upstream);
+        const route: typeof fetch = async (url, init) => broker.administer(new Request(url, init));
+        const issuer = new HttpsModelLeaseIssuer(adminOrigin, modelOrigin, async () => adminCredential, route);
+        const original = makeBinding();
+        const binding = { ...original, mission: { ...original.mission, repository: "sgwalton87/mb03-staging-rehearsal" } };
+        const signal = new AbortController().signal;
+        const grant = await issuer.issue(binding, signal);
+        const respond = () => broker.respond(new Request(modelOrigin + "/v1/responses", { method: "POST",
+            headers: { authorization: "Bearer " + grant.token }, body: JSON.stringify({model: "reviewed-model"}) }));
+        const replies = await Promise.all([respond(), respond()]);
+        expect(replies.map(r => r.status).sort()).toEqual([200, 403]);
+        expect(upstream).toHaveBeenCalledOnce();
+        await issuer.revoke(binding, signal);
+        const older = new HttpsModelLeaseIssuer(adminOrigin, modelOrigin, async () => adminCredential, async (url, init) => {
+            const reply = await route(url, init);
+            const body = await reply.json();
+            delete body.maxResponses;
+            return Response.json(body, { status: reply.status });
+        });
+        await expect(older.issue({ ...binding, fence: randomUUID() }, signal)).rejects.toThrow("does not match");
+    });
+
     it("restores encrypted evidence identically and refuses tampered backups", () => {
         const root = realpathSync(mkdtempSync(join(tmpdir(), "mb032-backup-")));
         try {

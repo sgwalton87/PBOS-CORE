@@ -76,8 +76,9 @@ class RecoveryCustody:
     def approved(self, bound, reserve=0, *, return_deadline=False):
         return h.approved(bound, reserve, return_deadline=return_deadline)
 
-    def preflight(self):
-        require_passing_rehearsal()
+    def preflight(self, *, initial=True):
+        if initial:
+            require_passing_rehearsal()
         require(sys.stdin.isatty() and sys.stderr.isatty(), "Custodians need their interactive local terminal")
         for name in (self.private, self.public):
             path = Path(name)
@@ -99,7 +100,7 @@ class RecoveryCustody:
 
     def confirm(self, bound, grant, token):
         self.check_publication(token)
-        self.preflight()
+        self.preflight(initial=False)
         require(self.approved(bound) and timestamp(grant["expires_at"]) > time.time() + 900,
                 "Protected preflight or writer lifetime changed")
         access = writer.preflight_access_token()
@@ -164,8 +165,8 @@ class TerminalCustody(RecoveryCustody):
         self.approved = successor.approved
         self.approval_version = successor.APPROVAL
 
-    def preflight(self):
-        super().preflight()
+    def preflight(self, *, initial=True):
+        super().preflight(initial=initial)
         self.flow.inspect_before_signing(self.image)
         self.flow.require_unused_slot()
 

@@ -76,3 +76,25 @@ class RehearsalGateTest(unittest.TestCase):
                 patch.object(custody.subprocess, "check_output") as signer, self.assertRaisesRegex(gate.HandoffError, "brokerRevision"):
             c.confirm({}, {"expires_at": "2099-12-01T00:00:00Z"}, "fixture")
         signer.assert_not_called()
+
+    def test_independent_github_readback_checks_actual_workflow_checkout_and_unique_draft(self):
+        receipt = copy.deepcopy(self.receipt)
+        receipt["observedContract"]["repositoryId"] = str(gate.FIXTURE_ID)
+        receipt["missionContract"]["repositoryId"] = "1273877600"
+        receipt.update(ciRunId=10, draftNumber=1)
+        repo = {"id": gate.FIXTURE_ID}
+        head, branch = receipt["draftHead"], "pbos/mission-MB03-MISSION-001"
+        pr = {"number": 1, "draft": True, "state": "open", "head": {"repo": repo, "sha": head, "ref": branch},
+              "base": {"repo": repo, "sha": gate.FIXTURE_BASE}}
+        run = {"id": 10, "repository": repo, "event": "workflow_dispatch", "workflow_id": 439358392,
+               "path": gate.CI_FILE, "head_sha": head, "head_branch": branch, "status": "completed",
+               "conclusion": "success", "run_attempt": 1}
+        jobs = {"total_count": 1, "jobs": [{"name": "Verify exact disposable proposal", "conclusion": "success"}]}
+        evidence = [repo, [pr], run, {"sha": gate.CI_BLOB}, jobs]
+        gate.verify_github(receipt, Mock(side_effect=evidence))
+        for index, value in ((1, [pr, pr]), (2, dict(run, head_sha="b"*40)), (3, {"sha": "b"*40}),
+                             (4, {"total_count": 0, "jobs": []})):
+            altered = list(evidence)
+            altered[index] = value
+            with self.subTest(index=index), self.assertRaises(gate.HandoffError):
+                gate.verify_github(receipt, Mock(side_effect=altered))

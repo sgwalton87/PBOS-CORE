@@ -131,6 +131,39 @@ def check(packet, review, current, now):
         require(expected[field] == current[field], f"Rehearsal deployment changed: {field}")
 
 
+FIXTURE_REPO = "sgwalton87/mb03-staging-rehearsal"
+FIXTURE_ID = 1481857849
+FIXTURE_BASE = "9546f69fc79905f636958fd6f6d96b0a1925bd1a"
+CI_FILE = ".github/workflows/verify-disposable-edit.yml"
+CI_BLOB = "b2db3c1392c64390930542ee684094765ab73984"
+
+
+def verify_github(receipt, api=gh_json):
+    head = receipt["draftHead"]
+    run_id = receipt["ciRunId"]
+    require(type(run_id) is int and run_id > 0 and receipt["observedContract"]["repositoryId"] == str(FIXTURE_ID)
+            and receipt["missionContract"]["repositoryId"] == "1273877600", "GitHub rehearsal target mismatch")
+    root = f"repos/{FIXTURE_REPO}"
+    require(api(root)["id"] == FIXTURE_ID, "Disposable GitHub repository identity changed")
+    branch = "pbos/mission-MB03-MISSION-001"
+    drafts = api(root + "/pulls?state=all&base=main&head=sgwalton87%3Apbos%2Fmission-MB03-MISSION-001&per_page=2")
+    require(len(drafts) == 1, "Expected exactly one disposable proposal")
+    pr, = drafts
+    require(pr["number"] == receipt["draftNumber"] and pr["draft"] is True and pr["state"] == "open"
+            and pr["head"]["repo"]["id"] == pr["base"]["repo"]["id"] == FIXTURE_ID
+            and pr["base"]["sha"] == FIXTURE_BASE and pr["head"]["sha"] == head and pr["head"]["ref"] == branch,
+            "Disposable draft lineage changed")
+    run = api(f"{root}/actions/runs/{run_id}")
+    require(run["id"] == run_id and run["repository"]["id"] == FIXTURE_ID and run["event"] == "workflow_dispatch"
+            and run["workflow_id"] == 439358392 and run["path"] == CI_FILE and run["head_sha"] == head
+            and run["head_branch"] == branch and run["status"] == "completed" and run["conclusion"] == "success"
+            and type(run["run_attempt"]) is int and run["run_attempt"] > 0, "Disposable exact-head CI mismatch")
+    require(api(f"{root}/contents/{CI_FILE}?ref={head}")["sha"] == CI_BLOB, "Disposable checkout workflow changed")
+    jobs = api(f"{root}/actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs")
+    require(jobs["total_count"] == len(jobs["jobs"]) == 1 and jobs["jobs"][0]["name"] == "Verify exact disposable proposal"
+            and jobs["jobs"][0]["conclusion"] == "success", "Missing exact checkout verification job")
+
+
 def require_passing_rehearsal():
     try:
         packet = load_packet()
@@ -138,6 +171,8 @@ def require_passing_rehearsal():
         require(type(number) is int and number > 0, "Missing independent rehearsal review ID")
         review = gh_json(f"repos/{REPO}/issues/comments/{number}")
         check(packet, review, deployment(), time.time())
+        verify_github(packet["receipt"])
+        require(time.time() < timestamp(packet["receipt"]["expiresAt"]), "Rehearsal receipt expired during verification")
     except HandoffError:
         raise
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
