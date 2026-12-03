@@ -468,29 +468,38 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
         const upstream = vi.fn<typeof fetch>(async () => new Response("data: fixture\n\n", { headers: { "content-type": "text/event-stream" } }));
         const broker = new CodexModelLeaseBroker({adminCredential: admin, openAiCredential: "synthetic-upstream-only",
             modelOrigin: origin, model: f.policy.model}, upstream);
-        const grant = await broker.administer(new Request("https://admin.example.invalid/v1/codex/leases", {
-            method: "POST", headers: {authorization: `Bearer ${admin}`},
-            body: JSON.stringify({fence: f.binding.fence, bindingDigest: evidenceDigest(evidenceJson(f.binding)),
-                deadline: f.binding.deadline, audience: origin, permission: "responses:create", maxResponses: 1})
+        const issueToken = async (binding: RemoteWorkerBinding) => {
+            const grant = await broker.administer(new Request("https://admin.example.invalid/v1/codex/leases", {
+                method: "POST", headers: {authorization: `Bearer ${admin}`},
+                body: JSON.stringify({fence: binding.fence, bindingDigest: evidenceDigest(evidenceJson(binding)),
+                    deadline: binding.deadline, audience: origin, permission: "responses:create", maxResponses: 1})
+            }));
+            expect(grant.status).toBe(201);
+            const issued: unknown = await grant.json();
+            if (!issued || typeof issued !== "object" || !("token" in issued) || typeof issued.token !== "string" ||
+                !("maxResponses" in issued) || issued.maxResponses !== 1) {
+                throw new Error("Offline broker did not issue a one-response lease");
+            }
+            return issued.token;
+        };
+        const respond = (token: string, body: string) => broker.respond(new Request(origin + "/v1/responses", {
+            method: "POST", headers: {authorization: `Bearer ${token}`}, body
         }));
-        expect(grant.status).toBe(201);
-        const issued: unknown = await grant.json();
-        if (!issued || typeof issued !== "object" || !("token" in issued) || typeof issued.token !== "string" ||
-            !("maxResponses" in issued) || issued.maxResponses !== 1) {
-            throw new Error("Offline broker did not issue a one-response lease");
-        }
-        const respond = (body: string) => broker.respond(new Request(origin + "/v1/responses", {
-            method: "POST", headers: {authorization: `Bearer ${issued.token}`}, body
-        }));
+        const token = await issueToken(f.binding);
         const body = run("cat", "/tmp/mb03-request-body");
-        const admitted = await respond(body);
+        const admitted = await respond(token, body);
         expect(admitted.status, "tool types supplied by CLI: " +
             JSON.stringify(JSON.parse(body).tools?.map((tool: {type: string}) => tool.type))).toBe(200);
         const toolOutput = run("cat", "/tmp/mb03-tool-output-request-body");
         expect(JSON.parse(toolOutput).input).toContainEqual(expect.objectContaining({call_id: "call_mb03_fixture",
             type: expect.stringMatching(/^(custom_tool_call_output|function_call_output)$/)}));
-        expect((await respond(toolOutput)).status).toBe(403);
+        expect((await respond(token, toolOutput)).status).toBe(403);
         expect(upstream).toHaveBeenCalledOnce();
+        // A fresh synthetic lease admits the same follow-up, isolating quota
+        // exhaustion from a model, tool, or body-format rejection.
+        const control = await issueToken({ ...f.binding, fence: randomUUID() });
+        expect((await respond(control, toolOutput)).status).toBe(200);
+        expect(upstream).toHaveBeenCalledTimes(2);
         const forwarded = JSON.parse(String(upstream.mock.calls[0][1]?.body));
         expect(forwarded).toMatchObject({model: "gpt-4.1-mini", stream: true, store: false});
         expect(forwarded).not.toHaveProperty("reasoning");
