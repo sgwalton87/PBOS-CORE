@@ -4,7 +4,7 @@
  */
 import type { FencedPrInput, GithubDraftReference, GitHubPrApi } from "./fenced-playbook-pr-executor";
 import { createFencedRehearsalPr, rehearsalBase, rehearsalRepository } from "./fenced-playbook-pr-executor";
-import type { HostedExecutionLease } from "./hosted-approved-mission";
+import { withRehearsalPublisherFence, type HostedExecutionLease, type RehearsalWorkerFence } from "./hosted-approved-mission";
 import { verifyRehearsalWorkerOutput, type RehearsalPublicationContext } from "./rehearsal-worker-output";
 type Json = Record<string,unknown>;
 export class GitHubAppPlaybookPrApi implements GitHubPrApi {
@@ -21,7 +21,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
 
   /** The fixture client is never returned. This operation accepts only the reviewed test bytes.
    * A subsequent call may adopt a draft only for the same recorded execution and worker receipt. */
-  static async publishRehearsalOutput(raw: string, requiredUntil: string, lease: HostedExecutionLease,
+  static async publishRehearsalOutput(raw: string, requiredUntil: string, authority: HostedExecutionLease | RehearsalWorkerFence,
     current: (lease: HostedExecutionLease) => Promise<boolean>, context: RehearsalPublicationContext,
     checkpoint: Buffer, workerArchive: Buffer, operation: "publish" | "reconcile", request: typeof fetch = fetch) {
     const { execution, writerBotId } = context;
@@ -31,21 +31,33 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
       throw Error("Disposable publication evidence identity invalid.");
     }
     // A later lease holder can inspect the original draft, but only the worker's owner can publish it.
-    if (operation === "publish" && context.binding.fence !== lease.ownerId) {
+    if (operation === "reconcile" && "workerLease" in authority) {
+      throw Error("Reconciliation requires the disposable repository lease.");
+    }
+    if (operation === "publish" && (!("workerLease" in authority) || context.binding.fence !== authority.workerLease.ownerId)) {
       throw Error("Disposable worker and publisher lease owners differ.");
     }
     const output = verifyRehearsalWorkerOutput(context, checkpoint, workerArchive);
-    const client = await this.fromGrant(raw, requiredUntil, rehearsalRepository, 1481857849, request);
+    const deadline = Date.parse(requiredUntil);
+    if (!(deadline > Date.now())) throw Error("RECOVERY_WRITER_GRANT");
     const body = `Disposable rehearsal execution ${execution}\nWorker evidence SHA-256 ${output.workerEvidenceSha256}`;
-    client.rehearsalDraft = { body, writerBotId };
-    const guard = async (fence: HostedExecutionLease) => await current(fence) && Date.now() < Date.parse(requiredUntil);
-    const draft = await createFencedRehearsalPr(client, lease, guard, {
-      repository: rehearsalRepository, baseSha: rehearsalBase, missionId: "MB03-MISSION-001",
-      branch: "pbos/mission-MB03-MISSION-001", path: "docs/pbos-missions/MB03-MISSION-001.md",
-      content: output.content, title: "Review disposable Mission 001 edit", body
-    }, operation);
-    if (!await guard(lease)) throw Error("Disposable publication authority expired or lost; reconcile the draft.");
-    return draft;
+    const publish = async (lease: HostedExecutionLease, isCurrent: typeof current) => {
+      const guard = async (fence: HostedExecutionLease) => await isCurrent(fence) && Date.now() < deadline;
+      if (!await guard(lease)) throw Error("Fenced lease lost or publication authority expired.");
+      const client = await this.fromGrant(raw, requiredUntil, rehearsalRepository, 1481857849, request);
+      client.rehearsalDraft = { body, writerBotId };
+      const draft = await createFencedRehearsalPr(client, lease, guard, {
+        repository: rehearsalRepository, baseSha: rehearsalBase, missionId: "MB03-MISSION-001",
+        branch: "pbos/mission-MB03-MISSION-001", path: "docs/pbos-missions/MB03-MISSION-001.md",
+        content: output.content, title: "Review disposable Mission 001 edit", body
+      }, operation);
+      if (!await guard(lease)) throw Error("Disposable publication authority expired or lost; reconcile the draft.");
+      return draft;
+    };
+    if ("workerLease" in authority) {
+      return withRehearsalPublisherFence(authority, current, publish);
+    }
+    return publish(authority, current);
   }
 
   private static async fromGrant(raw: string, requiredUntil: string, repository: FencedPrInput["repository"],

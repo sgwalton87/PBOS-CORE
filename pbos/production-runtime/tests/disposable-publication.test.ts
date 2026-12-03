@@ -1,5 +1,6 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import type { HostedExecutionLease } from "../hosted-approved-mission";
 import { GitHubAppPlaybookPrApi } from "../github-app-playbook-pr-api";
 import { rehearsalBase, rehearsalRepository } from "../fenced-playbook-pr-executor";
 
@@ -104,11 +105,83 @@ function provider(loseCreateResponse = true) {
     return {request, writes};
 }
 
+// The issuing host checks its original worker lease. GitHub uses a separate repository row.
+function runWithFixtureLeases(raw: string, until: string, destination: HostedExecutionLease,
+    current: (lease: HostedExecutionLease) => Promise<boolean>, context: ReturnType<typeof workerResult>["context"],
+    checkpoint: Buffer, archive: Buffer, operation: "publish" | "reconcile", request: typeof fetch) {
+    if (operation === "reconcile") return GitHubAppPlaybookPrApi.publishRehearsalOutput(
+        raw, until, destination, current, context, checkpoint, archive, operation, request);
+    const workerLease = {...destination, resource: "pbos:mission:sgwalton87/playbook-platform:MB03-MISSION-001"};
+    return GitHubAppPlaybookPrApi.publishRehearsalOutput(raw, until, {
+        workerLease, publisherLeases: {
+            acquireFencedLease: async () => destination, assertFencedLease: current,
+            renewFencedLease: current, releaseFencedLease: async () => {}
+        }
+    }, current, context, checkpoint, archive, operation, request);
+}
+
 describe("isolated Mission 001 publication", () => {
+    it("publishes from the checkpoint owner's live source fence with a separately acquired destination lease", async () => {
+        const {context, checkpoint, archive} = workerResult();
+        const {request, writes} = provider(false);
+        const source = {...lease, resource: "pbos:mission:sgwalton87/playbook-platform:MB03-MISSION-001"};
+        const destination = {...lease, fencingToken: 7n};
+        const store = {
+            acquireFencedLease: vi.fn(async (resource: string, owner: string) => {
+                expect([resource, owner]).toEqual([lease.resource, source.ownerId]);
+                return destination;
+            }),
+            assertFencedLease: vi.fn(async (candidate: HostedExecutionLease) => candidate === source || candidate === destination),
+            renewFencedLease: vi.fn(async (candidate: HostedExecutionLease) => candidate === destination),
+            releaseFencedLease: vi.fn(async () => {})
+        };
+        const current = vi.fn(async (candidate: HostedExecutionLease) => candidate === source);
+        const result = await GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(),
+            {workerLease: source, publisherLeases: store}, current, context, checkpoint, archive, "publish", request);
+        expect(result.number).toBe(7);
+        expect(writes).toHaveLength(3);
+        expect(current).toHaveBeenCalledWith(source);
+        expect(store.assertFencedLease).toHaveBeenCalledWith(destination);
+        expect(store.releaseFencedLease).toHaveBeenCalledExactlyOnceWith(destination);
+    });
+
+    it.each(["source lost", "destination lost", "destination busy", "different store", "wrong source"] as const)(
+        "refuses or stops writes when %s", async condition => {
+            const {context, checkpoint, archive} = workerResult();
+            const {request, writes} = provider(false);
+            const source = {...lease, resource: condition === "wrong source" ? lease.resource :
+                "pbos:mission:sgwalton87/playbook-platform:MB03-MISSION-001"};
+            const current = async (candidate: HostedExecutionLease) => candidate === source &&
+                !(condition === "source lost" && writes.length > 0);
+            const store = {
+                acquireFencedLease: vi.fn(async () => condition === "destination busy" ? null : lease),
+                assertFencedLease: async (candidate: HostedExecutionLease) => candidate === source
+                    ? condition !== "different store"
+                    : candidate === lease && !(condition === "destination lost" && writes.length > 0),
+                renewFencedLease: async () => true,
+                releaseFencedLease: vi.fn(async () => {})
+            };
+            await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(),
+                {workerLease: source, publisherLeases: store}, current, context, checkpoint, archive, "publish", request))
+                .rejects.toThrow(/lease/i);
+            const lostAfterCreate = condition === "source lost" || condition === "destination lost";
+            expect(writes).toEqual(lostAfterCreate ? ["POST /repos/" + rehearsalRepository + "/git/refs"] : []);
+            expect(store.releaseFencedLease).toHaveBeenCalledTimes(lostAfterCreate ? 1 : 0);
+            expect(store.acquireFencedLease).toHaveBeenCalledTimes(lostAfterCreate || condition === "destination busy" ? 1 : 0);
+        });
+
+    it("refuses new publication using only the destination fence", async () => {
+        const {context, checkpoint, archive} = workerResult();
+        const request = vi.fn(async () => { throw Error("unexpected GitHub call"); });
+        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), lease, async () => true,
+            context, checkpoint, archive, "publish", request)).rejects.toThrow(/lease owners/);
+        expect(request).not.toHaveBeenCalled();
+    });
+
     it("rejects signed worker evidence from another Playbook commit before any GitHub request", async () => {
         const {context, checkpoint, archive} = workerResult("a".repeat(40));
         const request = vi.fn(async () => { throw Error("unexpected GitHub request"); });
-        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), lease, async () => true,
+        await expect(runWithFixtureLeases(grant(), until(), lease, async () => true,
             context, checkpoint, archive, "publish", request)).rejects.toThrow(/source revision/);
         expect(request).not.toHaveBeenCalled();
     });
@@ -117,7 +190,7 @@ describe("isolated Mission 001 publication", () => {
         const {context, checkpoint, archive} = workerResult();
         const execution = context.execution.replaceAll("playbook-rehearsal", "playbook-readiness");
         const request = vi.fn(async () => { throw Error("unexpected GitHub request"); });
-        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), lease, async () => true,
+        await expect(runWithFixtureLeases(grant(), until(), lease, async () => true,
             {...context, execution}, checkpoint, archive, operation, request)).rejects.toThrow(/evidence identity/);
         expect(request).not.toHaveBeenCalled();
     });
@@ -129,7 +202,7 @@ describe("isolated Mission 001 publication", () => {
             new URL(String(url)).pathname.endsWith("/git/commits/" + head)
                 ? Response.json({sha: head, tree: {sha: "d".repeat(40)}})
                 : request(url, options);
-        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), lease, async () => true,
+        await expect(runWithFixtureLeases(grant(), until(), lease, async () => true,
             context, checkpoint, archive, "publish", changedTree)).rejects.toThrow(/TREE_DRIFT/);
         expect(writes).toEqual(["POST /repos/" + rehearsalRepository + "/git/refs", "POST /graphql"]);
     });
@@ -141,7 +214,7 @@ describe("isolated Mission 001 publication", () => {
             writes.includes("POST /graphql") && new URL(String(url)).pathname.endsWith("/git/ref/heads/main")
                 ? Response.json({object: {sha: "d".repeat(40)}})
                 : request(url, options);
-        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), lease, async () => true,
+        await expect(runWithFixtureLeases(grant(), until(), lease, async () => true,
             context, checkpoint, archive, "publish", advancedBase)).rejects.toThrow(/main advanced/);
         expect(writes).toEqual(["POST /repos/" + rehearsalRepository + "/git/refs", "POST /graphql"]);
     });
@@ -149,7 +222,7 @@ describe("isolated Mission 001 publication", () => {
     it("returns the acknowledged draft and reads back the same head without a second write", async () => {
         const {request, writes} = provider(false);
         const {context, checkpoint, archive} = workerResult();
-        const run = (operation: "publish" | "reconcile") => GitHubAppPlaybookPrApi.publishRehearsalOutput(
+        const run = (operation: "publish" | "reconcile") => runWithFixtureLeases(
             grant(), until(), lease, async () => true, context, checkpoint, archive, operation, request);
         const first = await run("publish");
         expect(first).toMatchObject({number: 7, headSha: head, baseSha: rehearsalBase});
@@ -162,7 +235,7 @@ describe("isolated Mission 001 publication", () => {
         const {request,writes} = provider();
         const {context, checkpoint, archive} = workerResult();
         const call = (op: "publish" | "reconcile", fields = context) =>
-            GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(),until(),lease,async () => true,fields,checkpoint,archive,op,request);
+            runWithFixtureLeases(grant(),until(),lease,async () => true,fields,checkpoint,archive,op,request);
         await expect(call("reconcile")).rejects.toThrow(/absent/);
         expect(writes).toEqual([]);
         await expect(call("publish")).rejects.toThrow("lost create acknowledgment");
@@ -181,9 +254,9 @@ describe("isolated Mission 001 publication", () => {
         const real = JSON.parse(grant());
         real.repositories = [{id:1273877600, full_name:"sgwalton87/playbook-platform"}];
         await expect(GitHubAppPlaybookPrApi.fromRecoveryWriterGrant(grant(),until(),request)).rejects.toThrow("RECOVERY_WRITER_GRANT");
-        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(JSON.stringify(real),until(),lease,async()=>true,context,checkpoint,archive,"publish",request))
+        await expect(runWithFixtureLeases(JSON.stringify(real),until(),lease,async()=>true,context,checkpoint,archive,"publish",request))
             .rejects.toThrow("RECOVERY_WRITER_GRANT");
-        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(),until(),lease,async()=>false,context,checkpoint,archive,"publish",request))
+        await expect(runWithFixtureLeases(grant(),until(),lease,async()=>false,context,checkpoint,archive,"publish",request))
             .rejects.toThrow(/lease lost/);
         expect(writes).toEqual([]);
     });
@@ -201,7 +274,7 @@ describe("isolated Mission 001 publication", () => {
             }
             return request(url, options);
         };
-        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), lease, async () => true,
+        await expect(runWithFixtureLeases(grant(), until(), lease, async () => true,
             context, checkpoint, archive, "publish", inspect)).rejects.toThrow(/draft PR lineage/);
         expect(writes).toEqual([]);
     });
@@ -211,7 +284,7 @@ describe("isolated Mission 001 publication", () => {
         let calls = 0;
         const anotherLease = {...lease, ownerId: "replacement-owner", fencingToken: 2n};
         const forbidden = async () => { calls++; throw Error("unexpected GitHub call"); };
-        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), anotherLease, async () => true,
+        await expect(runWithFixtureLeases(grant(), until(), anotherLease, async () => true,
             context, checkpoint, archive, "publish", forbidden)).rejects.toThrow("worker and publisher lease owners differ");
         expect(calls).toBe(0);
     });
@@ -219,13 +292,13 @@ describe("isolated Mission 001 publication", () => {
     it("stops after branch creation when authority is revoked and reconciles the partial result read-only", async () => {
         const {context, checkpoint, archive} = workerResult();
         const {request, writes} = provider();
-        const publish = () => GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), lease,
+        const publish = () => runWithFixtureLeases(grant(), until(), lease,
             async () => writes.length === 0, context, checkpoint, archive, "publish", request);
         await expect(publish()).rejects.toThrow(/lease lost/);
         const branchWrite = ["POST /repos/" + rehearsalRepository + "/git/refs"];
         expect(writes).toEqual(branchWrite);
         const replacement = {...lease, ownerId: "reconciliation-owner", fencingToken: 2n};
-        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), replacement, async () => true,
+        await expect(runWithFixtureLeases(grant(), until(), replacement, async () => true,
             context, checkpoint, archive, "reconcile", request)).rejects.toThrow(/draft absent/);
         expect(writes).toEqual(branchWrite);
     });
@@ -235,7 +308,7 @@ describe("isolated Mission 001 publication", () => {
         let calls = 0;
         const forbidden = async () => { calls++; throw Error("unexpected network call"); };
         const attempt = (ctx = context, bytes = checkpoint, stored = archive) =>
-            GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), lease, async () => true, ctx, bytes, stored, "publish", forbidden);
+            runWithFixtureLeases(grant(), until(), lease, async () => true, ctx, bytes, stored, "publish", forbidden);
         await expect(attempt({...context, executionAttemptNonce: "other"})).rejects.toThrow(/binding/);
         await expect(attempt({...context, binding: {...context.binding, fence: "different"}})).rejects.toThrow(/lease owners differ/);
         await expect(attempt({...context, executionStartedAt: Date.now() + 1000})).rejects.toThrow(/window/);

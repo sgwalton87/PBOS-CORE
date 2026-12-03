@@ -5,6 +5,8 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { ProductionMissionRunner, ProductionMissionRequest, ProductionMissionExecutor, ProductionMissionSequence } from "./production-mission-runner";
+import { rehearsalRepository } from "./fenced-playbook-pr-executor";
+import { PLAYBOOK_REMOTE_REPOSITORY } from "../master-builder/playbook-remote-mission";
 import { MissionQueueItem } from "./contracts";
 import { HostedMissionScope, SignedHostedMissionApproval, verifyHostedMissionApproval } from "./hosted-signed-mission-approval";
 
@@ -80,7 +82,33 @@ export async function runHostedApprovedMission(
 
 export async function withHostedFence<T>(resource: string, dependencies: HostedExecutionDependencies,
   work: (lease: HostedExecutionLease, assertCurrent: HostedExecutionDependencies["assertFencedLease"]) => Promise<T>): Promise<T> {
-  const owner = randomUUID();
+  return withOwnedFence(resource, randomUUID(), dependencies, work);
+}
+
+type LeaseStore = Pick<HostedExecutionDependencies,
+  "acquireFencedLease" | "assertFencedLease" | "releaseFencedLease" | "renewFencedLease">;
+type CurrentLease = HostedExecutionDependencies["assertFencedLease"];
+export interface RehearsalWorkerFence {
+  readonly workerLease: HostedExecutionLease;
+  readonly publisherLeases: LeaseStore;
+}
+
+/** The rehearsal host supplies its isolated store and the active worker heartbeat.
+ * Acquire a distinct durable row for the disposable repository under that same worker owner. */
+export async function withRehearsalPublisherFence<T>(
+  source: RehearsalWorkerFence, current: CurrentLease,
+  work: (lease: HostedExecutionLease, assertCurrent: CurrentLease) => Promise<T>
+): Promise<T> {
+  const worker = source.workerLease;
+  if (worker.resource !== `pbos:mission:${PLAYBOOK_REMOTE_REPOSITORY}:MB03-MISSION-001` ||
+      worker.fencingToken < 1n || !await current(worker) || !await source.publisherLeases.assertFencedLease(worker)) throw Error("Disposable worker lease lost or out of scope.");
+  return withOwnedFence(`pbos:mission:${rehearsalRepository}:MB03-MISSION-001`, worker.ownerId,
+    source.publisherLeases, (destination, currentDestination) =>
+      work(destination, async candidate => await current(worker) && await currentDestination(candidate)));
+}
+
+async function withOwnedFence<T>(resource: string, owner: string, dependencies: LeaseStore,
+  work: (lease: HostedExecutionLease, assertCurrent: CurrentLease) => Promise<T>): Promise<T> {
   const lease = await dependencies.acquireFencedLease(resource, owner);
   if (!lease || lease.resource !== resource || lease.ownerId !== owner || lease.fencingToken < 1n) {
     throw new Error("Durable fenced execution lease unavailable.");
