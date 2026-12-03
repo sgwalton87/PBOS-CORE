@@ -8,6 +8,7 @@ import {
 } from "../playbook-remote-mission";
 import type { PlaybookMb03MissionId, PlaybookRemoteTarget } from "../playbook-remote-mission";
 import { CodexModelLeaseBroker } from "../codex-model-lease-broker";
+import { HttpsModelLeaseIssuer } from "../remote-model-credential";
 import { SandboxCreateError, VercelPlaybookProvider, probeWorkerEdit, rehearsalWorker } from "../vercel-remote-provider";
 import { fixtureDispatchBucket } from "./fixture-dispatch-journal";
 import { evidenceDigest, evidenceJson, requireRemoteSignature } from "../remote-attestation";
@@ -22,7 +23,9 @@ function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001", imageTest?
     sourceSha: string; before: string; codexBinaryDigest: string; modelOrigin: string;
 }) {
     const target: PlaybookRemoteTarget = { missionId, before: imageTest?.before ?? before, after };
-    const mission = createRemotePlaybookMission(imageTest?.sourceSha ?? sourceSha, "playbook-worker", "staging-fixture", "attempt-fixture", target);
+    const attemptId = imageTest ? randomUUID() : "attempt-fixture";
+    const stateNamespace = imageTest ? "mb03-rehearsal-" + attemptId : "staging-fixture";
+    const mission = createRemotePlaybookMission(imageTest?.sourceSha ?? sourceSha, "playbook-worker", stateNamespace, attemptId, target);
     const binding: RemoteWorkerBinding = {
         authorityId: randomUUID(), fence: randomUUID(), approvalDigest: "b".repeat(64),
         deadline: new Date(Date.now() + 60_000).toISOString(), mission
@@ -461,49 +464,36 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
         }
         expect(result.status, result.stderr + result.stdout).toBe(0);
         expect(run("cat", "/tmp/mb03-tool-receipt")).toBe("call_mb03_fixture");
-        // Replay both actual CLI requests through the broker with the disposable
-        // one-response limit. Vercel normally injects the lease header outside the VM.
+        // Replay both actual CLI requests with one two-response rehearsal lease.
+        // Vercel normally injects the lease header outside the VM.
         const origin = "https://broker.example.invalid";
         const admin = "synthetic-admin-credential".repeat(2);
         const upstream = vi.fn<typeof fetch>(async () => new Response("data: fixture\n\n", { headers: { "content-type": "text/event-stream" } }));
         const broker = new CodexModelLeaseBroker({adminCredential: admin, openAiCredential: "synthetic-upstream-only",
             modelOrigin: origin, model: f.policy.model}, upstream);
-        const issueToken = async (binding: RemoteWorkerBinding) => {
-            const grant = await broker.administer(new Request("https://admin.example.invalid/v1/codex/leases", {
-                method: "POST", headers: {authorization: `Bearer ${admin}`},
-                body: JSON.stringify({fence: binding.fence, bindingDigest: evidenceDigest(evidenceJson(binding)),
-                    deadline: binding.deadline, audience: origin, permission: "responses:create", maxResponses: 1})
-            }));
-            expect(grant.status).toBe(201);
-            const issued: unknown = await grant.json();
-            if (!issued || typeof issued !== "object" || !("token" in issued) || typeof issued.token !== "string" ||
-                !("maxResponses" in issued) || issued.maxResponses !== 1) {
-                throw new Error("Offline broker did not issue a one-response lease");
-            }
-            return issued.token;
-        };
-        const respond = (token: string, body: string) => broker.respond(new Request(origin + "/v1/responses", {
-            method: "POST", headers: {authorization: `Bearer ${token}`}, body
+        const issuer = new HttpsModelLeaseIssuer("https://admin.example.invalid", origin, async () => admin,
+            async (input, init) => broker.administer(new Request(input, init))).forRehearsal();
+        const lease = await issuer.issue(f.binding, f.signal);
+        const respond = (body: string) => broker.respond(new Request(origin + "/v1/responses", {
+            method: "POST", headers: {authorization: `Bearer ${lease.token}`}, body
         }));
-        const token = await issueToken(f.binding);
         const body = run("cat", "/tmp/mb03-request-body");
-        const admitted = await respond(token, body);
+        const admitted = await respond(body);
         expect(admitted.status, "tool types supplied by CLI: " +
             JSON.stringify(JSON.parse(body).tools?.map((tool: {type: string}) => tool.type))).toBe(200);
         const toolOutput = run("cat", "/tmp/mb03-tool-output-request-body");
         expect(JSON.parse(toolOutput).input).toContainEqual(expect.objectContaining({call_id: "call_mb03_fixture",
             type: expect.stringMatching(/^(custom_tool_call_output|function_call_output)$/)}));
-        expect((await respond(token, toolOutput)).status).toBe(403);
-        expect(upstream).toHaveBeenCalledOnce();
-        // A fresh synthetic lease admits the same follow-up, isolating quota
-        // exhaustion from a model, tool, or body-format rejection.
-        const control = await issueToken({ ...f.binding, fence: randomUUID() });
-        expect((await respond(control, toolOutput)).status).toBe(200);
+        expect((await respond(toolOutput)).status).toBe(200);
+        expect((await respond(toolOutput)).status).toBe(403);
         expect(upstream).toHaveBeenCalledTimes(2);
-        const forwarded = JSON.parse(String(upstream.mock.calls[0][1]?.body));
-        expect(forwarded).toMatchObject({model: "gpt-4.1-mini", stream: true, store: false});
-        expect(forwarded).not.toHaveProperty("reasoning");
-        expect(forwarded.include ?? []).not.toContain("reasoning.encrypted_content");
+        for (const [, init] of upstream.mock.calls) {
+            const forwarded = JSON.parse(String(init?.body));
+            expect(forwarded).toMatchObject({model: "gpt-4.1-mini", stream: true, store: false});
+            expect(forwarded).not.toHaveProperty("reasoning");
+            expect(forwarded.include ?? []).not.toContain("reasoning.encrypted_content");
+        }
+        await issuer.revoke(f.binding, f.signal);
         const binary = args.indexOf("/usr/local/bin/codex");
         expect(binary).toBeGreaterThan(0);
         const worker = [...prefix, command.cmd, ...args.slice(0, binary)];
