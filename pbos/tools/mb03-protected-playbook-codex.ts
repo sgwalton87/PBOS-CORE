@@ -26,12 +26,10 @@ import type { NeonLeaseSql } from "../production-runtime/neon-fenced-lease-provi
 import {
     executeHostedPlaybookCodexMission, executeHostedPlaybookCodexRehearsal, recoverHostedPlaybookCodexMission
 } from "../production-runtime/hosted-playbook-codex-composition";
-import { verifyHostedRehearsalApproval, type PlanReadyRecoveryAuthorization,
-    type SignedHostedRehearsalApproval } from "../production-runtime/hosted-signed-mission-approval";
+import type { PlanReadyRecoveryAuthorization } from "../production-runtime/hosted-signed-mission-approval";
 import { inspectHostedPlanReady, interruptedPlan, prepareHostedPlanReadyHandoff } from "../production-runtime/hosted-plan-ready-inspection";
 import { checkpointSealer } from "./mb03-hosted-executor";
 import { probeVercelWorkerBoot, rehearsalWorker, VercelPlaybookProvider } from "../master-builder/vercel-remote-provider";
-import { isPlaybookRehearsalScope } from "../master-builder/playbook-remote-mission";
 import { GcsRemoteDispatchJournal } from "../master-builder/remote-dispatch-journal";
 import { HttpsModelLeaseIssuer } from "../master-builder/remote-model-credential";
 import { GcsHostedEvidence } from "../master-builder/gcs-hosted-evidence";
@@ -42,7 +40,10 @@ import { originalPlanReadyPublicKey } from "../production-runtime/hosted-plan-re
 import { successorLineage, policyDigest } from "../production-runtime/terminal-successor-admission";
 import terminalReview from "../../infra/mb03/mission-001-continuation-review.json";
 import { recoveryPreview, recoveryKeyFingerprint } from "./mb03-sign-mission";
-import { inspectOriginalRecoveryPackage, validateProtectedPlaybookMissionFile, type ProtectedPlaybookMissionFile } from "./mb03-mission-package";
+import {
+    inspectOriginalRecoveryPackage, MB03_PROTECTED_PACKAGE_BINDINGS, validateProtectedPlaybookMissionFile,
+    validateProtectedRehearsalFile, type ProtectedPlaybookMissionFile, type ProtectedRehearsalFile
+} from "./mb03-mission-package";
 
 const REQUIRED = [
     "PBOS_DATABASE_URL", "PBOS_EXPECTED_NEON_HOST", "PBOS_EXPECTED_NEON_ROLE",
@@ -83,9 +84,7 @@ const { storageRoutes }: { storageRoutes(env: NodeJS.ProcessEnv): unknown } = re
 const STAGING_PROJECT = "pbos-genesis-staging";
 const REHEARSAL_WRITER_ROLE = "pbos_mb03_rehearsal_executor";
 const MISSION_NEON_ENDPOINT = "ep-silent-lab-ar43qcr3";
-const MISSION_APPROVAL_KEY = "db04246cbc743ba2c75652de473ea3aba8e558f954826dd6e30d8bd0425bcff0";
 const CONTROLLER_IDENTITY = "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com";
-type ProtectedRehearsalFile = Omit<ProtectedPlaybookMissionFile, "approval"> & { readonly approval: SignedHostedRehearsalApproval };
 
 export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOnly = false, rehearsal = false): ProtectedMb03Environment {
     const required = verifyOnly ? READINESS_REQUIRED : REQUIRED;
@@ -156,13 +155,14 @@ function requireRehearsalSettings(config: ProtectedMb03Environment) {
     if (config.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT !== CONTROLLER_IDENTITY ||
         config.PBOS_EXPECTED_NEON_ROLE !== REHEARSAL_WRITER_ROLE ||
         config.PBOS_EXPECTED_NEON_HOST.split(".")[0].replace(/-pooler$/, "") === MISSION_NEON_ENDPOINT ||
-        [MISSION_APPROVAL_KEY, recoveryKeyFingerprint, publicFingerprint(originalPlanReadyPublicKey(interruptedPlan, ""))]
+        [recoveryKeyFingerprint, publicFingerprint(originalPlanReadyPublicKey(interruptedPlan, ""))]
             .includes(config.PBOS_APPROVAL_PUBLIC_KEY_SHA256) ||
         config.PBOS_MISSION_INPUT_FILE !== "/var/lib/pbos-missions/mission.json" ||
         config.PBOS_DISPOSABLE_STATE_FILE !== "/var/lib/pbos-missions/genesis-state.json" ||
         config.PBOS_EVIDENCE_DIRECTORY !== "/var/lib/pbos-evidence" ||
         config.PBOS_PLAYBOOK_SOURCE_SHA !== rehearsalWorker.source || config.PBOS_PLAYBOOK_IMAGE !== rehearsalWorker.image ||
         config.PBOS_CODEX_BINARY_SHA256 !== rehearsalWorker.binary || config.PBOS_WORKER_MODEL !== "gpt-4.1-mini" ||
+        config.PBOS_WORKER_ID !== MB03_PROTECTED_PACKAGE_BINDINGS.workerId ||
         config.PBOS_MODEL_ORIGIN !== "https://mb03-model-ingress.playbookseriesinc.org" ||
         config.PBOS_MODEL_ADMIN_ORIGIN !== "https://mb03-model-admin.playbookseriesinc.org" ||
         config.PBOS_VERCEL_SANDBOX_TEAM_ID !== rehearsalWorker.teamId ||
@@ -411,14 +411,10 @@ export async function runProtectedMb03PlaybookCodex(
             throw new Error("Protected mission envelope is missing or differs from the Playbook image source.");
         }
         if (rehearsal) {
-            if (!isRehearsalFile(mission) || !mission.mission || mission.approval.payload.nonce !== rehearsal.nonce ||
-                !isPlaybookRehearsalScope(mission.mission) || mission.mission.attemptId !== rehearsal.nonce ||
-                !verifyHostedRehearsalApproval(mission.approval, {
-                    missionId: "MB03-MISSION-001", repository: interruptedPlan.repository,
-                    commit: config.PBOS_PLAYBOOK_SOURCE_SHA, operatorId: mission.request.actorId, scope: mission.scope
-                }, config.PBOS_STATE_NAMESPACE, rehearsal.writerBotId, operatorPublicKey, new Date(startedAt))) {
-                throw Error("REHEARSAL_SIGNED_SCOPE");
-            }
+            if (!isRehearsalFile(mission)) throw Error("REHEARSAL_SIGNED_SCOPE");
+            validateProtectedRehearsalFile(mission, {
+                storageId: rehearsal.nonce, writerBotId: rehearsal.writerBotId, publicKeyPem: operatorPublicKey
+            }, new Date(startedAt));
         } else if (isRehearsalFile(mission)) {
             throw Error("REHEARSAL_AUTHORITY_ON_MISSION_PATH");
         }

@@ -1,11 +1,14 @@
 import { createHash, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createRemotePlaybookMission } from "../../master-builder/playbook-remote-mission";
-import { hostedMissionScopeDigest, type SignedHostedMissionApproval } from "../../production-runtime/hosted-signed-mission-approval";
+import { hostedApprovalSigningBytes, hostedMissionScopeDigest, hostedRehearsalScopeDigest, type SignedHostedMissionApproval } from "../../production-runtime/hosted-signed-mission-approval";
 import * as history from "../../production-runtime/hosted-plan-ready-inspection";
 import { recoveryPreview } from "../mb03-sign-mission";
 import type { ProductionRun } from "../../production-runtime/contracts";
-import { inspectOriginalRecoveryPackage, MB03_PROTECTED_PACKAGE_BINDINGS, validateProtectedPlaybookMissionFile, type ProtectedPlaybookMissionFile } from "../mb03-mission-package";
+import { buildProtectedRehearsalFile, inspectOriginalRecoveryPackage, MB03_PROTECTED_PACKAGE_BINDINGS,
+    validateProtectedPlaybookMissionFile, validateProtectedRehearsalFile, type ProtectedPlaybookMissionFile } from "../mb03-mission-package";
 
 function fixture() {
     const keys = generateKeyPairSync("ed25519");
@@ -87,6 +90,69 @@ describe("MB-03 complete mission package", () => {
             ...packageFile,
             approval: { ...packageFile.approval, payload: { ...packageFile.approval.payload, missionId: "MB03-MISSION-002" } }
         })).toThrow("signed scope");
+    });
+});
+
+describe("MB-03 disposable rehearsal package", () => {
+    function rehearsalFixture() {
+        const keys = generateKeyPairSync("ed25519");
+        const before = readFileSync(join(__dirname, "../../production-runtime/tests/fixtures/mission-001-reviewed-input.md"), "utf8");
+        const after = "# Disposable MB-03 worker edit verified\n";
+        const scope = { branch: "pbos/mission-MB03-MISSION-001", path: "docs/pbos-missions/MB03-MISSION-001.md",
+            contentSha256: createHash("sha256").update(after).digest("hex") };
+        const storageId = "11111111-1111-4111-8111-111111111111";
+        const writerBotId = 123;
+        const publicKeyPem = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
+        const now = new Date("2026-12-03T16:00:00Z");
+        const payload = { schema: "pbos.hosted-disposable-rehearsal.v1" as const,
+            missionId: "MB03-MISSION-001", repository: "sgwalton87/playbook-platform",
+            commit: "b2c2259d67f30ca068f32cd1889542991f294e42", operatorId: "rehearsal-custodian",
+            scopeDigest: hostedRehearsalScopeDigest(scope, `mb03-rehearsal-${storageId}`, writerBotId),
+            issuedAt: now.toISOString(), expiresAt: new Date(now.getTime() + 60_000).toISOString(), nonce: storageId };
+        const approval = { payload, signatureBase64: sign(null, hostedApprovalSigningBytes(payload), keys.privateKey).toString("base64") };
+        return { approval, before, after, keys, now, bindings: { storageId, writerBotId, publicKeyPem } };
+    }
+
+    it("assembles the exact controller package from reviewed bytes and an independently signed fixture approval", () => {
+        const { approval, before, after, bindings, now } = rehearsalFixture();
+        expect(createHash("sha256").update(before).digest("hex")).toBe("7a4316190afbdb6b3a6113c1962e6c31f688bd0498a64e006415acde8ab78d9f");
+        const file = buildProtectedRehearsalFile(approval, before, bindings, now);
+        expect(file).toMatchObject({ approval, target: { missionId: "MB03-MISSION-001", before, after },
+            mission: { sourceSha: approval.payload.commit, workerId: "vercel-pbos-canary-01", attemptId: bindings.storageId,
+                stateNamespace: `mb03-rehearsal-${bindings.storageId}`, environment: "DISPOSABLE" },
+            request: { actorId: approval.payload.operatorId, authorizationArtifactId: `hosted-approval:${bindings.storageId}`,
+                triggerSource: "CLI", approvedMissionIds: ["MB03-MISSION-001"], maximumMissions: 1, autonomousContinuation: false } });
+        expect(() => validateProtectedRehearsalFile(JSON.parse(JSON.stringify(file)), bindings, now)).not.toThrow();
+    });
+
+    it("rejects Mission approval, known Mission keys, wrong writer or expired authority", () => {
+        const { approval, before, keys, bindings, now } = rehearsalFixture();
+        const build = (candidate = approval, options = bindings, at = now) => buildProtectedRehearsalFile(candidate, before, options, at);
+        const missionPayload = { ...approval.payload, schema: "pbos.hosted-mission-approval.v1" as const };
+        const missionApproval = { payload: missionPayload,
+            signatureBase64: sign(null, hostedApprovalSigningBytes(missionPayload), keys.privateKey).toString("base64") };
+        expect(() => build(missionApproval as unknown as typeof approval)).toThrow("signature or lineage");
+        expect(() => build(approval, { ...bindings, writerBotId: bindings.writerBotId + 1 })).toThrow("signature or lineage");
+        expect(() => build(approval, bindings, new Date(now.getTime() + 60_000))).toThrow("signature or lineage");
+        const currentMissionKey = readFileSync(join(__dirname, "../../../docs/reviews/mb03-staging-signer-rotation-20261130/public.pem"), "utf8");
+        const privatePem = keys.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+        for (const publicKeyPem of [currentMissionKey, history.originalPlanReadyPublicKey(history.interruptedPlan, ""), privatePem]) {
+            expect(() => build(approval, { ...bindings, publicKeyPem })).toThrow("distinct test public key");
+        }
+    });
+
+    it("rejects drift in the source preimage, fixture contents, worker or isolated nonce", () => {
+        const { approval, before, bindings, now } = rehearsalFixture();
+        const file = buildProtectedRehearsalFile(approval, before, bindings, now);
+        expect(() => buildProtectedRehearsalFile(approval, before + "changed", bindings, now)).toThrow("reviewed scope");
+        expect(() => buildProtectedRehearsalFile(approval, before, { ...bindings, storageId: "22222222-2222-4222-8222-222222222222" }, now))
+            .toThrow("reviewed scope");
+        for (const changed of [{ ...file, target: { ...file.target, after: "# Altered\n" } },
+            { ...file, mission: { ...file.mission, sourceSha: "a".repeat(40) } },
+            { ...file, mission: { ...file.mission, workerId: "other-worker" } },
+            { ...file, request: { ...file.request, maximumMissions: 2 } }]) {
+            expect(() => validateProtectedRehearsalFile(changed, bindings, now)).toThrow("reviewed scope");
+        }
     });
 });
 

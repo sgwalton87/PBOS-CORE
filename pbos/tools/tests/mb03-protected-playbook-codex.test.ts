@@ -266,6 +266,7 @@ describe("MB-03 disposable Cloud Run rehearsal entrypoint", () => {
             PBOS_VERCEL_SANDBOX_TEAM_ID: rehearsalWorker.teamId,
             PBOS_VERCEL_SANDBOX_PROJECT_ID: rehearsalWorker.projectId,
             PBOS_WORKER_MODEL: "gpt-4.1-mini",
+            PBOS_WORKER_ID: "vercel-pbos-canary-01",
             PBOS_MODEL_ORIGIN: "https://mb03-model-ingress.playbookseriesinc.org",
             PBOS_MODEL_ADMIN_ORIGIN: "https://mb03-model-admin.playbookseriesinc.org"
         };
@@ -318,6 +319,7 @@ describe("MB-03 disposable Cloud Run rehearsal entrypoint", () => {
         [{ PBOS_DISPATCH_JOURNAL_BUCKET: fixture().PBOS_DISPATCH_JOURNAL_BUCKET }, /journal/],
         [{ PBOS_PLAYBOOK_SOURCE_SHA: "d".repeat(40) }, /REHEARSAL_RUNTIME_PINS/],
         [{ PBOS_CODEX_BINARY_SHA256: SHA }, /REHEARSAL_RUNTIME_PINS/],
+        [{ PBOS_WORKER_ID: "worker-001" }, /REHEARSAL_RUNTIME_PINS/],
         [{ PBOS_EXPECTED_NEON_HOST: "ep-silent-lab-ar43qcr3-pooler.us-west-2.aws.neon.tech",
             PBOS_DATABASE_URL: "postgresql://pbos_mb03_rehearsal_executor:fixture@ep-silent-lab-ar43qcr3-pooler.us-west-2.aws.neon.tech/pbos_runner"
         }, /REHEARSAL_RUNTIME_PINS/]
