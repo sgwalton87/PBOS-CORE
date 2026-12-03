@@ -35,6 +35,7 @@ function setup(image = "fixture/canary@sha256:" + "a".repeat(64)) {
         modelLeases: { modelOrigin, issue: vi.fn(async () => ({ id: binding.fence, token: "fixture-model-token", expiresAt: timestamps().toISOString() })),
             revoke: vi.fn(async () => undefined) } };
     const vm = {
+        name: "",
         cwd: "/vercel/sandbox", status: "running", image: policy.image, persistent: false, expiresAt: new Date(Date.now() + 45_000),
         currentSession: () => ({ sessionId }),
         stop: vi.fn(async (): Promise<{ id: string; status: string; snapshot?: object }> => ({ id: sessionId, status: "stopped" })),
@@ -42,7 +43,7 @@ function setup(image = "fixture/canary@sha256:" + "a".repeat(64)) {
         runCommand: vi.fn(async (command: { cmd: string }) => ({ exitCode: command.cmd === "curl" ? 6 : 0,
             stdout: async () => Buffer.from(CANARY_AFTER).toString("base64") })),
     };
-    const api = { create: vi.fn(async (_params: object) => vm), get: vi.fn(async () => vm) };
+    const api = { create: vi.fn(async (params: { name: string }) => Object.assign(vm, { name: params.name })), get: vi.fn(async (params: { name: string }) => Object.assign(vm, { name: params.name })) };
     const provider = new VercelCanaryProvider(policy, api as unknown as Pick<typeof Sandbox, "create" | "get">);
     const signal = new AbortController().signal;
     const trust = { providerId: policy.providerId, publicKey: signer.publicKey, isolationProfile: provider.isolationProfile };
@@ -249,8 +250,9 @@ describe("MB-03.2 concrete SDK provider with synthetic transport", () => {
             const f = setup();
             const deadline = Date.parse(f.binding.deadline);
             f.api.create.mockImplementationOnce(async options => {
+                f.vm.name = options.name;
                 vi.setSystemTime(Date.now() + delay);
-                f.vm.expiresAt = new Date(Date.now() + (options as { timeout: number }).timeout);
+                f.vm.expiresAt = new Date(Date.now() + (options as { name: string; timeout: number }).timeout);
                 return f.vm;
             });
             f.policy.modelLeases.issue.mockResolvedValueOnce({

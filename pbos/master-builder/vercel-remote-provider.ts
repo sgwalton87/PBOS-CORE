@@ -312,6 +312,10 @@ export async function probeVercelCanary(input: VercelCanaryReadinessInput, signa
     return { status: "READY_WITHOUT_MODEL", sourceSha: input.sourceSha } as const;
 }
 
+function requireSandboxName(vm: Pick<Vm, "name">, requested: string) {
+    if (vm.name !== requested) throw new Error(`Sandbox identity mismatch. Reconcile requested sandbox=${requested}`);
+}
+
 async function confirmSandboxStop(api: SandboxApi, input: ImageIdentity, name: string, sessionId: string) {
     const { token, teamId, projectId } = input;
     const observed = await api.get({ name, token, teamId, projectId, resume: false, signal: AbortSignal.timeout(5000) });
@@ -325,12 +329,12 @@ async function confirmSandboxStop(api: SandboxApi, input: ImageIdentity, name: s
 }
 
 async function verifySessionStopped(stopped: Awaited<ReturnType<Vm["stop"]>> | undefined, sessionId: string | undefined,
-    failure: string, confirmByRead: (sessionId: string) => Promise<boolean>) {
+    failure: string, confirmByRead: (sessionId: string) => Promise<boolean>, requireReadback = false) {
     if (!sessionId || (stopped && (stopped.id !== sessionId || stopped.snapshot))) {
         throw new Error(`${failure} reason=stop-identity-or-snapshot`);
     }
-    if (stopped?.status === "stopped") return;
-    if (stopped && stopped.status !== "stopping") throw new Error(`${failure} reason=stop-state`);
+    if (stopped?.status === "stopped" && !requireReadback) return;
+    if (stopped && stopped.status !== "stopping" && stopped.status !== "stopped") throw new Error(`${failure} reason=stop-state`);
     const confirmed = await confirmByRead(sessionId).catch(() => {
         throw new Error(`${failure} reason=readback-unavailable`);
     });
@@ -338,14 +342,16 @@ async function verifySessionStopped(stopped: Awaited<ReturnType<Vm["stop"]>> | u
 }
 
 async function withReadinessSandbox(input: ImageIdentity, signal: AbortSignal, api: SandboxApi,
-    bootDiagnostics: boolean, check: (vm: Vm) => Promise<void>, timeout = 60_000) {
+    bootDiagnostics: boolean, check: (vm: Vm) => Promise<void>,
+    options: { timeout?: number; requireStopReadback?: boolean } = {}) {
     signal.throwIfAborted();
     const sandboxName = `pbos-readiness-${randomUUID()}`;
-    const vm = await createSandbox(api, input, sandboxName, timeout, signal, bootDiagnostics).catch(error => {
+    const vm = await createSandbox(api, input, sandboxName, options.timeout ?? 60_000, signal, bootDiagnostics).catch(error => {
         if (!bootDiagnostics) throw error;
         const reason = error instanceof SandboxCreateError ? error.message : "Sandbox create outcome unknown.";
         throw new Error(`${reason} sandbox=${sandboxName}`);
     });
+    requireSandboxName(vm, sandboxName);
     let sessionId: string | undefined;
     let failure: Error | undefined;
     try {
@@ -361,7 +367,7 @@ async function withReadinessSandbox(input: ImageIdentity, signal: AbortSignal, a
             const stopped = await vm.stop({ signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
             await verifySessionStopped(stopped, sessionId,
                 `Readiness sandbox teardown was not confirmed. sandbox=${sandboxName}`,
-                id => confirmSandboxStop(api, input, sandboxName, id));
+                id => confirmSandboxStop(api, input, sandboxName, id), options.requireStopReadback);
         } catch (cleanup) {
             if (!failure) throw cleanup;
             const detail = cleanup instanceof Error ? cleanup.message : "teardown unconfirmed";
@@ -409,9 +415,9 @@ export async function probeWorkerEdit(token: string, before: string, fixture: st
         if (proof.exitCode !== 0 || (await proof.stdout()) !== "call_mb03_fixture") {
             throw new Error("Missing completed Codex fixture tool turn");
         }
-    }, 180_000);
+    }, { timeout: 180_000, requireStopReadback: true });
     return { ...receipt, source: rehearsalWorker.source, codex: rehearsalWorker.binary, path: target.path,
-        outputSha256: evidenceDigest(target.after), upstream: "synthetic-loopback", verifiedChangedFiles: 1 };
+        teardownEvidence: "session-readback", outputSha256: evidenceDigest(target.after), upstream: "synthetic-loopback", verifiedChangedFiles: 1 };
 }
 
 export async function probeVercelWorkerBoot(input: ImageIdentity, signal: AbortSignal, api: SandboxApi = Sandbox) {
@@ -521,8 +527,11 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
         // Leave the broker's existing margin for that transit, then check actual expiry.
         const timeout = deadline - Date.now() - MODEL_LEASE_DEADLINE_MARGIN_MS;
         if (attempt.disposed || timeout < 1000) throw new Error("Vercel sandbox deadline elapsed before creation.");
-        attempt.create = createSandbox(this.sandbox, { ...identity, image: this.policy.image }, `pbos-${this.policy.playbook ? "playbook" : "canary"}-${binding.fence}`, timeout, signal);
-        const vm = attempt.sandbox = await attempt.create;
+        const name = `pbos-${this.policy.playbook ? "playbook" : "canary"}-${binding.fence}`;
+        attempt.create = createSandbox(this.sandbox, { ...identity, image: this.policy.image }, name, timeout, signal);
+        const vm = await attempt.create;
+        requireSandboxName(vm, name);
+        attempt.sandbox = vm;
         const expiresAt = vm.expiresAt?.getTime() ?? NaN;
         // Report only controller-defined conditions. Provider metadata can contain private values.
         const findings: string[] = [];
@@ -596,6 +605,7 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
                 const vm = await attempt.create.catch(async () => this.sandbox.get({
                     ...await this.credentials(), name, resume: false, signal,
                 }));
+                requireSandboxName(vm, name);
                 const sandboxId = vm.currentSession().sessionId;
                 let stopError: unknown;
                 const stopped = await vm.stop({ signal }).catch(error => {
