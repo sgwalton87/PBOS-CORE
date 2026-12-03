@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, realpathSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { GcsHostedEvidence } from "../gcs-hosted-evidence";
@@ -9,7 +9,10 @@ import { verifyEvidenceMount } from "../../tools/mb03-protected-playbook-codex";
 describe("hosted evidence publication", () => {
     let directory: string;
     beforeEach(() => { directory = realpathSync(mkdtempSync(join(tmpdir(), "mb03-evidence-"))); });
-    afterEach(() => { rmSync(directory, { recursive: true }); });
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        rmSync(directory, { recursive: true });
+    });
 
     function archive(status: number, mounted: "exact" | "corrupt" | "absent") {
         let stored = "";
@@ -120,6 +123,65 @@ describe("hosted evidence publication", () => {
         await expect(new GcsHostedEvidence(directory, token).preserve("a".repeat(8 * 1024 * 1024))).rejects.toThrow(/size/);
         expect(token).not.toHaveBeenCalled();
     });
+
+    it("reads the exact retained envelope only from the routed rehearsal object", async () => {
+        const id = "2e5462a1-ca62-4c54-a647-c210ec13bbc1";
+        vi.stubEnv("CLOUD_RUN_JOB", "pbos-mb03-playbook-rehearsal");
+        vi.stubEnv("PBOS_REHEARSAL_STORAGE_ID", id);
+        const bytes = '{\n  "value": "résultat",\n  "retainUntil": "2027-12-01T00:00:00.000Z"\n}\n';
+        const digest = evidenceDigest(bytes);
+        writeFileSync(join(directory, digest), bytes, {mode: 0o600});
+        const token = vi.fn(async () => "fixture");
+        const http = vi.fn<typeof fetch>(async (input, init) => {
+            const url = new URL(String(input));
+            expect(url.origin + url.pathname).toBe("https://storage.googleapis.com/storage/v1/b/" +
+                "pbos-genesis-staging-mb03-rehearsal/o/" + encodeURIComponent(`rehearsals/${id}/evidence/${digest}`));
+            expect(url.searchParams.get("alt")).toBe("media");
+            expect(init).toMatchObject({method: "GET", redirect: "error", headers: {authorization: "Bearer fixture"}});
+            return new Response(bytes, {headers: {"x-goog-generation": "7"}});
+        });
+        await expect(new GcsHostedEvidence(directory, token, http).readBytes(digest)).resolves.toEqual(Buffer.from(bytes));
+        expect(token).toHaveBeenCalledOnce();
+        expect(http).toHaveBeenCalledOnce();
+    });
+
+    it.each(["invalid identity", "different digest", "public mode", "oversized", "symlink"])(
+        "rejects %s before requesting provider data", async fault => {
+            const bytes = "archive fixture";
+            const digest = evidenceDigest(bytes);
+            const file = join(directory, digest);
+            if (fault === "symlink") {
+                const target = join(directory, "unverified");
+                writeFileSync(target, bytes, {mode: 0o600});
+                symlinkSync(target, file);
+            } else {
+                writeFileSync(file, fault === "different digest" ? "changed" : bytes, {mode: 0o600});
+                if (fault === "public mode") chmodSync(file, 0o644);
+                if (fault === "oversized") truncateSync(file, 8 * 1024 * 1024 + 1);
+            }
+            const token = vi.fn();
+            const http = vi.fn<typeof fetch>();
+            const archive = new GcsHostedEvidence(directory, token, http);
+            await expect(archive.readBytes(fault === "invalid identity" ? "../unverified" : digest)).rejects.toThrow();
+            expect(token).not.toHaveBeenCalled();
+            expect(http).not.toHaveBeenCalled();
+        });
+
+    it.each(["absent", "missing generation", "different bytes", "truncated", "overlong"] as const)(
+        "rejects a mounted match when the provider is %s", async fault => {
+            const bytes = "archive fixture";
+            const digest = evidenceDigest(bytes);
+            writeFileSync(join(directory, digest), bytes, {mode: 0o600});
+            const responses = {"absent": new Response(null, {status: 404}), "missing generation": new Response(bytes),
+                "different bytes": new Response("freshly changed", {headers: {"x-goog-generation": "7"}}),
+                "truncated": new Response(bytes.slice(0, -1), {headers: {"x-goog-generation": "7"}}),
+                "overlong": new Response(bytes + "!", {headers: {"x-goog-generation": "7"}})};
+            const http = vi.fn<typeof fetch>(async () => responses[fault]);
+            await expect(new GcsHostedEvidence(directory, async () => "fixture", http).readBytes(digest))
+                .rejects.toThrow(/Existing evidence/);
+            expect(http).toHaveBeenCalledExactlyOnceWith(expect.any(URL), expect.objectContaining({method: "GET"}));
+        });
+
     it("refuses the probe with mission execution enabled", async () => {
         await expect(verifyEvidenceMount({ PBOS_MISSION_EXECUTION_APPROVED: "true" })).rejects.toThrow(/disabled/);
     });

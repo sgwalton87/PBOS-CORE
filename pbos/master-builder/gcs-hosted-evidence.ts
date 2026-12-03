@@ -35,6 +35,30 @@ export class GcsHostedEvidence {
         this.mounted = new RemoteEvidenceArchive(directory, 90);
     }
 
+    private async authorization(signal: AbortSignal): Promise<string> {
+        const bearer = await this.token(signal);
+        if (!bearer || /\s/.test(bearer)) throw new Error("Evidence storage identity unavailable.");
+        return "Bearer " + bearer;
+    }
+
+    private async verifyStoredBytes(bucket: string, name: string, authorization: string, bytes: Buffer, signal: AbortSignal) {
+        const url = new URL("https://storage.googleapis.com/storage/v1/b/" + bucket + "/o/" + encodeURIComponent(name));
+        url.searchParams.set("alt", "media");
+        const existing = await this.http(url, { method: "GET", headers: { authorization }, signal,
+            redirect: "error" }).catch(() => { throw Error("Existing evidence read-back unavailable."); });
+        await verifyExisting(existing, bytes);
+    }
+
+    /** Verify the retained archive against the routed provider object before using its bytes. */
+    async readBytes(digest: string): Promise<Buffer> {
+        const { bucket, evidencePrefix } = storageRoutes();
+        const bytes = this.mounted.readBytes(digest);
+        const signal = AbortSignal.timeout(10_000);
+        const authorization = await this.authorization(signal);
+        await this.verifyStoredBytes(bucket, evidencePrefix + "/" + digest, authorization, bytes, signal);
+        return bytes;
+    }
+
     async preserve(value: unknown): Promise<string> {
         const bytes = encodeRetainedEvidence(value, 90);
         const digest = evidenceDigest(bytes);
@@ -44,9 +68,7 @@ export class GcsHostedEvidence {
         endpoint.search = new URLSearchParams({ uploadType: "media", name, ifGenerationMatch: "0",
             fields: "bucket,name,generation,size,md5Hash" }).toString();
         const signal = AbortSignal.timeout(10_000);
-        const bearer = await this.token(signal);
-        if (!bearer || /\s/.test(bearer)) throw new Error("Evidence storage identity unavailable.");
-        const authorization = "Bearer " + bearer;
+        const authorization = await this.authorization(signal);
         const md5 = createHash("md5").update(bytes).digest("base64");
         // A lost POST acknowledgment or unreadable 200 body leaves the result unknown.
         // Reconcile the same object without a second POST.
@@ -63,11 +85,7 @@ export class GcsHostedEvidence {
             if (response && !response.bodyUsed) await response.body?.cancel();
             if (response && ![200, 408, 412].includes(response.status) && response.status < 500)
                 throw Error("Evidence object creation refused.");
-            const url = new URL("https://storage.googleapis.com/storage/v1/b/" + bucket + "/o/" + encodeURIComponent(name));
-            url.searchParams.set("alt", "media");
-            const existing = await this.http(url, { method: "GET", headers: { authorization },
-                signal: AbortSignal.timeout(10_000), redirect: "error" }).catch(() => { throw Error("Existing evidence read-back unavailable."); });
-            await verifyExisting(existing, bytes);
+            await this.verifyStoredBytes(bucket, name, authorization, bytes, AbortSignal.timeout(10_000));
         }
         this.mounted.read(digest);
         return digest;
