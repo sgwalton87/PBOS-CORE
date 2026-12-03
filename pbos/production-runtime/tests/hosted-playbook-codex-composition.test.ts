@@ -114,6 +114,7 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
         modelLeases: { modelOrigin: "https://broker.example.invalid", issue: issued, revoke: revoked }
     };
     const vm = {
+        name: "",
         image: policy.image, persistent: false, status: "running",
         expiresAt: new Date(Date.now() + 25_000),
         currentSession: () => ({ sessionId: "sandbox-isolated-fixture" }),
@@ -125,7 +126,8 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
         stop: vi.fn(async () => ({ status: "stopped", id: "sandbox-isolated-fixture" }))
     };
     const api = {
-        create: vi.fn(async (_options: object) => {
+        create: vi.fn(async (options: { name: string }) => {
+            vm.name = options.name;
             vm.expiresAt = new Date(Date.now() + 25_000);
             return vm;
         }),

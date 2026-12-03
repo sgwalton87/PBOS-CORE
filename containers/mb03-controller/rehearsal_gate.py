@@ -1,0 +1,425 @@
+"""Read-only Mission 001 rehearsal attestation check. The reviewed Core commit pins the packet."""
+import argparse
+import base64
+import hashlib
+import json
+import re
+import runpy
+import shutil
+import subprocess
+import time
+from urllib.parse import urlencode
+from pathlib import Path
+
+from writer_handoff import HandoffError, REPO, gh_json, require, timestamp, recovery_controller_args
+
+PACKET = "infra/mb03/mission-001-rehearsal-receipt.json"
+PROJECT = "pbos-genesis-staging"
+REGION = "us-west1"
+JOB = "pbos-mb03-playbook-codex"
+REHEARSAL_JOB = "pbos-mb03-playbook-rehearsal"
+BROKER = "pbos-mb03-model-broker"
+ISSUE = f"https://api.github.com/repos/{REPO}/issues/95"
+REVIEWER = 359396399
+HASH = r"[0-9a-f]{64}"
+CHECKS = {"workerEdit", "brokerStream", "exactDiff", "draftPublication", "exactHeadCI",
+          "workerShutdown", "credentialRetirement", "independentExecutionReceipt"}
+
+
+# Only these named fields may vary between the signed plan and disposable execution.
+SUBSTITUTIONS = {"authorization": "testAuthorization", "credentialReferences": "credential",
+                 "inputData": "data", "repositoryId": "destination",
+                 "stateDestination": "destination", "evidenceDestination": "destination"}
+PATH_PINS = {"controllerImage", "workerImage", "codexBinary", "controllerIdentity", "brokerRevision",
+             "brokerImage", "brokerIdentity", "upstreamVersion", "model", "modelOrigin", "sandboxProject",
+             "sandboxTeam", "bootstrapCommand", "workerCommand", "workerIdentity", "isolationPolicy",
+             "controllerEntrypoint", "publisherPath", "verifierPath"}
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def describe(kind, name):
+    try:
+        return json.loads(subprocess.check_output(["gcloud", "run", kind, "describe", name,
+            "--project", PROJECT, "--region", REGION, "--format=json"], timeout=20, stderr=subprocess.DEVNULL))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise HandoffError(f"Cannot read staging {kind} {name}") from None
+
+
+def storage_bindings(task):
+    container, = task["containers"]
+    result = {}
+    for key, path in (("stateDestination", "/var/lib/pbos-missions"), ("evidenceDestination", "/var/lib/pbos-evidence")):
+        mounts = [m for m in container.get("volumeMounts", []) if m["mountPath"] == path]
+        require(len(mounts) == 1, f"Missing or duplicate {key} mount")
+        require(not mounts[0].get("subPath") and not mounts[0].get("subPathExpr") and
+                not any(m["mountPath"].startswith(path + "/") for m in container["volumeMounts"]),
+                f"Shadowed or redirected {key} mount")
+        volumes = [v.get("csi", {}) for v in task["volumes"] if v["name"] == mounts[0]["name"]]
+        require(len(volumes) == 1 and volumes[0].get("driver") == "gcsfuse.run.googleapis.com",
+                f"Unexpected {key} volume")
+        attributes = volumes[0]["volumeAttributes"]
+        bucket = attributes["bucketName"]
+        require(re.fullmatch(r"[a-z0-9][a-z0-9.-]+[a-z0-9]", bucket), f"Invalid {key} bucket")
+        options = attributes.get("mountOptions", "").split(",")
+        prefixes = [item[len("only-dir="):] for item in options if item.startswith("only-dir=")]
+        require(len(prefixes) <= 1 and all(re.fullmatch(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", v) for v in prefixes),
+                f"Ambiguous {key} mount prefix")
+        result[key] = "gs://" + bucket + ("/" + prefixes[0] if prefixes else "")
+    journal = [e.get("value") for e in container["env"] if e["name"] == "PBOS_DISPATCH_JOURNAL_BUCKET"]
+    require(len(journal) == 1 and isinstance(journal[0], str) and re.fullmatch(r"[a-z0-9][a-z0-9.-]+[a-z0-9]", journal[0]),
+            "Missing or ambiguous dispatch journal bucket")
+    result["dispatchJournal"] = "gs://" + journal[0]
+    return result
+
+
+def verify_write_routes(job, task, mounted):
+    # Evaluate the very same selector used at the GCS HTTP boundary. Pass only public routing metadata.
+    ids = [e.get("value") for e in task["containers"][0]["env"] if e["name"] == "PBOS_REHEARSAL_STORAGE_ID"]
+    require(len(ids) <= 1 and all(isinstance(v, str) for v in ids), "Ambiguous storage routing identity")
+    env = {"CLOUD_RUN_JOB": job}
+    if ids:
+        env["PBOS_REHEARSAL_STORAGE_ID"] = ids[0]
+    require(job == JOB or len(ids) == 1, "Disposable storage routing identity missing")
+    node = shutil.which("node")
+    selector = Path(__file__).resolve().parents[2] / "pbos/genesis-state/mb03-storage-routes.cjs"
+    require(node and selector.is_file(), "Cannot resolve controller storage routing implementation")
+    result = subprocess.run([node, str(selector)], env=env, capture_output=True, timeout=5)
+    require(result.returncode == 0, "Controller rejects the storage routing identity")
+    routes = json.loads(result.stdout)
+    require(mounted["dispatchJournal"] == "gs://" + routes["journalBucket"], "Unreviewed dispatch journal bucket")
+    for key, prefix in (("stateDestination", "statePrefix"), ("evidenceDestination", "evidencePrefix")):
+        require(mounted[key] == f"gs://{routes['bucket']}/{routes[prefix]}",
+                f"Controller direct write differs from {key} mount")
+
+
+def verify_isolated_storage(planned, observed):
+    for name, dest in observed.items():
+        for protected in planned.values():
+            require(dest != protected and not dest.startswith(protected + "/") and not protected.startswith(dest + "/"),
+                    f"Disposable {name} overlaps protected storage")
+
+
+def inspect_deployed_storage(name, read=describe):
+    require(isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9-]*", name) and name != JOB,
+            "Expected a separate disposable staging job")
+    def get(job_name):
+        obj = read("jobs", job_name)
+        meta, status = obj["metadata"], obj["status"]
+        require(meta["name"] == job_name and meta["namespace"] == "211508256780" and
+                meta["labels"]["cloud.googleapis.com/location"] == REGION and
+                str(status["observedGeneration"]) == str(meta["generation"]) and
+                [c["status"] for c in status["conditions"] if c["type"] == "Ready"] == ["True"],
+                "Storage inspection requires the current ready staging job")
+        task = obj["spec"]["template"]["spec"]["template"]["spec"]
+        mounted = storage_bindings(task)
+        verify_write_routes(job_name, task, mounted)
+        return meta["uid"], str(meta["generation"]), mounted
+    signed_uid, _, planned = get(JOB)
+    uid, generation, observed = get(name)
+    require(signed_uid != uid, "Rehearsal storage inspection found the signed job")
+    verify_isolated_storage(planned, observed)
+    return {"status": "MOUNT_AND_JOURNAL_BINDINGS_VERIFIED", "job": name, "uid": uid,
+            "generation": generation, "bindings": observed}
+
+
+def reviewed_playbook_source(container):
+    decision = Path(__file__).resolve().parents[2] / "infra/mb03/mission-001-continuation-review.json"
+    expected = json.loads(decision.read_text())["decision"]["originalSource"]
+    values = [e.get("value") for e in container["env"] if e["name"] == "PBOS_PLAYBOOK_SOURCE_SHA"]
+    require(isinstance(expected, str) and re.fullmatch(r"[a-f0-9]{40}", expected) and values == [expected],
+            "Playbook source differs from the reviewed Mission 001 revision or is ambiguous")
+    return expected
+
+
+def deployment(controller_mode, read=describe):
+    job = read("jobs", JOB)
+    service = read("services", BROKER)
+    for resource in (job, service):
+        require(str(resource["status"]["observedGeneration"]) == str(resource["metadata"]["generation"])
+                and [c["status"] for c in resource["status"]["conditions"] if c["type"] == "Ready"] == ["True"],
+                "Staging resource is unready or reconciling")
+    traffic = service["status"]["traffic"]
+    require(len(traffic) == 1 and traffic[0].get("percent") == 100 and traffic[0].get("revisionName"),
+            "Broker does not serve a single verified revision")
+    name = traffic[0]["revisionName"]
+    revision = read("revisions", name)
+    require(revision["metadata"]["name"] == name and
+            [c["status"] for c in revision["status"]["conditions"] if c["type"] == "Ready"] == ["True"],
+            "Serving broker revision unready")
+    # The complete specs bind commands, runtime identities, network settings, model,
+    # worker binary/image and numbered secret references. Never read secret payloads.
+    task = job["spec"]["template"]["spec"]["template"]["spec"]
+    container, = task["containers"]
+    command = container["command"]
+    require(isinstance(command, list) and command and all(isinstance(arg, str) and arg for arg in command),
+            "Missing deployed controllerEntrypoint")
+    entrypoint = digest({"command": command, "args": recovery_controller_args(container["args"], controller_mode)})
+    env = {e["name"]: e.get("value") for e in container["env"]}
+    broker = revision["spec"]
+    broker_container, = broker["containers"]
+    upstream, = [e["value"] for e in broker_container["env"] if e["name"] == "PBOS_MODEL_UPSTREAM_KEY_FILE"]
+    mounts = {v["name"]: v["mountPath"] for v in broker_container["volumeMounts"]}
+    upstream_version, = [item["key"] for volume in broker["volumes"] if volume.get("secret", {}).get("secretName")
+                         == "mb03-model-upstream-api-key" for item in volume["secret"]["items"]
+                         if mounts[volume["name"]] + "/" + item["path"] == upstream]
+    model, = [e["value"] for e in broker_container["env"] if e["name"] == "PBOS_WORKER_MODEL"]
+    require(model == env["PBOS_WORKER_MODEL"], "Deployed worker and broker select different models")
+    mounted = storage_bindings(task)
+    verify_write_routes(JOB, task, mounted)
+    return {"storageBindings": mounted, "playbookSource": reviewed_playbook_source(container), "controllerEntrypoint": entrypoint, "controllerImage": container["image"], "workerImage": env["PBOS_PLAYBOOK_IMAGE"],
+            "codexBinary": env["PBOS_CODEX_BINARY_SHA256"], "controllerIdentity": task["serviceAccountName"],
+            "brokerIdentity": broker["serviceAccountName"], "upstreamVersion": upstream_version, "model": model,
+            "modelOrigin": env["PBOS_MODEL_ORIGIN"], "sandboxProject": env["PBOS_VERCEL_SANDBOX_PROJECT_ID"],
+            "sandboxTeam": env["PBOS_VERCEL_SANDBOX_TEAM_ID"], "jobUid": job["metadata"]["uid"], "jobGeneration": str(job["metadata"]["generation"]),
+            "jobSpecSha256": digest(job["spec"]), "brokerUid": service["metadata"]["uid"],
+            "brokerRevision": name, "brokerImage": revision["status"]["imageDigest"],
+            "brokerSpecSha256": digest(revision["spec"]), "brokerTrafficSha256": digest(traffic)}
+
+
+def load_packet():
+    result = subprocess.run(["git", "show", "HEAD:" + PACKET], capture_output=True, timeout=10)
+    require(result.returncode == 0, "Missing independently verified Mission 001 rehearsal receipt at the reviewed commit")
+    return json.loads(result.stdout)
+
+
+def require_disposable_execution(execution):
+    require(isinstance(execution, str) and re.fullmatch(
+        rf"projects/(?:{PROJECT}|211508256780)/locations/{REGION}/jobs/{REHEARSAL_JOB}/executions/{REHEARSAL_JOB}-[a-z0-9]+",
+        execution), "Disposable Cloud Run execution mismatch")
+
+
+def check(packet, review, current, now):
+    receipt = packet["receipt"]
+    require(receipt["schema"] == "pbos.mb03.disposable-rehearsal.v1" and
+            receipt["missionId"] == "MB03-MISSION-001", "Rehearsal receipt scope mismatch")
+    require(receipt["status"] == "PASS", "Rehearsal receipt does not record PASS")
+    require(review["id"] == packet["reviewComment"] and review["issue_url"] == ISSUE and
+            review["user"]["id"] == REVIEWER and review["body"].strip() ==
+            "Independently verified MB-03 rehearsal PASS " + digest(receipt),
+            "Independent review of this exact rehearsal receipt is missing or changed")
+    execution = receipt["execution"]
+    require_disposable_execution(execution)
+    require(set(receipt["checks"]) == CHECKS, "Missing required rehearsal evidence")
+    for name, evidence in receipt["checks"].items():
+        require(evidence["execution"] == execution and re.fullmatch(HASH, evidence["evidenceSha256"]),
+                f"Missing or unrelated rehearsal evidence for {name}")
+    require(re.fullmatch(HASH, receipt["lostAcknowledgmentEvidenceSha256"]),
+            "Missing separate publication reconciliation evidence")
+    require(receipt["draftCount"] == 1 and receipt["changedFileCount"] == 1 and
+            re.fullmatch(r"[a-f0-9]{40}", receipt["draftHead"]) and receipt["checkoutSha"] == receipt["draftHead"],
+            "Exact draft, changed file, or checked-out commit mismatch")
+    planned, observed = receipt["missionContract"], receipt["observedContract"]
+    require(set(planned) == set(observed) == PATH_PINS | set(SUBSTITUTIONS),
+            "Rehearsal comparison has missing or unknown fields")
+    require("controllerEntrypoint" in current, "Missing deployed controllerEntrypoint")
+    for field in PATH_PINS:
+        require(isinstance(planned[field], str) and planned[field] and observed[field] == planned[field],
+                f"Rehearsal path mismatch: {field}")
+        if field in current:
+            require(planned[field] == current[field], f"Rehearsal deployment changed: {field}")
+    require(observed["upstreamVersion"] == "3", "Unreviewed upstream secret version")
+    differences = []
+    for field, kind in sorted(SUBSTITUTIONS.items()):
+        require(isinstance(planned[field], str) and planned[field] and isinstance(observed[field], str)
+                and observed[field] and planned[field] != observed[field], f"Disposable scope not isolated: {field}")
+        differences.append({"field": field, "kind": kind, "mission": planned[field], "test": observed[field]})
+    require(receipt["differences"] == differences, "Unapproved or incomplete rehearsal-to-mission differences")
+    issued, expires = timestamp(receipt["verifiedAt"]), timestamp(receipt["expiresAt"])
+    require(issued <= now < expires, "Rehearsal receipt expired or not yet valid")
+    expected = receipt["plannedDeployment"]
+    require(set(expected) == set(current), "Rehearsal deployment pins incomplete")
+    for field in current:
+        require(expected[field] == current[field], f"Rehearsal deployment changed: {field}")
+
+
+FIXTURE_REPO = "sgwalton87/mb03-staging-rehearsal"
+FIXTURE_ID = 1481857849
+FIXTURE_BASE = "9546f69fc79905f636958fd6f6d96b0a1925bd1a"
+CI_FILE = ".github/workflows/verify-disposable-edit.yml"
+CI_BLOB = "b2db3c1392c64390930542ee684094765ab73984"
+
+
+def describe_execution(name):
+    try:
+        return json.loads(subprocess.check_output(["gcloud", "run", "jobs", "executions", "describe", name,
+            "--project", PROJECT, "--region", REGION, "--format=json"], timeout=20, stderr=subprocess.DEVNULL))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise HandoffError(f"Cannot read disposable Cloud Run execution {name}") from None
+
+
+def verify_execution(receipt, read=describe_execution):
+    # check() has already bound this full resource to the independently reviewed packet.
+    resource = receipt["execution"].split("/")
+    job_name, name = resource[-3], resource[-1]
+    obj = read(name)
+    meta, spec, status = obj["metadata"], obj["spec"], obj["status"]
+    labels = meta["labels"]
+    require(obj["kind"] == "Execution" and meta["namespace"] == "211508256780" and meta["name"] == name
+            and labels["cloud.googleapis.com/location"] == REGION and labels["run.googleapis.com/job"] == job_name
+            and meta["uid"] == receipt["executionUid"] and labels["run.googleapis.com/jobUid"] == receipt["executionJobUid"]
+            and receipt["executionJobUid"] != receipt["plannedDeployment"]["jobUid"]
+            and labels["run.googleapis.com/jobGeneration"] == receipt["executionJobGeneration"],
+            "Disposable execution resource, UID or generation mismatch")
+    require(int(spec["taskCount"]) == 1 and int(spec["parallelism"]) == 1
+            and int(status.get("succeededCount", 0)) == 1 and int(spec["template"]["spec"]["maxRetries"]) == 0
+            and not any(int(status.get(k, 0)) for k in ("failedCount", "cancelledCount", "retriedCount"))
+            and [c["status"] for c in status["conditions"] if c["type"] == "Completed"] == ["True"]
+            and timestamp(status["startTime"]) <= timestamp(status["completionTime"]) <= timestamp(receipt["verifiedAt"]),
+            "Disposable execution did not complete once before attestation")
+    contract = receipt["observedContract"]
+    task = spec["template"]["spec"]
+    container, = task["containers"]
+    require(reviewed_playbook_source(container) == receipt["plannedDeployment"]["playbookSource"],
+            "Executed Playbook source differs from the planned deployment")
+    planned_storage = receipt["plannedDeployment"]["storageBindings"]
+    observed_storage = storage_bindings(task)
+    verify_isolated_storage(planned_storage, observed_storage)
+    verify_write_routes(job_name, task, observed_storage)
+    for key in ("stateDestination", "evidenceDestination"):
+        require(planned_storage[key] == receipt["missionContract"][key] and observed_storage[key] == contract[key],
+                f"Rehearsal receipt differs from Cloud Run mount: {key}")
+    require(receipt["executionStorageBindings"] == observed_storage, "Attested disposable storage bindings differ")
+    require(task["serviceAccountName"] == contract["controllerIdentity"], "Executed controller identity changed")
+    require(digest({"command": container["command"], "args": container["args"]}) == contract["controllerEntrypoint"],
+            "Executed controller command or arguments changed")
+    expected = contract["controllerImage"]
+    require(re.fullmatch(r"us-west1-docker\.pkg\.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:[0-9a-f]{64}", expected),
+            "Unpinned staging rehearsal controller image")
+    if container["image"] != expected:
+        index = receipt.get("controllerIndexBase64")
+        require(isinstance(index, str) and 0 < len(index) <= 1024 * 1024,
+                "Missing reviewed registry index for executed controller image")
+        try:
+            resolver = runpy.run_path(str(Path(__file__).with_name("verify-existing-readiness.py")))["execution_image_from_index"]
+            child = resolver(expected, base64.b64decode(index, validate=True))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise HandoffError("Executed controller image index is invalid or differs from its pin") from exc
+        require(container["image"] == child, "Executed controller image differs from verified Linux image")
+    nonce = receipt.get("attemptNonce")
+    require(isinstance(nonce, str) and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", nonce)
+            and [v.get("value") for v in container["env"] if v["name"] == "PBOS_SUCCESSOR_OWNER_NONCE"] == [nonce],
+            "Executed rehearsal nonce differs from the attested attempt")
+    for env, field in (("PBOS_PLAYBOOK_IMAGE", "workerImage"), ("PBOS_CODEX_BINARY_SHA256", "codexBinary"),
+                       ("PBOS_WORKER_MODEL", "model"), ("PBOS_MODEL_ORIGIN", "modelOrigin"),
+                       ("PBOS_VERCEL_SANDBOX_TEAM_ID", "sandboxTeam"), ("PBOS_VERCEL_SANDBOX_PROJECT_ID", "sandboxProject")):
+        require([v.get("value") for v in container["env"] if v["name"] == env] == [contract[field]],
+                f"Executed rehearsal configuration differs: {field}")
+
+
+# Tree of FIXTURE_BASE with only the reviewed 100644 document replaced.
+FIXTURE_OUTPUT_TREE = "02f46083edff6ae70e76b913b5f8b41cc6aaf7e8"
+FIXTURE_BRANCH = "pbos/mission-MB03-MISSION-001"
+CI_WORKFLOW_ID = 439358392
+
+
+def read_fixture_draft(execution, worker_digest, bot_id, api):
+    require_disposable_execution(execution)
+    require(type(bot_id) is int and bot_id > 0 and isinstance(worker_digest, str)
+            and re.fullmatch(HASH, worker_digest), "Invalid disposable publication identity")
+    root = f"repos/{FIXTURE_REPO}"
+    require(api(root)["id"] == FIXTURE_ID, "Disposable GitHub repository identity changed")
+    drafts = api(root + "/pulls?" + urlencode({"state": "all", "head": "sgwalton87:" + FIXTURE_BRANCH, "per_page": 2}))
+    require(isinstance(drafts, list) and len(drafts) == 1, "Expected exactly one disposable proposal")
+    pr, = drafts
+    head = pr["head"]["sha"]
+    require(type(pr["number"]) is int and pr["number"] > 0 and pr["draft"] is True and pr["state"] == "open"
+            and pr["head"]["repo"]["id"] == pr["base"]["repo"]["id"] == FIXTURE_ID
+            and pr["base"]["ref"] == "main" and pr["base"]["sha"] == FIXTURE_BASE
+            and pr["head"]["ref"] == FIXTURE_BRANCH and re.fullmatch(r"[a-f0-9]{40}", head),
+            "Disposable draft lineage changed")
+    expected_body = f"Disposable rehearsal execution {execution}\nWorker evidence SHA-256 {worker_digest}"
+    author = pr.get("user") or {}
+    require(author.get("id") == bot_id and author.get("type") == "Bot" and pr.get("body") == expected_body,
+            "Disposable draft writer, execution or worker evidence mismatch")
+    commit = api(f"{root}/git/commits/{head}")
+    require(commit["sha"] == head and [parent["sha"] for parent in commit["parents"]] == [FIXTURE_BASE]
+            and commit["tree"]["sha"] == FIXTURE_OUTPUT_TREE, "Disposable head tree or parent differs from reviewed edit")
+    return pr["number"], head
+
+
+def inspect_fixture_ci(execution, worker_digest, bot_id, api=gh_json):
+    """Recover a candidate run ID by reading GitHub when a dispatch acknowledgment is unavailable."""
+    number, head = read_fixture_draft(execution, worker_digest, bot_id, api)
+    root = f"repos/{FIXTURE_REPO}"
+    query = urlencode({"head_sha": head, "branch": FIXTURE_BRANCH, "event": "workflow_dispatch", "per_page": 2})
+    listing = api(f"{root}/actions/workflows/{CI_WORKFLOW_ID}/runs?{query}")
+    runs = listing["workflow_runs"]
+    require(type(listing["total_count"]) is int and isinstance(runs, list)
+            and listing["total_count"] == len(runs) <= 1, "No unique CI candidate in exact-head inventory")
+    if not runs:
+        return {"status": "NO_CI_RUN_VISIBLE", "draftNumber": number, "draftHead": head}
+    run, = runs
+    require(type(run["id"]) is int and run["id"] > 0 and run["repository"]["id"] == FIXTURE_ID
+            and run["head_sha"] == head and run["head_branch"] == FIXTURE_BRANCH and run["workflow_id"] == CI_WORKFLOW_ID
+            and run["event"] == "workflow_dispatch" and run["path"] == CI_FILE, "Unrelated CI candidate")
+    require(read_fixture_draft(execution, worker_digest, bot_id, api) == (number, head),
+            "Disposable draft changed during CI discovery")
+    return {"status": "CI_RUN_LOCATED", "draftNumber": number, "draftHead": head, "ciRunId": run["id"],
+            "runStatus": run["status"], "conclusion": run["conclusion"]}
+
+
+def verify_github(receipt, api=gh_json):
+    head, run_id = receipt["draftHead"], receipt["ciRunId"]
+    require(type(run_id) is int and run_id > 0 and receipt["observedContract"]["repositoryId"] == str(FIXTURE_ID)
+            and receipt["missionContract"]["repositoryId"] == "1273877600", "GitHub rehearsal target mismatch")
+    identity = (receipt["execution"], receipt["checks"]["workerEdit"]["evidenceSha256"], receipt["writerBotId"])
+    published = read_fixture_draft(*identity, api)
+    require(published == (receipt["draftNumber"], head), "Disposable draft lineage changed")
+    root = f"repos/{FIXTURE_REPO}"
+    endpoint = f"{root}/actions/runs/{run_id}"
+    run = api(endpoint)
+    require(run["id"] == run_id and run["repository"]["id"] == FIXTURE_ID and run["event"] == "workflow_dispatch"
+            and run["workflow_id"] == CI_WORKFLOW_ID and run["path"] == CI_FILE and run["head_sha"] == head
+            and run["head_branch"] == FIXTURE_BRANCH and run["status"] == "completed" and run["conclusion"] == "success"
+            and type(receipt["ciRunAttempt"]) is int and receipt["ciRunAttempt"] == run["run_attempt"] > 0, "Disposable exact-head CI mismatch")
+    require(api(f"{root}/contents/{CI_FILE}?ref={head}")["sha"] == CI_BLOB, "Disposable checkout workflow changed")
+    jobs = api(f"{root}/actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs")
+    require(jobs["total_count"] == len(jobs["jobs"]) == 1 and jobs["jobs"][0]["name"] == "Verify exact disposable proposal"
+            and jobs["jobs"][0]["conclusion"] == "success" and jobs["jobs"][0]["status"] == "completed"
+            and jobs["jobs"][0]["run_id"] == run_id and jobs["jobs"][0]["run_attempt"] == run["run_attempt"]
+            and jobs["jobs"][0]["head_sha"] == head, "Missing exact checkout verification job")
+    require(read_fixture_draft(*identity, api) == published, "Disposable draft changed during CI verification")
+    latest = api(endpoint)
+    require(all(latest.get(k) == run[k] for k in ("id", "head_sha", "run_attempt", "status", "conclusion")),
+            "Disposable CI attempt changed during verification")
+
+
+def require_passing_rehearsal(controller_mode):
+    try:
+        packet = load_packet()
+        number = packet["reviewComment"]
+        require(type(number) is int and number > 0, "Missing independent rehearsal review ID")
+        review_path = f"repos/{REPO}/issues/comments/{number}"
+        check(packet, gh_json(review_path), deployment(controller_mode), time.time())
+        verify_execution(packet["receipt"])
+        verify_github(packet["receipt"])
+        # Recheck both the serving pins and the reviewer’s decision after the provider queries.
+        current = deployment(controller_mode)
+        check(packet, gh_json(review_path), current, time.time())
+    except HandoffError:
+        raise
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise HandoffError("Rehearsal receipt, independent review or live deployment metadata unavailable or malformed") from exc
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Read-only discovery of CI for an existing disposable worker result")
+    commands = parser.add_subparsers(dest="operation", required=True)
+    inspect = commands.add_parser("inspect-ci", help="Locate the CI run for an existing reviewed disposable draft")
+    inspect.add_argument("--execution", required=True)
+    inspect.add_argument("--worker-sha256", required=True)
+    inspect.add_argument("--writer-bot-id", required=True, type=int)
+    storage = commands.add_parser("inspect-storage", help="Compare deployed GCS mounts and journal before running a rehearsal")
+    storage.add_argument("--job", required=True)
+    args = parser.parse_args()
+    try:
+        if args.operation == "inspect-storage":
+            print(json.dumps(inspect_deployed_storage(args.job)))
+        else:
+            print(json.dumps(inspect_fixture_ci(args.execution, args.worker_sha256, args.writer_bot_id)))
+    except HandoffError as exc:
+        parser.exit(1, f"Inspection held: {exc}\n")
+    except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
+        parser.exit(1, "Inspection held: missing or unreadable provider evidence\n")

@@ -68,7 +68,7 @@ class SuccessorHandoff(unittest.TestCase):
 
     def test_18_seconds_left_never_opens_the_signer(self):
         custody = self.simulate_handoff_age(12 * 60 - 18)
-        with patch.object(custody, "preflight"), patch.object(custody, "check_publication"), \
+        with patch.object(custody, "preflight"), patch.object(custody, "check_publication"), patch.object(custodian, "require_passing_rehearsal"), \
              patch.object(custodian.writer, "preflight_access_token"), \
              patch.object(custodian.subprocess, "check_output") as sign:
             with self.assertRaisesRegex(gate.HandoffError, "Insufficient protected handoff"):
@@ -86,7 +86,7 @@ class SuccessorHandoff(unittest.TestCase):
         def signer(*args, **kwargs):
             self.simulate_handoff_age(12 * 60 - 18)
             return b'{}'
-        with patch.object(custody, "preflight"), patch.object(custody, "check_publication"), \
+        with patch.object(custody, "preflight"), patch.object(custody, "check_publication"), patch.object(custodian, "require_passing_rehearsal"), \
              patch.object(custodian.writer, "preflight_access_token"), patch.object(custody, "check_envelope", return_value=payload), \
              patch.object(custodian.subprocess, "check_output", side_effect=signer), patch.object(custodian.select, "select") as prompt, \
              patch.object(custodian.writer, "request") as store:
@@ -109,7 +109,7 @@ class SuccessorHandoff(unittest.TestCase):
                 def signer(*args, **kwargs):
                     self.simulate_handoff_age(elapsed_at_prompt)
                     return b'{}'
-                with patch.object(custody, "preflight"), patch.object(custody, "check_publication"), \
+                with patch.object(custody, "preflight"), patch.object(custody, "check_publication"), patch.object(custodian, "require_passing_rehearsal"), \
                      patch.object(custodian.time, "time", return_value=completed), \
                      patch.object(custodian.writer, "preflight_access_token"), \
                      patch.object(custody, "check_envelope", return_value=payload), \

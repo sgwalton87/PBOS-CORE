@@ -42,15 +42,17 @@ export class HttpsModelLeaseIssuer {
 
     async issue(binding: RemoteWorkerBinding, signal: AbortSignal): Promise<ScopedModelLease> {
         const bindingDigest = evidenceDigest(evidenceJson(binding));
+        const rehearsal = binding.mission.repository === "sgwalton87/mb03-staging-rehearsal";
         const response = await this.request("/v1/codex/leases", "POST", {
+            ...(rehearsal ? { maxResponses: 1 } : {}),
             bindingDigest, fence: binding.fence, deadline: binding.deadline, audience: this.modelOrigin, permission: "responses:create",
         }, signal);
         if (response.status !== 201) {
             await response.body?.cancel();
             throw new Error("Scoped model lease issuance failed.");
         }
-        const data = await response.json() as ScopedModelLease & { bindingDigest: string; audience: string; permission: string };
-        if (data.bindingDigest !== bindingDigest || data.id !== binding.fence || data.audience !== this.modelOrigin ||
+        const data = await response.json() as ScopedModelLease & { bindingDigest: string; audience: string; permission: string; maxResponses?: number };
+        if ((rehearsal && data.maxResponses !== 1) || data.bindingDigest !== bindingDigest || data.id !== binding.fence || data.audience !== this.modelOrigin ||
             data.permission !== "responses:create" || !/^[A-Za-z0-9_-]{32,512}$/.test(data.token) ||
             !(Date.parse(data.expiresAt) > Date.now() && Date.parse(data.expiresAt) <= Date.parse(binding.deadline))) {
             throw new Error("Scoped model lease does not match the dispatch fence.");

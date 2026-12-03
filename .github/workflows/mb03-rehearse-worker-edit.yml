@@ -1,0 +1,33 @@
+name: MB-03 disposable Vercel worker edit
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_core:
+        description: Exact approved Core main commit
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: mb03-disposable-worker-edit
+  cancel-in-progress: false
+jobs:
+  edit:
+    if: github.ref == 'refs/heads/main' && github.actor_id == '294628948' && github.run_attempt == '1' && inputs.reviewed_core == github.sha
+    runs-on: ubuntu-latest
+    environment: pbos-genesis-staging
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - name: Verify the exact one-file edit and stop the disposable Sandbox
+        env:
+          MB03_REHEARSAL_VERCEL_TOKEN: ${{ secrets.MB03_REHEARSAL_VERCEL_TOKEN }}
+        run: node --import tsx pbos/tools/mb03-rehearse-worker-edit.ts | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

@@ -86,6 +86,19 @@ if subprocess.run(["runuser", "-u", user, "--", "/usr/bin/test", "-r", source]).
     raise SystemExit("worker can read administrative Git checkout")
 `;
 
+// Login shells in the pinned image cannot resolve Codex's transient patch helper.
+// Expose only the pinned binary's shipped argv[0] entrypoint, before dropping privileges.
+const PLAYBOOK_BOOTSTRAP = BOOTSTRAP.replace("os.mkdir(root, 0o755)", String.raw`
+helper = pathlib.Path("/usr/local/bin/apply_patch")
+parent = helper.parent.stat()
+if parent.st_uid != 0 or parent.st_mode & 0o022:
+    raise SystemExit("insecure patch command directory")
+if not os.path.lexists(helper):
+    helper.symlink_to(codex)
+if not helper.is_symlink() or helper.lstat().st_uid != 0 or helper.resolve(strict=True) != pathlib.Path(codex):
+    raise SystemExit("unexpected patch command")
+os.mkdir(root, 0o755)`);
+
 const COLLECT = String.raw`
 import base64, os, pathlib, stat, subprocess, sys
 root, relative, sha, expected = sys.argv[1:]
@@ -147,18 +160,55 @@ const workerCommand = ["-u", USER, "--", "/usr/bin/env", "-i", "PATH=/usr/local/
 
 
 async function bootstrap(vm: Vm, sha: string, codexBinaryDigest: string, signal: AbortSignal,
-    target: RemoteSandboxTarget = CANARY_TARGET) {
-    const result = await vm.runCommand({ cmd: "python3", sudo: true, signal, args: ["-I", "-c", BOOTSTRAP,
+    target: RemoteSandboxTarget = CANARY_TARGET, diagnostic = false) {
+    const result = await vm.runCommand({ cmd: "python3", sudo: true, signal, args: ["-I", "-c",
+        target.repository === PLAYBOOK_REMOTE_REPOSITORY ? PLAYBOOK_BOOTSTRAP : BOOTSTRAP,
         "/opt/pbos-source", ROOT, WORKTREE, HOME, CODEX_HOME, SCRATCH, USER, target.path,
         `https://github.com/${target.repository}`, sha, CODEX, codexBinaryDigest, target.before] });
-    if (result.exitCode !== 0) throw new Error("Vercel Sandbox source, binary, or write boundary could not be verified.");
+    if (result.exitCode !== 0) throw new Error("Vercel Sandbox source, binary, or write boundary could not be verified." +
+        (diagnostic ? await probeDiagnostic(result) : ""));
     if (target.repository === PLAYBOOK_REMOTE_REPOSITORY) {
         // Exercise the pinned CLI's actual Linux sandbox before acquiring a model lease.
         const probe = await vm.runCommand({ cmd: "runuser", sudo: true, cwd: WORKTREE, signal, timeoutMs: 6000,
             args: [...workerCommand, "sandbox", "--config", 'sandbox_mode="workspace-write"',
                 ...DISPOSABLE_CODEX_SANDBOX_CONFIG, "--", "/usr/bin/test", "-w", target.path] });
-        if (probe.exitCode !== 0) throw new Error("Playbook worker tool sandbox preflight failed before model lease issuance.");
+        if (probe.exitCode !== 0) throw new Error("Playbook worker tool sandbox preflight failed before model lease issuance." +
+            (diagnostic ? await probeDiagnostic(probe) : ""));
     }
+}
+
+async function editAndCollect(vm: Vm, target: RemoteSandboxTarget, missionId: string, sourceSha: string,
+    model: string, modelOrigin: string, playbook: boolean, time: () => number, signal: AbortSignal, diagnostic = false) {
+    const providerConfig = ["--config", 'model_provider="pbos_broker"', "--config", `model=${JSON.stringify(model)}`,
+        "--config", 'model_providers.pbos_broker.name="PBOS scoped broker"',
+        "--config", `model_providers.pbos_broker.base_url=${JSON.stringify(modelOrigin + "/v1")}`,
+        "--config", 'model_providers.pbos_broker.wire_api="responses"',
+        "--config", "model_providers.pbos_broker.requires_openai_auth=false",
+        "--config", "model_providers.pbos_broker.supports_websockets=false", "--config", 'web_search="disabled"'];
+    // The single Playbook worker needs no delegation. The pinned CLI otherwise
+    // advertises multi_agent_v1, which the restricted Responses broker rejects.
+    if (playbook) providerConfig.push("--config", "agents.enabled=false");
+    const agent = new CodexCanonPhaseImplementationAgent({
+        run: async (args) => {
+            const result = await vm.runCommand({ cmd: "runuser", args: [...workerCommand, args[0], ...providerConfig, ...args.slice(1)], cwd: WORKTREE, sudo: true, timeoutMs: Math.max(1, time()), signal });
+            if (result.exitCode !== 0) throw new Error("The Vercel Codex canary exited unsuccessfully." +
+                (diagnostic ? await probeDiagnostic(result) : ""));
+            return { stdout: "", stderr: "" };
+        },
+    });
+    await agent.execute({ missionId: missionId, title: `Update ${target.path} under an exact signed worker scope`,
+        rationale: `Replace the file contents with exactly ${JSON.stringify(target.after)}. Do not change other files.`,
+        repository: target.repository, revision: sourceSha, workingDirectory: WORKTREE, manifestPath: "",
+        disposableCore: { allowedPaths: [target.path], home: HOME, codexHome: CODEX_HOME, temporaryDirectory: SCRATCH }, signal });
+    signal.throwIfAborted();
+    const collected = await vm.runCommand({ cmd: "python3", sudo: true, signal, args: ["-I", "-c", playbook ? PLAYBOOK_COLLECT : COLLECT,
+        WORKTREE, target.path, sourceSha, target.after] });
+    if (collected.exitCode !== 0) throw new Error("The independent sandbox collector rejected the canary result.");
+    const contentBase64 = (await collected.stdout()).trim();
+    if (contentBase64 !== Buffer.from(target.after).toString("base64") || time() <= 0) {
+        throw new Error("The canary result was unexpected or arrived after the deadline.");
+    }
+    return contentBase64;
 }
 
 export interface VercelCanaryReadinessInput extends VercelControlIdentity {
@@ -262,25 +312,42 @@ export async function probeVercelCanary(input: VercelCanaryReadinessInput, signa
     return { status: "READY_WITHOUT_MODEL", sourceSha: input.sourceSha } as const;
 }
 
+function requireSandboxName(vm: Pick<Vm, "name">, requested: string) {
+    if (vm.name !== requested) throw new Error(`Sandbox identity mismatch. Reconcile requested sandbox=${requested}`);
+}
+
 async function confirmSandboxStop(api: SandboxApi, input: ImageIdentity, name: string, sessionId: string) {
     const { token, teamId, projectId } = input;
-    const observed = await api.get({ name, token, teamId, projectId, resume: false, signal: AbortSignal.timeout(5000) });
-    const session = observed.currentSession();
-    const requested = session.requestedStopAt?.getTime();
-    const stopped = session.stoppedAt?.getTime();
-    return observed.name === name && observed.persistent === false && matchesSandboxImage(observed.image, input.image) &&
-        session.sessionId === sessionId && session.status === "stopped" &&
-        requested !== undefined && stopped !== undefined && requested > 0 && stopped >= requested &&
-        observed.currentSnapshotId === undefined && session.snapshottedAt === undefined;
+    const signal = AbortSignal.timeout(5000);
+    const observed = await api.get({ name, token, teamId, projectId, resume: false, signal });
+    if (observed.name !== name || observed.persistent !== false || !matchesSandboxImage(observed.image, input.image) ||
+        observed.currentSnapshotId !== undefined) return false;
+
+    const matches = (id: string, status: string, requested: number | undefined, stopped: number | undefined,
+        snapshotted: boolean) => id === sessionId && status === "stopped" && !snapshotted &&
+        requested !== undefined && stopped !== undefined && Number.isSafeInteger(requested) && Number.isSafeInteger(stopped) &&
+        requested > 0 && stopped >= requested;
+    let session: ReturnType<Vm["currentSession"]>;
+    try {
+        session = observed.currentSession();
+    } catch {
+        // A stopped disposable guest can have a history entry and no active session.
+        const history = await observed.listSessions({ limit: 2, signal });
+        if (history.sessions.length !== 1 || history.pagination.next !== null) return false;
+        const entry = history.sessions[0];
+        return matches(entry.id, entry.status, entry.requestedStopAt, entry.stoppedAt, entry.snapshottedAt !== undefined);
+    }
+    return matches(session.sessionId, session.status, session.requestedStopAt?.getTime(),
+        session.stoppedAt?.getTime(), session.snapshottedAt !== undefined);
 }
 
 async function verifySessionStopped(stopped: Awaited<ReturnType<Vm["stop"]>> | undefined, sessionId: string | undefined,
-    failure: string, confirmByRead: (sessionId: string) => Promise<boolean>) {
+    failure: string, confirmByRead: (sessionId: string) => Promise<boolean>, requireReadback = false) {
     if (!sessionId || (stopped && (stopped.id !== sessionId || stopped.snapshot))) {
         throw new Error(`${failure} reason=stop-identity-or-snapshot`);
     }
-    if (stopped?.status === "stopped") return;
-    if (stopped && stopped.status !== "stopping") throw new Error(`${failure} reason=stop-state`);
+    if (stopped?.status === "stopped" && !requireReadback) return;
+    if (stopped && stopped.status !== "stopping" && stopped.status !== "stopped") throw new Error(`${failure} reason=stop-state`);
     const confirmed = await confirmByRead(sessionId).catch(() => {
         throw new Error(`${failure} reason=readback-unavailable`);
     });
@@ -288,28 +355,82 @@ async function verifySessionStopped(stopped: Awaited<ReturnType<Vm["stop"]>> | u
 }
 
 async function withReadinessSandbox(input: ImageIdentity, signal: AbortSignal, api: SandboxApi,
-    bootDiagnostics: boolean, check: (vm: Vm) => Promise<void>) {
+    bootDiagnostics: boolean, check: (vm: Vm) => Promise<void>,
+    options: { timeout?: number; requireStopReadback?: boolean } = {}) {
     signal.throwIfAborted();
     const sandboxName = `pbos-readiness-${randomUUID()}`;
-    const vm = await createSandbox(api, input, sandboxName, 60_000, signal, bootDiagnostics).catch(error => {
+    const vm = await createSandbox(api, input, sandboxName, options.timeout ?? 60_000, signal, bootDiagnostics).catch(error => {
         if (!bootDiagnostics) throw error;
         const reason = error instanceof SandboxCreateError ? error.message : "Sandbox create outcome unknown.";
         throw new Error(`${reason} sandbox=${sandboxName}`);
     });
+    requireSandboxName(vm, sandboxName);
     let sessionId: string | undefined;
+    let failure: Error | undefined;
     try {
         sessionId = vm.currentSession().sessionId;
         if (!sessionId || vm.persistent !== false || !matchesSandboxImage(vm.image, input.image) || vm.status !== "running") {
             throw new Error("Readiness sandbox returned an unexpected image or persistence state.");
         }
         await check(vm);
+    } catch (error) {
+        failure = error instanceof Error ? error : new Error("Worker probe failed");
     } finally {
-        const stopped = await vm.stop({ signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
-        await verifySessionStopped(stopped, sessionId,
-            `Readiness sandbox teardown was not confirmed. sandbox=${sandboxName}`,
-            id => confirmSandboxStop(api, input, sandboxName, id));
+        try {
+            const stopped = await vm.stop({ signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+            await verifySessionStopped(stopped, sessionId,
+                `Readiness sandbox teardown was not confirmed. sandbox=${sandboxName}`,
+                id => confirmSandboxStop(api, input, sandboxName, id), options.requireStopReadback);
+        } catch (cleanup) {
+            if (!failure) throw cleanup;
+            const detail = cleanup instanceof Error ? cleanup.message : "teardown unconfirmed";
+            throw new Error(`${failure.message}; ${detail} session=${sessionId ?? "unknown"}`);
+        }
     }
+    if (failure) throw new Error(`${failure.message} sandbox=${sandboxName} session=${sessionId ?? "unknown"} teardown=stopped`);
     return { sandboxName, sessionId, image: input.image, teardown: "stopped" } as const;
+}
+
+// Only the isolated fixture uses this diagnostic. Never emit request bodies, environment or prompts.
+async function probeDiagnostic(result: { exitCode: number; stderr(): Promise<string> }) {
+    const lines = (await result.stderr()).split("\n");
+    const known = lines.find(line => /^(bwrap: |sudo: |unshare: |unexpected |insecure Codex )/.test(line));
+    return ` exit=${result.exitCode}` + (known ? " " + known.replace(/[^a-zA-Z0-9 .:/'()_-]/g, "?").slice(0, 300) : "");
+}
+
+export const rehearsalWorker = {
+    image: "vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker@sha256:d3e2be0f9ca1b27e5fc839bef3f42fdafed1a04a4c227b600faf5110cae87b52",
+    teamId: "team_uEIqx3HHy04a9D2ePf3NwRdl", projectId: "prj_1zGe3VEqWFxaBgxRfKYPI9hafyg9",
+    source: "b2c2259d67f30ca068f32cd1889542991f294e42",
+    binary: "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+    beforeSha256: "7a4316190afbdb6b3a6113c1962e6c31f688bd0498a64e006415acde8ab78d9f"
+} as const;
+
+/** A fresh, network-denied guest. The loopback server supplies a tool call and cannot write the worker's target. */
+export async function probeWorkerEdit(token: string, before: string, fixture: string, signal: AbortSignal, api: SandboxApi = Sandbox) {
+    if (!token || /\s/.test(token) || evidenceDigest(before) !== rehearsalWorker.beforeSha256) {
+        throw new Error("Disposable credential or pinned input missing");
+    }
+    const target = { repository: PLAYBOOK_REMOTE_REPOSITORY, path: "docs/pbos-missions/MB03-MISSION-001.md",
+        before, after: "# Disposable MB-03 worker edit verified\n" };
+    const receipt = await withReadinessSandbox({ ...rehearsalWorker, token }, signal, api, true, async vm => {
+        await bootstrap(vm, rehearsalWorker.source, rehearsalWorker.binary, signal, target, true);
+        await vm.runCommand({ cmd: "runuser", sudo: true, detached: true, signal,
+            args: ["-u", "nobody", "--", "/usr/bin/python3", "-I", "-c", fixture, target.path, Buffer.from(target.after).toString("base64"),
+                Buffer.from(before).toString("base64")] });
+        const ready = await vm.runCommand({ cmd: "python3", args: ["-I", "-c",
+            "import socket,time\nfor _ in range(50):\n try:\n  socket.create_connection(('127.0.0.1',18883),.2).close(); break\n except OSError: time.sleep(.1)\nelse: raise SystemExit(1)"], signal });
+        if (ready.exitCode !== 0) throw new Error("Loopback fixture did not start");
+        const time = () => (vm.expiresAt?.getTime() ?? 0) - Date.now();
+        await editAndCollect(vm, target, "MB03-MISSION-001", rehearsalWorker.source, "gpt-4.1-mini",
+            "http://127.0.0.1:18883", true, time, signal, true);
+        const proof = await vm.runCommand({ cmd: "cat", args: ["/tmp/mb03-tool-receipt"], signal });
+        if (proof.exitCode !== 0 || (await proof.stdout()) !== "call_mb03_fixture") {
+            throw new Error("Missing completed Codex fixture tool turn");
+        }
+    }, { timeout: 180_000, requireStopReadback: true });
+    return { ...receipt, source: rehearsalWorker.source, codex: rehearsalWorker.binary, path: target.path,
+        teardownEvidence: "session-readback", outputSha256: evidenceDigest(target.after), upstream: "synthetic-loopback", verifiedChangedFiles: 1 };
 }
 
 export async function probeVercelWorkerBoot(input: ImageIdentity, signal: AbortSignal, api: SandboxApi = Sandbox) {
@@ -336,7 +457,7 @@ export function vercelIsolationProfile(policy: Pick<VercelCanaryPolicy,
     "image" | "codexBinaryDigest" | "model" | "teamId" | "projectId" | "sourceSha" | "playbook">, broker: string) {
     return evidenceDigest(evidenceJson({
         implementation: policy.playbook ? "pbos-vercel-playbook-v1" : "pbos-vercel-canary-v1", image: policy.image, codex: policy.codexBinaryDigest, model: policy.model,
-        teamId: policy.teamId, projectId: policy.projectId, broker: broker, bootstrap: evidenceDigest(BOOTSTRAP),
+        teamId: policy.teamId, projectId: policy.projectId, broker: broker, bootstrap: evidenceDigest(policy.playbook ? PLAYBOOK_BOOTSTRAP : BOOTSTRAP),
         collector: evidenceDigest(policy.playbook ? PLAYBOOK_COLLECT : COLLECT), egress: "broker-responses-post-only", persistent: false,
         ...(policy.playbook ? { repository: PLAYBOOK_REMOTE_REPOSITORY, mission: policy.playbook.missionId,
             sourceSha: policy.sourceSha, target: assertPlaybookRemoteTarget(policy.playbook) } : {}),
@@ -419,8 +540,11 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
         // Leave the broker's existing margin for that transit, then check actual expiry.
         const timeout = deadline - Date.now() - MODEL_LEASE_DEADLINE_MARGIN_MS;
         if (attempt.disposed || timeout < 1000) throw new Error("Vercel sandbox deadline elapsed before creation.");
-        attempt.create = createSandbox(this.sandbox, { ...identity, image: this.policy.image }, `pbos-${this.policy.playbook ? "playbook" : "canary"}-${binding.fence}`, timeout, signal);
-        const vm = attempt.sandbox = await attempt.create;
+        const name = `pbos-${this.policy.playbook ? "playbook" : "canary"}-${binding.fence}`;
+        attempt.create = createSandbox(this.sandbox, { ...identity, image: this.policy.image }, name, timeout, signal);
+        const vm = await attempt.create;
+        requireSandboxName(vm, name);
+        attempt.sandbox = vm;
         const expiresAt = vm.expiresAt?.getTime() ?? NaN;
         // Report only controller-defined conditions. Provider metadata can contain private values.
         const findings: string[] = [];
@@ -470,35 +594,9 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
         attempt.executing = true;
         const time = () => Math.min(Date.parse(binding.deadline), Date.parse(lease.expiresAt), vm.expiresAt?.getTime() ?? 0) - Date.now();
         if (time() < 1000) throw new Error("Vercel Sandbox execution credential is expired.");
-        const providerConfig = ["--config", 'model_provider="pbos_broker"', "--config", `model=${JSON.stringify(this.policy.model)}`,
-            "--config", 'model_providers.pbos_broker.name="PBOS scoped broker"',
-            "--config", `model_providers.pbos_broker.base_url=${JSON.stringify(this.policy.modelLeases.modelOrigin + "/v1")}`,
-            "--config", 'model_providers.pbos_broker.wire_api="responses"',
-            "--config", "model_providers.pbos_broker.requires_openai_auth=false",
-            "--config", "model_providers.pbos_broker.supports_websockets=false", "--config", 'web_search="disabled"'];
         const target = this.target();
-        // The single Playbook worker needs no delegation. The pinned CLI otherwise
-        // advertises multi_agent_v1, which the restricted Responses broker rejects.
-        if (this.policy.playbook) providerConfig.push("--config", "agents.enabled=false");
-        const agent = new CodexCanonPhaseImplementationAgent({
-            run: async (args) => {
-                const result = await vm.runCommand({ cmd: "runuser", args: [...workerCommand, args[0], ...providerConfig, ...args.slice(1)], cwd: WORKTREE, sudo: true, timeoutMs: Math.max(1, time()), signal });
-                if (result.exitCode !== 0) throw new Error("The Vercel Codex canary exited unsuccessfully.");
-                return { stdout: "", stderr: "" };
-            },
-        });
-        await agent.execute({ missionId: binding.mission.missionId, title: `Update ${target.path} under an exact signed worker scope`,
-            rationale: `Replace the file contents with exactly ${JSON.stringify(target.after)}. Do not change other files.`,
-            repository: target.repository, revision: binding.mission.sourceSha, workingDirectory: WORKTREE, manifestPath: "",
-            disposableCore: { allowedPaths: [target.path], home: HOME, codexHome: CODEX_HOME, temporaryDirectory: SCRATCH }, signal });
-        signal.throwIfAborted();
-        const collected = await vm.runCommand({ cmd: "python3", sudo: true, signal, args: ["-I", "-c", this.policy.playbook ? PLAYBOOK_COLLECT : COLLECT,
-            WORKTREE, target.path, binding.mission.sourceSha, target.after] });
-        if (collected.exitCode !== 0) throw new Error("The independent sandbox collector rejected the canary result.");
-        const contentBase64 = (await collected.stdout()).trim();
-        if (contentBase64 !== Buffer.from(target.after).toString("base64") || time() <= 0) {
-            throw new Error("The canary result was unexpected or arrived after the deadline.");
-        }
+        const contentBase64 = await editAndCollect(vm, target, binding.mission.missionId, binding.mission.sourceSha,
+            this.policy.model, this.policy.modelLeases.modelOrigin, !!this.policy.playbook, time, signal);
         const receipt = this.signed<RemoteReturn>(REMOTE_RETURN_DOMAIN, {
             providerId: this.policy.providerId, bindingDigest, sandboxId: vm.currentSession().sessionId,
             completedAt: new Date().toISOString(), status: "SUCCEEDED",
@@ -520,6 +618,7 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
                 const vm = await attempt.create.catch(async () => this.sandbox.get({
                     ...await this.credentials(), name, resume: false, signal,
                 }));
+                requireSandboxName(vm, name);
                 const sandboxId = vm.currentSession().sessionId;
                 let stopError: unknown;
                 const stopped = await vm.stop({ signal }).catch(error => {

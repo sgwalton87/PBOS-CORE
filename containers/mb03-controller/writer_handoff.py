@@ -27,6 +27,13 @@ def require(ok, message):
         raise HandoffError(message)
 
 
+def recovery_controller_args(args, mode):
+    require(mode in ("--recover-plan-ready", "--terminal-successor") and isinstance(args, list)
+            and len(args) >= 2 and all(isinstance(arg, str) and arg for arg in args)
+            and args[-1] == "--recover-plan-ready", "Unexpected protected recovery controller arguments")
+    return [*args[:-1], mode]
+
+
 def gh_json(endpoint, *args, body=None):
     command = ["gh", "api", endpoint, *args]
     if body is not None:

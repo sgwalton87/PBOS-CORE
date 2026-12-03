@@ -35,6 +35,7 @@ function setup(image = "fixture/canary@sha256:" + "a".repeat(64)) {
         modelLeases: { modelOrigin, issue: vi.fn(async () => ({ id: binding.fence, token: "fixture-model-token", expiresAt: timestamps().toISOString() })),
             revoke: vi.fn(async () => undefined) } };
     const vm = {
+        name: "",
         cwd: "/vercel/sandbox", status: "running", image: policy.image, persistent: false, expiresAt: new Date(Date.now() + 45_000),
         currentSession: () => ({ sessionId }),
         stop: vi.fn(async (): Promise<{ id: string; status: string; snapshot?: object }> => ({ id: sessionId, status: "stopped" })),
@@ -42,7 +43,7 @@ function setup(image = "fixture/canary@sha256:" + "a".repeat(64)) {
         runCommand: vi.fn(async (command: { cmd: string }) => ({ exitCode: command.cmd === "curl" ? 6 : 0,
             stdout: async () => Buffer.from(CANARY_AFTER).toString("base64") })),
     };
-    const api = { create: vi.fn(async (_params: object) => vm), get: vi.fn(async () => vm) };
+    const api = { create: vi.fn(async (params: { name: string }) => Object.assign(vm, { name: params.name })), get: vi.fn(async (params: { name: string }) => Object.assign(vm, { name: params.name })) };
     const provider = new VercelCanaryProvider(policy, api as unknown as Pick<typeof Sandbox, "create" | "get">);
     const signal = new AbortController().signal;
     const trust = { providerId: policy.providerId, publicKey: signer.publicKey, isolationProfile: provider.isolationProfile };
@@ -168,6 +169,22 @@ describe("MB-03.2 concrete SDK provider with synthetic transport", () => {
         expect(f.vm.stop).toHaveBeenCalledOnce();
     });
 
+    it.each(["exact", "wrong session", "another page", "snapshot", "running", "inverted time"])(
+        "checks session history when the stopped Sandbox has no current session: %s", async outcome => {
+            const { record, session, probe } = setupStopReadback();
+            const listSessions = vi.fn(async () => ({
+                sessions: [{ id: outcome === "wrong session" ? "other-session" : session.sessionId,
+                    status: outcome === "running" ? "running" : "stopped",
+                    requestedStopAt: 1000, stoppedAt: outcome === "inverted time" ? 900 : 1200,
+                    snapshottedAt: outcome === "snapshot" ? 1150 : undefined }],
+                pagination: { next: outcome === "another page" ? "cursor" : null },
+            }));
+            Object.assign(record, { currentSession: () => { throw new Error("No active session"); }, listSessions });
+            if (outcome === "exact") await expect(probe()).resolves.toMatchObject({sessionId: session.sessionId, teardown: "stopped"});
+            else await expect(probe()).rejects.toThrow("readback-mismatch");
+            expect(listSessions).toHaveBeenCalledOnce();
+        });
+
     it("reads the final session when the stop acknowledgement is still stopping", async () => {
         const { f, probe, get } = setupStopReadback();
         f.vm.stop.mockReset().mockResolvedValueOnce({ id: "sandbox-fixture", status: "stopping" });
@@ -249,8 +266,9 @@ describe("MB-03.2 concrete SDK provider with synthetic transport", () => {
             const f = setup();
             const deadline = Date.parse(f.binding.deadline);
             f.api.create.mockImplementationOnce(async options => {
+                f.vm.name = options.name;
                 vi.setSystemTime(Date.now() + delay);
-                f.vm.expiresAt = new Date(Date.now() + (options as { timeout: number }).timeout);
+                f.vm.expiresAt = new Date(Date.now() + (options as { name: string; timeout: number }).timeout);
                 return f.vm;
             });
             f.policy.modelLeases.issue.mockResolvedValueOnce({
@@ -389,6 +407,31 @@ describe("independent replay anchor and narrow model leases", () => {
         const late = makeBinding();
         await issuer.revoke(late, signal);
         await expect(issuer.issue(late, signal)).rejects.toThrow(/issuance failed/);
+    });
+
+    it("grants the disposable target at most one upstream call even under concurrent worker requests", async () => {
+        const upstream = vi.fn<typeof fetch>(async () => new Response("synthetic response"));
+        const broker = new CodexModelLeaseBroker({ adminCredential, openAiCredential: "synthetic-upstream-credential",
+            modelOrigin, model: "reviewed-model" }, upstream);
+        const route: typeof fetch = async (url, init) => broker.administer(new Request(url, init));
+        const issuer = new HttpsModelLeaseIssuer(adminOrigin, modelOrigin, async () => adminCredential, route);
+        const original = makeBinding();
+        const binding = { ...original, mission: { ...original.mission, repository: "sgwalton87/mb03-staging-rehearsal" } };
+        const signal = new AbortController().signal;
+        const grant = await issuer.issue(binding, signal);
+        const respond = () => broker.respond(new Request(modelOrigin + "/v1/responses", { method: "POST",
+            headers: { authorization: "Bearer " + grant.token }, body: JSON.stringify({model: "reviewed-model"}) }));
+        const replies = await Promise.all([respond(), respond()]);
+        expect(replies.map(r => r.status).sort()).toEqual([200, 403]);
+        expect(upstream).toHaveBeenCalledOnce();
+        await issuer.revoke(binding, signal);
+        const older = new HttpsModelLeaseIssuer(adminOrigin, modelOrigin, async () => adminCredential, async (url, init) => {
+            const reply = await route(url, init);
+            const body = await reply.json() as Record<string, unknown>;
+            delete body.maxResponses;
+            return Response.json(body, { status: reply.status });
+        });
+        await expect(older.issue({ ...binding, fence: randomUUID() }, signal)).rejects.toThrow("does not match");
     });
 
     it("restores encrypted evidence identically and refuses tampered backups", () => {

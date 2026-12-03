@@ -223,7 +223,7 @@ class RecoveryTests(unittest.TestCase):
         for consent in ("DECLINE", "EXECUTE "+payload["nonce"]):
             custody.stored = None
             response = io.StringIO(consent + "\n")
-            with patch.object(custodian, "github_preflight") as target, patch.object(custody, "preflight"), \
+            with patch.object(custodian, "github_preflight") as target, patch.object(custodian, "require_passing_rehearsal"), patch.object(custody, "preflight"), \
                  patch.object(h, "approved", return_value=START + 720), patch.object(custodian.select, "select",return_value=([1],[],[])), \
                  patch.object(custodian.sys, "stdin", response), patch.object(custodian.time, "time", return_value=START), \
                  patch.object(custodian.writer, "command", return_value=b"fixture"), \

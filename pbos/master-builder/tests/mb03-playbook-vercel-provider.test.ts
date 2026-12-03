@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import type { Sandbox } from "@vercel/sandbox";
@@ -7,7 +8,7 @@ import {
 } from "../playbook-remote-mission";
 import type { PlaybookMb03MissionId, PlaybookRemoteTarget } from "../playbook-remote-mission";
 import { CodexModelLeaseBroker } from "../codex-model-lease-broker";
-import { VercelPlaybookProvider } from "../vercel-remote-provider";
+import { VercelPlaybookProvider, probeWorkerEdit, rehearsalWorker } from "../vercel-remote-provider";
 import { fixtureDispatchBucket } from "./fixture-dispatch-journal";
 import { evidenceDigest, evidenceJson, requireRemoteSignature } from "../remote-attestation";
 import { REMOTE_DISPOSAL_DOMAIN, verifyProvision, verifyRemoteReturn, verifyRemoteDisposal } from "../trusted-remote-worker";
@@ -44,6 +45,7 @@ function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001", imageTest?
         }
     };
     const vm = {
+        name: "",
         status: "running", image: policy.image, persistent: false,
         expiresAt: new Date(Date.now() + 45_000),
         currentSession: () => ({ sessionId: "playbook-sandbox-fixture" }),
@@ -54,7 +56,7 @@ function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001", imageTest?
             stdout: async () => Buffer.from(after).toString("base64")
         }))
     };
-    const api = { create: vi.fn(async (_params: object) => vm), get: vi.fn(async (_params?: object) => vm) };
+    const api = { create: vi.fn(async (params: { name: string }) => Object.assign(vm, { name: params.name })), get: vi.fn(async (params: { name: string }) => Object.assign(vm, { name: params.name })) };
     const provider = new VercelPlaybookProvider(policy, api as unknown as Pick<typeof Sandbox, "create" | "get">);
     const trust = { providerId: policy.providerId, publicKey: keys.publicKey, isolationProfile: provider.isolationProfile };
     const signal = new AbortController().signal;
@@ -99,6 +101,27 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
             await expect(f.provider.provision(f.binding, f.signal)).rejects.toThrow("repeated");
         }
     );
+
+    it("rejects a different Sandbox before provisioning or stopping it", async () => {
+        const f = setup();
+        f.vm.name = "other-sandbox";
+        f.api.create.mockResolvedValueOnce(f.vm);
+        await expect(f.provider.provision(f.binding, f.signal)).rejects.toThrow("Sandbox identity mismatch");
+        await expect(f.provider.dispose(f.binding)).rejects.toThrow("Sandbox identity mismatch");
+        expect(f.vm.runCommand).not.toHaveBeenCalled();
+        expect(f.policy.modelLeases.issue).not.toHaveBeenCalled();
+        expect(f.vm.stop).not.toHaveBeenCalled();
+    });
+
+    it("refuses to stop an unrelated Sandbox returned by a cleanup lookup", async () => {
+        const f = setup();
+        f.api.create.mockRejectedValueOnce(new Error("create response lost"));
+        f.vm.name = "other-sandbox";
+        f.api.get.mockResolvedValueOnce(f.vm);
+        await expect(f.provider.provision(f.binding, f.signal)).rejects.toThrow();
+        await expect(f.provider.dispose(f.binding)).rejects.toThrow("Sandbox identity mismatch");
+        expect(f.vm.stop).not.toHaveBeenCalled();
+    });
 
     it.each(["lost stop response", "stopping response", "wrong session", "snapshot", "lookup denied", "revocation denied"])(
         "verifies mission cleanup before signing a disposal receipt: %s", async outcome => {
@@ -160,7 +183,7 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
             });
             try {
                 f.api.create.mockImplementationOnce(async params => {
-                    const send = (params as { fetch: typeof fetch }).fetch;
+                    const send = (params as { name: string; fetch: typeof fetch }).fetch;
                     const post = () => send("https://sandbox.example.invalid/v3/sandboxes", { method: "POST" });
                     try {
                         await post();
@@ -297,6 +320,55 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
     });
 });
 
+describe("disposable live-probe routing (simulated Vercel transport)", () => {
+    const before = readFileSync("pbos/production-runtime/tests/fixtures/mission-001-reviewed-input.md", "utf8");
+    it("rejects a different Sandbox before rehearsing or stopping it", async () => {
+        const f = setup();
+        f.vm.image = rehearsalWorker.image;
+        f.vm.name = "other-sandbox";
+        f.api.create.mockResolvedValueOnce(f.vm);
+        await expect(probeWorkerEdit("fixture-token", before, "fixture", f.signal,
+            f.api as unknown as Pick<typeof Sandbox, "create" | "get">)).rejects.toThrow("Sandbox identity mismatch");
+        expect(f.vm.runCommand).not.toHaveBeenCalled();
+        expect(f.vm.stop).not.toHaveBeenCalled();
+    });
+    it.each(["verified", "wrong bytes", "missing tool turn", "namespace denied", "wrong readback session", "missing readback", "command and teardown failed"])("requires all evidence: %s", async outcome => {
+        const f = setup();
+        f.vm.image = rehearsalWorker.image;
+        const after = "# Disposable MB-03 worker edit verified\n";
+        f.vm.runCommand.mockImplementation(async command => {
+            const denied = (outcome === "namespace denied" || outcome === "command and teardown failed") && command.args?.includes("sandbox");
+            const output = command.cmd === "cat" ? (outcome === "missing tool turn" ? "" : "call_mb03_fixture")
+                : Buffer.from(outcome === "wrong bytes" ? "-" : after).toString("base64");
+            return { exitCode: denied ? 1 : 0, stderr: async () => "bwrap: No permissions to create new namespace",
+                stdout: async () => output };
+        });
+        const get = vi.fn(async (params: {name: string}) => {
+            if (outcome === "missing readback" || outcome === "command and teardown failed") throw new Error("lookup unavailable");
+            return { name: params.name, image: rehearsalWorker.image, persistent: false, currentSession: () => ({
+                sessionId: outcome === "wrong readback session" ? "unrelated-session" : f.vm.currentSession().sessionId,
+                status: "stopped", requestedStopAt: new Date(1000), stoppedAt: new Date(2000),
+            }) };
+        });
+        if (outcome === "command and teardown failed") {
+            f.vm.stop.mockRejectedValueOnce(new Error("lost acknowledgment"));
+        }
+        const result = probeWorkerEdit("fixture-token", before, "fixture", f.signal, { create: f.api.create, get } as unknown as Pick<typeof Sandbox, "create" | "get">);
+        if (outcome === "verified") await expect(result).resolves.toMatchObject({ image: rehearsalWorker.image, teardown: "stopped",
+            teardownEvidence: "session-readback", outputSha256: evidenceDigest(after), verifiedChangedFiles: 1 });
+        else if (outcome === "wrong readback session") await expect(result).rejects.toThrow("readback-mismatch");
+        else if (outcome === "missing readback") await expect(result).rejects.toThrow("readback-unavailable");
+        else if (outcome === "command and teardown failed") await expect(result).rejects.toThrow(/bwrap: No permissions.*teardown.*readback-unavailable/);
+        else await expect(result).rejects.toThrow(outcome === "namespace denied" ? "bwrap: No permissions" :
+            outcome === "wrong bytes" ? "unexpected" : "tool turn");
+        expect(f.vm.stop).toHaveBeenCalledOnce();
+        expect(get).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({name: f.vm.name, resume: false}));
+        expect(f.api.create).toHaveBeenCalledWith(expect.objectContaining({persistent: false, networkPolicy: "deny-all", ports: []}));
+        expect(f.vm.updateNetworkPolicy).not.toHaveBeenCalled();
+        expect(f.policy.dispatch.reserve).not.toHaveBeenCalled();
+    });
+});
+
 // The image workflow sets this only on a disposable Linux runner. Real guest
 // processes run with no external network, host mounts, tokens, or model service.
 it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider commands inside the built Playbook image", async () => {
@@ -321,7 +393,7 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
     // The fixture supplies a tool call. Only the unprivileged Codex process may make the edit.
     run("python3", "-I", "-c",
         "import subprocess,sys; subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)",
-        "python3", "-I", "/tmp/mb03-tool-fixture.py", path, Buffer.from(after).toString("base64"));
+        "python3", "-I", "/tmp/mb03-tool-fixture.py", path, Buffer.from(after).toString("base64"), Buffer.from(f.target.before).toString("base64"));
     f.vm.runCommand.mockImplementation(async command => {
         const prefix = command.sudo ? ["sudo", "-n", "--"] : [];
         const cwd = command.cwd ?? "/";

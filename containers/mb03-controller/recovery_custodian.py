@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import recovery_handoff as h
+from rehearsal_gate import require_passing_rehearsal
 import writer_custodian as writer
 from writer_handoff import HandoffError, require, timestamp
 
@@ -52,6 +53,7 @@ class RecoveryCustody:
     issuance_budget = signing_budget + 120
     approval_version = h.APPROVAL_VERSION
     preview_mode = "--preview-plan-ready"
+    controller_mode = "--recover-plan-ready"
     sign_mode = "--recover-plan-ready"
 
     def check_preview(self, preview):
@@ -75,7 +77,9 @@ class RecoveryCustody:
     def approved(self, bound, reserve=0, *, return_deadline=False):
         return h.approved(bound, reserve, return_deadline=return_deadline)
 
-    def preflight(self):
+    def preflight(self, *, initial=True):
+        if initial:
+            require_passing_rehearsal(self.controller_mode)
         require(sys.stdin.isatty() and sys.stderr.isatty(), "Custodians need their interactive local terminal")
         for name in (self.private, self.public):
             path = Path(name)
@@ -97,11 +101,13 @@ class RecoveryCustody:
 
     def confirm(self, bound, grant, token):
         self.check_publication(token)
-        self.preflight()
+        self.preflight(initial=False)
         require(self.approved(bound) and timestamp(grant["expires_at"]) > time.time() + 900,
                 "Protected preflight or writer lifetime changed")
         access = writer.preflight_access_token()
         require(self.approved(bound, reserve=self.signing_budget), "Too late to start signing")
+        require_passing_rehearsal(self.controller_mode)
+        require(self.approved(bound, reserve=self.signing_budget), "Too late after rehearsal receipt verification")
         print("Writer scope and protected preflight passed. Viveca may now review the recovery signer.", flush=True)
         raw = subprocess.check_output([*SIGNER, self.sign_mode, "MB03-MISSION-001", "viveca-walton",
                                        self.private, self.public], cwd=ROOT, timeout=self.signer_timeout)
@@ -150,6 +156,7 @@ class RecoveryCustody:
 
 class TerminalCustody(RecoveryCustody):
     preview_mode = "--preview-terminal-successor"
+    controller_mode = "--terminal-successor"
     sign_mode = "--sign-terminal-successor"
 
     def __init__(self, private, public, image):
@@ -160,8 +167,8 @@ class TerminalCustody(RecoveryCustody):
         self.approved = successor.approved
         self.approval_version = successor.APPROVAL
 
-    def preflight(self):
-        super().preflight()
+    def preflight(self, *, initial=True):
+        super().preflight(initial=initial)
         self.flow.inspect_before_signing(self.image)
         self.flow.require_unused_slot()
 
