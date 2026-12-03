@@ -146,12 +146,13 @@ def verify_github(receipt, api=gh_json):
     root = f"repos/{FIXTURE_REPO}"
     require(api(root)["id"] == FIXTURE_ID, "Disposable GitHub repository identity changed")
     branch = "pbos/mission-MB03-MISSION-001"
-    drafts = api(root + "/pulls?state=all&base=main&head=sgwalton87%3Apbos%2Fmission-MB03-MISSION-001&per_page=2")
+    drafts = api(root + "/pulls?state=all&head=sgwalton87%3Apbos%2Fmission-MB03-MISSION-001&per_page=2")
     require(len(drafts) == 1, "Expected exactly one disposable proposal")
     pr, = drafts
     require(pr["number"] == receipt["draftNumber"] and pr["draft"] is True and pr["state"] == "open"
             and pr["head"]["repo"]["id"] == pr["base"]["repo"]["id"] == FIXTURE_ID
-            and pr["base"]["sha"] == FIXTURE_BASE and pr["head"]["sha"] == head and pr["head"]["ref"] == branch,
+            and pr["base"]["ref"] == "main" and pr["base"]["sha"] == FIXTURE_BASE
+            and pr["head"]["sha"] == head and pr["head"]["ref"] == branch,
             "Disposable draft lineage changed")
     run = api(f"{root}/actions/runs/{run_id}")
     require(run["id"] == run_id and run["repository"]["id"] == FIXTURE_ID and run["event"] == "workflow_dispatch"
@@ -172,7 +173,8 @@ def require_passing_rehearsal():
         review = gh_json(f"repos/{REPO}/issues/comments/{number}")
         check(packet, review, deployment(), time.time())
         verify_github(packet["receipt"])
-        require(time.time() < timestamp(packet["receipt"]["expiresAt"]), "Rehearsal receipt expired during verification")
+        # Read current serving pins again after remote CI and draft queries.
+        check(packet, review, deployment(), time.time())
     except HandoffError:
         raise
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:

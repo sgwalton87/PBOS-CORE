@@ -85,7 +85,7 @@ class RehearsalGateTest(unittest.TestCase):
         repo = {"id": gate.FIXTURE_ID}
         head, branch = receipt["draftHead"], "pbos/mission-MB03-MISSION-001"
         pr = {"number": 1, "draft": True, "state": "open", "head": {"repo": repo, "sha": head, "ref": branch},
-              "base": {"repo": repo, "sha": gate.FIXTURE_BASE}}
+              "base": {"repo": repo, "sha": gate.FIXTURE_BASE, "ref": "main"}}
         run = {"id": 10, "repository": repo, "event": "workflow_dispatch", "workflow_id": 439358392,
                "path": gate.CI_FILE, "head_sha": head, "head_branch": branch, "status": "completed",
                "conclusion": "success", "run_attempt": 1}
@@ -98,3 +98,26 @@ class RehearsalGateTest(unittest.TestCase):
             altered[index] = value
             with self.subTest(index=index), self.assertRaises(gate.HandoffError):
                 gate.verify_github(receipt, Mock(side_effect=altered))
+
+        def hidden_draft(endpoint):
+            if "/pulls?" in endpoint:
+                return [pr] if "base=main" in endpoint else [pr, dict(pr, number=2)]
+            return next(responses)
+
+        responses = iter([repo, run, {"sha": gate.CI_BLOB}, jobs])
+        with self.assertRaisesRegex(gate.HandoffError, "exactly one"):
+            gate.verify_github(receipt, hidden_draft)
+
+    def test_pin_change_during_github_readback_blocks_signature(self):
+        packet = {"receipt": self.receipt, "reviewComment": 12}
+        review = {"id": 12, "user": {"id": gate.REVIEWER}, "issue_url": gate.ISSUE,
+                  "body": "Independently verified MB-03 rehearsal PASS " + gate.digest(self.receipt)}
+        current = dict(self.pins)
+
+        def read_github(_receipt):
+            current["jobGeneration"] = "42"
+
+        with patch.object(gate, "load_packet", return_value=packet), patch.object(gate, "gh_json", return_value=review), \
+                patch.object(gate, "deployment", side_effect=lambda: dict(current)), patch.object(gate.time, "time", return_value=self.now), \
+                patch.object(gate, "verify_github", side_effect=read_github), self.assertRaisesRegex(gate.HandoffError, "jobGeneration"):
+            gate.require_passing_rehearsal()
