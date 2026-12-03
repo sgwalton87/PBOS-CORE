@@ -133,6 +133,13 @@ class RehearsalManifestTests(unittest.TestCase):
             with self.subTest(fields=list(changes)), patch.dict(target, changes), self.assertRaises(manifest.HandoffError):
                 self.verify()
 
+    def test_matching_manifests_cannot_substitute_a_canonical_storage_route(self):
+        proposed = self.volume("observation-state")["csi"]["volumeAttributes"]
+        signed = next(v for v in task(self.signed)["volumes"] if v["name"] == "observation-state")["csi"]["volumeAttributes"]
+        with patch.dict(signed, bucketName="workspace-fixture"), patch.dict(proposed, bucketName="workspace-fixture"), \
+                self.assertRaisesRegex(manifest.HandoffError, "sealed canonical"):
+            self.verify()
+
     def test_local_cli_needs_node_and_json_exports_without_cloud_tools(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -16,8 +16,9 @@ COMMAND = ["/usr/local/bin/mb03-stage-secrets"]
 ARGS = ["./node_modules/.bin/tsx", "pbos/tools/mb03-protected-playbook-codex.ts"]
 SERVICE_ACCOUNT = f"{JOB}@{PROJECT}.iam.gserviceaccount.com"
 STATE_MOUNTS = ("/var/lib/pbos-missions", "/var/lib/pbos-evidence")
-SHARED_MOUNTS = ("/var/lib/pbos-observation", "/var/run/pbos-canon",
-                 "/var/run/secrets/mb03/observation", "/var/run/secrets/mb03/provider-public")
+OBSERVATION_MOUNT = "/var/lib/pbos-observation"
+PPS_MOUNT = "/var/run/pbos-canon"
+SHARED_MOUNTS = (OBSERVATION_MOUNT, PPS_MOUNT, "/var/run/secrets/mb03/observation", "/var/run/secrets/mb03/provider-public")
 OPERATOR_MOUNT = "/var/run/secrets/mb03/operator"
 REHEARSAL_ROLE = "pbos_mb03_rehearsal_executor"
 REHEARSAL_PINS = {
@@ -139,11 +140,24 @@ def verify_rehearsal_job_manifest(signed, proposed):
             and len(volumes) == len(mounts), "Unexpected or aliased readiness mount or volume")
     require(all(mounts[path] == signed_mounts[path] for path in (*SHARED_MOUNTS, OPERATOR_MOUNT)),
             "Shared readiness mounts differ from reviewed controller paths")
+    snapshot_pin = literal_env(container, "PBOS_EXPECTED_STATE_SET_SHA256")
+    require(re.fullmatch(HASH, snapshot_pin), "Rehearsal readiness requires a sealed canonical snapshot pin")
+    canonical_mounts = {
+        OBSERVATION_MOUNT: ("pbos-genesis-staging-mb03-observation-state", f"mb03-admission/{snapshot_pin}"),
+        PPS_MOUNT: ("pbos-genesis-staging-mb03-pps", "PPS"),
+    }
     for path in SHARED_MOUNTS:
         volume = volumes[mounts[path]["name"]]
         require(volume == signed_volumes[volume["name"]], "Shared readiness volume differs from the signed candidate")
-        if "csi" in volume:
-            require(volume["csi"]["readOnly"] is True, "Canonical and PPS mounts must be read-only")
+        if path in canonical_mounts:
+            bucket, prefix = canonical_mounts[path]
+            csi = volume.get("csi", {})
+            attrs = csi.get("volumeAttributes", {})
+            options = attrs.get("mountOptions", "").split(",")
+            require(csi.get("driver") == "gcsfuse.run.googleapis.com" and csi.get("readOnly") is True
+                    and attrs.get("bucketName") == bucket
+                    and [option for option in options if option.startswith("only-dir=")] == [f"only-dir={prefix}"],
+                    "Expected the read-only sealed canonical and PPS storage routes")
         else:
             secret_volume(volume, "key" if path.endswith("/observation") else "public.pem")
     operator_secret = secret_volume(volumes[mounts[OPERATOR_MOUNT]["name"]], "public.pem")
