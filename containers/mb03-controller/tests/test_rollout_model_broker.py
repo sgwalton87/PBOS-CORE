@@ -1,0 +1,81 @@
+import copy
+import importlib.util
+import json
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+module = importlib.util.spec_from_file_location("broker_rollout", HERE.parent / "rollout_model_broker.py")
+broker = importlib.util.module_from_spec(module)
+module.loader.exec_module(broker)
+
+
+class BrokerRolloutTests(unittest.TestCase):
+    def setUp(self):
+        self.live = json.loads((HERE / "fixtures/broker-generation-one.json").read_text())
+        self.lost_response = False
+        self.writes = 0
+        self.serving_digest = broker.IMAGE
+
+    def api(self, method, path, body=None):
+        if method == "GET" and path == broker.SERVICE:
+            return copy.deepcopy(self.live)
+        if path.endswith(broker.PREVIOUS):
+            return {"status": {"imageDigest": broker.OLD}}
+        if method == "GET" and "/revisions/" in path:
+            return {"metadata": {"name": path.rsplit("/", 1)[1]}, "status": {"imageDigest": self.serving_digest,
+                    "conditions": [{"type": "Ready", "status": "True"}]},
+                    "spec": copy.deepcopy(self.live["spec"]["template"]["spec"])}
+        self.assertEqual(method, "PUT")
+        self.assertEqual(body["metadata"]["resourceVersion"], "fixture-version")
+        if path.endswith("?dryRun=all"):
+            return copy.deepcopy(body)
+        self.assertEqual(path, broker.SERVICE)
+        self.writes += 1
+        self.live["metadata"]["generation"] = 2
+        self.live["spec"] = copy.deepcopy(body["spec"])
+        name = broker.NAME + "-00002-example"
+        self.live["status"].update(observedGeneration=2, latestReadyRevisionName=name, latestCreatedRevisionName=name)
+        self.live["status"]["traffic"][0]["revisionName"] = name
+        if self.lost_response:
+            raise ConnectionResetError()
+
+    def test_preview_only_changes_image_and_upstream_version(self):
+        expected = copy.deepcopy(self.live["spec"])
+        spec = expected["template"]["spec"]
+        spec["containers"][0]["image"] = broker.IMAGE
+        spec["volumes"][1]["secret"]["items"][0]["key"] = "3"
+        self.assertEqual(broker.manifest(self.live)["spec"], expected)
+        self.assertEqual(broker.rollout(self.api)["serverPreview"], "passed")
+        self.assertEqual(self.writes, 0)
+
+    def test_lost_ack_reads_existing_revision(self):
+        self.lost_response = True
+        self.assertEqual(broker.rollout(self.api, True)["generation"], 2)
+        self.assertEqual(self.writes, 1)
+
+    def test_rejects_generation_or_spec_drift_before_write(self):
+        for field, value in (("generation", 2), ("uid", "other")):
+            with self.subTest(field=field):
+                with self.assertRaises(ValueError):
+                    broker.manifest(dict(self.live, metadata={**self.live["metadata"], field: value}))
+        self.live["spec"]["template"]["spec"]["containers"][0]["env"].pop()
+        with self.assertRaisesRegex(ValueError, "specification drift"):
+            broker.rollout(self.api, True)
+        self.assertEqual(self.writes, 0)
+
+    def test_changed_resource_version_after_preview_stops_write(self):
+        def concurrent(method, path, body=None):
+            result = self.api(method, path, body)
+            if path.endswith("?dryRun=all"):
+                self.live["metadata"]["resourceVersion"] = "changed"
+            return result
+        with self.assertRaisesRegex(ValueError, "changed during server preview"):
+            broker.rollout(concurrent, True)
+        self.assertEqual(self.writes, 0)
+
+    def test_wrong_serving_digest_fails_after_single_update(self):
+        self.serving_digest = broker.OLD
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            broker.rollout(self.api, True)
+        self.assertEqual(self.writes, 1)
