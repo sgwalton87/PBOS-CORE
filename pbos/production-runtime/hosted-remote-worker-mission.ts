@@ -122,7 +122,12 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
             mission: successor ? { ...input.mission, attemptId: successor.payload.nonce } : input.mission,
             deadline: new Date(deadlineMs).toISOString()
         });
-        let provisionVerified = false;
+        let cleanupProof: {
+            provision: ReturnType<typeof verifyProvision>;
+            envelope: Awaited<ReturnType<TrustedRemoteWorkerProvider["provision"]>>;
+            earliestDisposal: number;
+        } | undefined;
+        let returnArchived = false;
         let disposed: ReturnType<TrustedRemoteWorkerProvider["dispose"]> | undefined;
         const dispose = () => disposed ??= Promise.resolve().then(() => adapters.provider.dispose(binding));
         const onAbort = () => { void dispose().catch(() => undefined); };
@@ -132,7 +137,8 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
             controller.signal.throwIfAborted();
             const provisionEnvelope = structuredClone(await adapters.provider.provision(binding, controller.signal));
             const provision = verifyProvision(binding, provisionEnvelope, adapters.trust, Date.now());
-            provisionVerified = true;
+            cleanupProof = { provision, envelope: provisionEnvelope,
+                earliestDisposal: Math.max(startedAt, Date.parse(provision.issuedAt)) };
             controller.signal.throwIfAborted();
             if (!(await adapters.admission.assertFencedLease(lease))) throw new Error("Remote worker lease lost.");
             const delivered = structuredClone(await adapters.provider.execute(binding, {
@@ -140,6 +146,7 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
             }, controller.signal));
             controller.signal.throwIfAborted();
             const remote = verifyRemoteReturn(binding, provision, delivered.receipt, adapters.trust.publicKey, Date.now());
+            cleanupProof.earliestDisposal = Date.parse(remote.completedAt);
             if (!Array.isArray(delivered.files) || delivered.files.length !== 1 ||
                 delivered.files[0].path !== input.scope.path ||
                 typeof delivered.files[0].contentBase64 !== "string") {
@@ -169,6 +176,7 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
                 binding, provision: provisionEnvelope, receipt: delivered.receipt,
                 disposal: disposalEnvelope, manifest, ...(recovery ? { recovery } : {}), ...(successor ? { successor } : {})
             });
+            returnArchived = true;
             controller.signal.throwIfAborted();
             if (!(await adapters.admission.assertFencedLease(lease))) throw new Error("Remote worker lease lost.");
             const plaintext = Buffer.from(JSON.stringify({
@@ -202,12 +210,28 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
             try {
                 disposal = await dispose();
             } catch (cleanupError) {
-                if (cleanupError !== error) {
-                    throw new Error(`${reason} Remote worker cleanup also failed; reconcile the existing attempt.`,
-                        { cause: error });
-                }
+                if (cleanupError === error) throw error;
+                throw new Error(`${reason} Remote worker cleanup also failed; reconcile the existing attempt.`,
+                    { cause: error });
             }
-            if (successor && !provisionVerified && disposal) {
+            if (cleanupProof && !returnArchived) {
+                let evidenceId;
+                try {
+                    const observed = structuredClone(disposal);
+                    if (!observed) throw new Error("Signed remote disposal evidence is mandatory.");
+                    verifyRemoteDisposal(binding, cleanupProof.provision, observed,
+                        adapters.trust.publicKey, cleanupProof.earliestDisposal, Date.now());
+                    evidenceId = await adapters.trust.archive.preserve({
+                        schema: "pbos.mb03.failed-worker-disposal.v1", binding,
+                        provision: cleanupProof.envelope, disposal: observed,
+                    });
+                    if (!evidenceSha256(evidenceId)) throw new Error("Invalid disposal evidence digest.");
+                } catch {
+                    throw new Error(`${reason} Signed disposal evidence could not be verified or retained.`, { cause: error });
+                }
+                throw new Error(`${reason} Verified worker disposal ${evidenceId}.`, { cause: error });
+            }
+            if (successor && !cleanupProof && disposal) {
                 try {
                     verifyBoundRemoteDisposal(binding, adapters.trust.providerId, disposal,
                         adapters.trust.publicKey, startedAt, Date.now());

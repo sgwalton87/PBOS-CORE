@@ -201,6 +201,43 @@ describe("MB-03 hosted signed remote worker boundary", () => {
         expect(f.provider.execute).toHaveBeenCalledOnce();
     });
 
+    it("retains independently verifiable cleanup when remote execution fails after provisioning", async () => {
+        const f = fixture();
+        const archive = vi.spyOn(f.adapters.trust.archive, "preserve");
+        vi.mocked(f.provider.execute).mockRejectedValueOnce(new Error("broker request failed"));
+
+        await expect(executeHostedRemoteWorkerMission(f.input, f.adapters)).rejects.toThrow(
+            /broker request failed.*Verified worker disposal [a-f0-9]{64}/);
+        expect(archive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            schema: "pbos.mb03.failed-worker-disposal.v1",
+            provision: expect.objectContaining({ payload: expect.objectContaining({ sandboxId: "sandbox-fixture-1" }) }),
+            disposal: expect.objectContaining({ payload: expect.objectContaining({
+                sandboxId: "sandbox-fixture-1", status: "STOPPED_AND_REVOKED"
+            }) })
+        }));
+        expect(f.provider.dispose).toHaveBeenCalledOnce();
+        expect(f.commit).not.toHaveBeenCalled();
+    });
+
+    it("rejects a forged cleanup receipt after remote execution fails", async () => {
+        const f = fixture();
+        const archive = vi.spyOn(f.adapters.trust.archive, "preserve");
+        vi.mocked(f.provider.execute).mockRejectedValueOnce(new Error("broker request failed"));
+        const provider: TrustedRemoteWorkerProvider = {
+            ...f.provider,
+            dispose: async binding => {
+                const receipt = await f.provider.dispose(binding);
+                if (!receipt) throw Error("Missing fixture disposal receipt");
+                return { ...receipt, signature: "0".repeat(128) };
+            }
+        };
+
+        await expect(executeHostedRemoteWorkerMission(f.input, { ...f.adapters, provider })).rejects.toThrow(
+            /broker request failed.*Signed disposal evidence could not be verified or retained/);
+        expect(archive).not.toHaveBeenCalled();
+        expect(f.commit).not.toHaveBeenCalled();
+    });
+
     it("stops before remote execution when durable lease ownership is lost", async () => {
         const f = fixture();
         const losing = vi.fn(async () => vi.mocked(f.provider.provision).mock.calls.length === 0);
