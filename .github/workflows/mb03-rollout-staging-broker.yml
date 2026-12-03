@@ -1,0 +1,58 @@
+name: MB-03 protected staging broker rollout
+on:
+  pull_request:
+    paths:
+      - .github/workflows/mb03-rollout-staging-broker.yml
+      - containers/mb03-controller/rollout_model_broker.py
+      - containers/mb03-controller/tests/test_rollout_model_broker.py
+      - containers/mb03-controller/tests/fixtures/broker-generation-one.json
+  workflow_dispatch:
+    inputs:
+      reviewed_core:
+        description: Exact reviewed Core main commit for this one-time rollout
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_rollout_model_broker.py -v
+  rollout:
+    needs: verify
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'sgwalton87/PBOS-CORE' &&
+      github.ref == 'refs/heads/main' && github.actor_id == '294628948' &&
+      github.run_attempt == '1' && inputs.reviewed_core == github.sha
+    runs-on: ubuntu-latest
+    environment: pbos-genesis-staging
+    timeout-minutes: 10
+    concurrency:
+      group: mb03-staging-broker-rollout
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: pbos-github-deployer@pbos-genesis-staging.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Verify registry digest, preview and update only the pinned broker
+        shell: bash
+        run: |
+          set -euo pipefail
+          package=us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-staging/mb03-model-broker
+          digest=$(gcloud artifacts docker images describe "$package:c5cb905cb663c3299d9cf88c9471204a74b123f4" --project=pbos-genesis-staging --format='value(image_summary.digest)')
+          test "$digest" = sha256:5c4e8b2092cf7cc26e431a0311bd213c0629c78bd5b6cf03d82420822275f6f2
+          python3 containers/mb03-controller/rollout_model_broker.py --apply | tee -a "$GITHUB_STEP_SUMMARY"
