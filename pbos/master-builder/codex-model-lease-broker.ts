@@ -122,7 +122,11 @@ export class CodexModelLeaseBroker {
             if (Array.isArray(body.include)) body.include = body.include.filter(field => field !== "reasoning.encrypted_content");
         }
         const remaining = lease.expires - Date.now();
-        if (remaining <= 0 || lease.abort.signal.aborted || lease.remaining <= 0) return new Response(null, { status: 403 });
+        // A worker can disconnect while its request body is being read. Only
+        // charge its response budget once an upstream attempt is about to start.
+        if (request.signal.aborted || remaining <= 0 || lease.abort.signal.aborted || lease.remaining <= 0) {
+            return new Response(null, { status: 403 });
+        }
         lease.remaining--;
         try {
             const response = await this.#upstream("https://api.openai.com/v1/responses", {

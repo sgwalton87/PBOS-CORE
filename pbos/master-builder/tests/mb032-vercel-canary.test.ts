@@ -410,7 +410,10 @@ describe("independent replay anchor and narrow model leases", () => {
     });
 
     it("grants the disposable target at most one upstream call even under concurrent worker requests", async () => {
-        const upstream = vi.fn<typeof fetch>(async () => new Response("synthetic response"));
+        const upstream = vi.fn<typeof fetch>(async (_url, init) => {
+            init?.signal?.throwIfAborted();
+            return new Response("synthetic response");
+        });
         const broker = new CodexModelLeaseBroker({ adminCredential, openAiCredential: "synthetic-upstream-credential",
             modelOrigin, model: "reviewed-model" }, upstream);
         const route: typeof fetch = async (url, init) => broker.administer(new Request(url, init));
@@ -419,8 +422,13 @@ describe("independent replay anchor and narrow model leases", () => {
         const binding = { ...original, mission: { ...original.mission, repository: "sgwalton87/mb03-staging-rehearsal" } };
         const signal = new AbortController().signal;
         const grant = await issuer.issue(binding, signal);
-        const respond = () => broker.respond(new Request(modelOrigin + "/v1/responses", { method: "POST",
-            headers: { authorization: "Bearer " + grant.token }, body: JSON.stringify({model: "reviewed-model"}) }));
+        const respond = (workerSignal?: AbortSignal) => broker.respond(new Request(modelOrigin + "/v1/responses", { method: "POST",
+            headers: { authorization: "Bearer " + grant.token }, body: JSON.stringify({model: "reviewed-model"}), signal: workerSignal }));
+        const disconnectedWorker = new AbortController();
+        const canceled = respond(disconnectedWorker.signal);
+        disconnectedWorker.abort();
+        expect((await canceled).status).toBe(403);
+        expect(upstream).not.toHaveBeenCalled();
         const replies = await Promise.all([respond(), respond()]);
         expect(replies.map(r => r.status).sort()).toEqual([200, 403]);
         expect(upstream).toHaveBeenCalledOnce();
