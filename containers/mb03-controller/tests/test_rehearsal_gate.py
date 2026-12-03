@@ -148,6 +148,24 @@ class RehearsalGateTest(unittest.TestCase):
             gate.inspect_fixture_ci(self.receipt["execution"], "b" * 64, 123, api)
         self.assertEqual(api.call_count, 2)
 
+    def test_readiness_execution_is_rejected_before_github_discovery(self):
+        resource = self.receipt["execution"].replace("playbook-rehearsal", "playbook-readiness")
+        api = Mock()
+        with self.assertRaisesRegex(gate.HandoffError, "execution mismatch"):
+            gate.inspect_fixture_ci(resource, "b" * 64, 123, api)
+        api.assert_not_called()
+
+    def test_withdrawn_review_after_provider_readback_blocks_signature(self):
+        packet = {"receipt": self.receipt, "reviewComment": 12}
+        review = {"id": 12, "user": {"id": gate.REVIEWER}, "issue_url": gate.ISSUE,
+                  "body": "Independently verified MB-03 rehearsal PASS " + gate.digest(self.receipt)}
+        with patch.object(gate, "load_packet", return_value=packet), \
+                patch.object(gate, "gh_json", side_effect=[review, dict(review, body="Withdrawn")]), \
+                patch.object(gate, "deployment", return_value=self.pins), patch.object(gate.time, "time", return_value=self.now), \
+                patch.object(gate, "verify_execution"), patch.object(gate, "verify_github"), \
+                self.assertRaisesRegex(gate.HandoffError, "Independent review"):
+            gate.require_passing_rehearsal()
+
     def test_pin_change_during_github_readback_blocks_signature(self):
         packet = {"receipt": self.receipt, "reviewComment": 12}
         review = {"id": 12, "user": {"id": gate.REVIEWER}, "issue_url": gate.ISSUE,

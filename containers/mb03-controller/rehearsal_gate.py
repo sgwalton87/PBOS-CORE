@@ -17,6 +17,7 @@ PACKET = "infra/mb03/mission-001-rehearsal-receipt.json"
 PROJECT = "pbos-genesis-staging"
 REGION = "us-west1"
 JOB = "pbos-mb03-playbook-codex"
+REHEARSAL_JOB = "pbos-mb03-playbook-rehearsal"
 BROKER = "pbos-mb03-model-broker"
 ISSUE = f"https://api.github.com/repos/{REPO}/issues/95"
 REVIEWER = 359396399
@@ -173,8 +174,8 @@ def load_packet():
 
 def require_disposable_execution(execution):
     require(isinstance(execution, str) and re.fullmatch(
-        r"projects/(pbos-genesis-staging|211508256780)/locations/us-west1/jobs/([a-z][a-z0-9-]*)/executions/\2-[a-z0-9]+",
-        execution) and f"/jobs/{JOB}/" not in execution, "Disposable Cloud Run execution mismatch")
+        rf"projects/(?:{PROJECT}|211508256780)/locations/{REGION}/jobs/{REHEARSAL_JOB}/executions/{REHEARSAL_JOB}-[a-z0-9]+",
+        execution), "Disposable Cloud Run execution mismatch")
 
 
 def check(packet, review, current, now):
@@ -375,12 +376,13 @@ def require_passing_rehearsal():
         packet = load_packet()
         number = packet["reviewComment"]
         require(type(number) is int and number > 0, "Missing independent rehearsal review ID")
-        review = gh_json(f"repos/{REPO}/issues/comments/{number}")
-        check(packet, review, deployment(), time.time())
+        review_path = f"repos/{REPO}/issues/comments/{number}"
+        check(packet, gh_json(review_path), deployment(), time.time())
         verify_execution(packet["receipt"])
         verify_github(packet["receipt"])
-        # Read current serving pins again after remote CI and draft queries.
-        check(packet, review, deployment(), time.time())
+        # Recheck both the serving pins and the reviewer’s decision after the provider queries.
+        current = deployment()
+        check(packet, gh_json(review_path), current, time.time())
     except HandoffError:
         raise
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
