@@ -15,7 +15,7 @@ class BrokerRolloutTests(unittest.TestCase):
         self.live = json.loads((HERE / "fixtures/broker-generation-one.json").read_text())
         self.lost_response = False
         self.writes = 0
-        self.serving_digest = broker.IMAGE
+        self.serving_digest = broker.PACKAGE + "@sha256:607de14a8322795645fb7391c68cec6927409c92a53e9ddde35d50d7ef2cf1b6"
 
     def api(self, method, path, body=None):
         if method == "GET" and path == broker.SERVICE:
@@ -73,6 +73,12 @@ class BrokerRolloutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "changed during server preview"):
             broker.rollout(concurrent, True)
         self.assertEqual(self.writes, 0)
+
+    def test_attestation_is_not_the_serving_child(self):
+        self.serving_digest = broker.PACKAGE + "@sha256:6dff67e1e307033b0d189bebb89adc211d6d928d5be14dcb681bf7f2320601fd"
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            broker.rollout(self.api, True)
+        self.assertEqual(self.writes, 1)
 
     def test_wrong_serving_digest_fails_after_single_update(self):
         self.serving_digest = broker.OLD

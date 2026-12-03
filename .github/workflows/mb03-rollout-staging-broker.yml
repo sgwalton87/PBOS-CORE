@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/mb03-rollout-staging-broker.yml
+      - infra/mb03/model-broker-c5cb905.index.json
+      - containers/mb03-controller/verify-existing-readiness.py
       - containers/mb03-controller/rollout_model_broker.py
       - containers/mb03-controller/tests/test_rollout_model_broker.py
       - containers/mb03-controller/tests/fixtures/broker-generation-one.json
