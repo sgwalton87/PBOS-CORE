@@ -132,6 +132,24 @@ describe("isolated Mission 001 publication", () => {
         expect(writes).toEqual([]);
     });
 
+    it("holds before writing if a former proposal for this head was retargeted away from main", async () => {
+        const { context, checkpoint, archive } = workerResult();
+        const { request, writes } = provider();
+        const inspect: typeof fetch = async (url, options) => {
+            const u = new URL(String(url));
+            if (u.pathname.endsWith("/pulls") && (options?.method ?? "GET") === "GET" && !u.searchParams.has("base")) {
+                return Response.json([{number: 7, html_url: `https://github.com/${rehearsalRepository}/pull/7`,
+                    state: "closed", draft: true, head: {ref: branch, sha: head, repo},
+                    base: {ref: "elsewhere", sha: rehearsalBase, repo}, user: {type: "Bot", id: 123},
+                    body: `Disposable rehearsal execution ${context.execution}\nWorker evidence SHA-256 ${evidenceDigest(archive)}`}]);
+            }
+            return request(url, options);
+        };
+        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), lease, async () => true,
+            context, checkpoint, archive, "publish", inspect)).rejects.toThrow(/draft PR lineage/);
+        expect(writes).toEqual([]);
+    });
+
     it("blocks publication under another lease owner before contacting GitHub", async () => {
         const {context, checkpoint, archive} = workerResult();
         let calls = 0;

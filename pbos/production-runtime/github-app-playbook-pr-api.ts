@@ -210,7 +210,10 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   async findPullRequest(repository:string,branch:string,base:string):Promise<GithubDraftReference|null> {
     if(base!=="main"||!/^pbos\/mission-[a-zA-Z0-9_-]{1,90}$/.test(branch))throw new Error("PR lookup invalid.");
     const state = /^pbos\/mission-MB03-MISSION-(001|002)$/.test(branch) ? "all" : "open";
-    const response=await this.request(`https://api.github.com${this.repo(repository)}/pulls?state=${state}&head=sgwalton87%3A${encodeURIComponent(branch)}&base=main&per_page=2`,{
+    // A closed or retargeted disposable draft still accounts for this publication attempt.
+    const query = new URLSearchParams({state, head: "sgwalton87:" + branch, per_page: "2"});
+    if (repository !== rehearsalRepository) query.set("base", base);
+    const response=await this.request(`https://api.github.com${this.repo(repository)}/pulls?${query}`,{
       redirect:"error",headers:{"Authorization":`Bearer ${this.token}`,"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"},signal:AbortSignal.timeout(15000)});
     if(!response.ok)throw new Error(`GitHub PR lookup failed ${response.status}`);
     const list=await response.json() as Json[];
