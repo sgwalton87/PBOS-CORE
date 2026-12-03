@@ -47,8 +47,11 @@ def load_manifest(path):
 
 def execution_image(image, index_path=None):
     """Verify the original registry index bytes against the manifest's approved digest."""
+    return execution_image_from_index(image, (index_path or REVIEWED_INDEX).read_bytes())
+
+
+def execution_image_from_index(image, raw):
     repository, _, pin = image.rpartition("@")
-    raw = (index_path or REVIEWED_INDEX).read_bytes()
     require(repository and pin == "sha256:" + hashlib.sha256(raw).hexdigest(),
             "Reviewed image index digest mismatch")
     index = json.loads(raw)

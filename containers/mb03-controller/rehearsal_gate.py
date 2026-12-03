@@ -1,9 +1,12 @@
 """Read-only Mission 001 rehearsal attestation check. The reviewed Core commit pins the packet."""
+import base64
 import hashlib
 import json
 import re
+import runpy
 import subprocess
 import time
+from pathlib import Path
 
 from writer_handoff import HandoffError, REPO, gh_json, require, timestamp
 
@@ -138,6 +141,63 @@ CI_FILE = ".github/workflows/verify-disposable-edit.yml"
 CI_BLOB = "b2db3c1392c64390930542ee684094765ab73984"
 
 
+def describe_execution(name):
+    try:
+        return json.loads(subprocess.check_output(["gcloud", "run", "jobs", "executions", "describe", name,
+            "--project", PROJECT, "--region", REGION, "--format=json"], timeout=20, stderr=subprocess.DEVNULL))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise HandoffError(f"Cannot read disposable Cloud Run execution {name}") from None
+
+
+def verify_execution(receipt, read=describe_execution):
+    # check() has already bound this full resource to the independently reviewed packet.
+    resource = receipt["execution"].split("/")
+    job_name, name = resource[-3], resource[-1]
+    obj = read(name)
+    meta, spec, status = obj["metadata"], obj["spec"], obj["status"]
+    labels = meta["labels"]
+    require(obj["kind"] == "Execution" and meta["namespace"] == "211508256780" and meta["name"] == name
+            and labels["cloud.googleapis.com/location"] == REGION and labels["run.googleapis.com/job"] == job_name
+            and meta["uid"] == receipt["executionUid"] and labels["run.googleapis.com/jobUid"] == receipt["executionJobUid"]
+            and receipt["executionJobUid"] != receipt["plannedDeployment"]["jobUid"]
+            and labels["run.googleapis.com/jobGeneration"] == receipt["executionJobGeneration"],
+            "Disposable execution resource, UID or generation mismatch")
+    require(int(spec["taskCount"]) == 1 and int(spec["parallelism"]) == 1
+            and int(status.get("succeededCount", 0)) == 1 and int(spec["template"]["spec"]["maxRetries"]) == 0
+            and not any(int(status.get(k, 0)) for k in ("failedCount", "cancelledCount", "retriedCount"))
+            and [c["status"] for c in status["conditions"] if c["type"] == "Completed"] == ["True"]
+            and timestamp(status["startTime"]) <= timestamp(status["completionTime"]) <= timestamp(receipt["verifiedAt"]),
+            "Disposable execution did not complete once before attestation")
+    contract = receipt["observedContract"]
+    task = spec["template"]["spec"]
+    container, = task["containers"]
+    require(task["serviceAccountName"] == contract["controllerIdentity"], "Executed controller identity changed")
+    require(digest({"command": container["command"], "args": container["args"]}) == contract["controllerEntrypoint"],
+            "Executed controller command or arguments changed")
+    expected = contract["controllerImage"]
+    require(re.fullmatch(r"us-west1-docker\.pkg\.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:[0-9a-f]{64}", expected),
+            "Unpinned staging rehearsal controller image")
+    if container["image"] != expected:
+        index = receipt.get("controllerIndexBase64")
+        require(isinstance(index, str) and 0 < len(index) <= 1024 * 1024,
+                "Missing reviewed registry index for executed controller image")
+        try:
+            resolver = runpy.run_path(str(Path(__file__).with_name("verify-existing-readiness.py")))["execution_image_from_index"]
+            child = resolver(expected, base64.b64decode(index, validate=True))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise HandoffError("Executed controller image index is invalid or differs from its pin") from exc
+        require(container["image"] == child, "Executed controller image differs from verified Linux image")
+    nonce = receipt.get("attemptNonce")
+    require(isinstance(nonce, str) and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", nonce)
+            and [v.get("value") for v in container["env"] if v["name"] == "PBOS_SUCCESSOR_OWNER_NONCE"] == [nonce],
+            "Executed rehearsal nonce differs from the attested attempt")
+    for env, field in (("PBOS_PLAYBOOK_IMAGE", "workerImage"), ("PBOS_CODEX_BINARY_SHA256", "codexBinary"),
+                       ("PBOS_WORKER_MODEL", "model"), ("PBOS_MODEL_ORIGIN", "modelOrigin"),
+                       ("PBOS_VERCEL_SANDBOX_TEAM_ID", "sandboxTeam"), ("PBOS_VERCEL_SANDBOX_PROJECT_ID", "sandboxProject")):
+        require([v.get("value") for v in container["env"] if v["name"] == env] == [contract[field]],
+                f"Executed rehearsal configuration differs: {field}")
+
+
 def verify_github(receipt, api=gh_json):
     head = receipt["draftHead"]
     run_id = receipt["ciRunId"]
@@ -154,15 +214,27 @@ def verify_github(receipt, api=gh_json):
             and pr["base"]["ref"] == "main" and pr["base"]["sha"] == FIXTURE_BASE
             and pr["head"]["sha"] == head and pr["head"]["ref"] == branch,
             "Disposable draft lineage changed")
-    run = api(f"{root}/actions/runs/{run_id}")
+    author = pr.get("user") or {}
+    expected_body = (f"Disposable rehearsal execution {receipt['execution']}\n"
+                     f"Worker evidence SHA-256 {receipt['checks']['workerEdit']['evidenceSha256']}")
+    require(type(receipt.get("writerBotId")) is int and receipt["writerBotId"] > 0 and
+            author.get("id") == receipt["writerBotId"] and author.get("type") == "Bot" and pr.get("body") == expected_body,
+            "Disposable draft writer, execution or worker evidence mismatch")
+    endpoint = f"{root}/actions/runs/{run_id}"
+    run = api(endpoint)
     require(run["id"] == run_id and run["repository"]["id"] == FIXTURE_ID and run["event"] == "workflow_dispatch"
             and run["workflow_id"] == 439358392 and run["path"] == CI_FILE and run["head_sha"] == head
             and run["head_branch"] == branch and run["status"] == "completed" and run["conclusion"] == "success"
-            and type(run["run_attempt"]) is int and run["run_attempt"] > 0, "Disposable exact-head CI mismatch")
+            and type(receipt["ciRunAttempt"]) is int and receipt["ciRunAttempt"] == run["run_attempt"] > 0, "Disposable exact-head CI mismatch")
     require(api(f"{root}/contents/{CI_FILE}?ref={head}")["sha"] == CI_BLOB, "Disposable checkout workflow changed")
     jobs = api(f"{root}/actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs")
     require(jobs["total_count"] == len(jobs["jobs"]) == 1 and jobs["jobs"][0]["name"] == "Verify exact disposable proposal"
-            and jobs["jobs"][0]["conclusion"] == "success", "Missing exact checkout verification job")
+            and jobs["jobs"][0]["conclusion"] == "success" and jobs["jobs"][0]["status"] == "completed"
+            and jobs["jobs"][0]["run_id"] == run_id and jobs["jobs"][0]["run_attempt"] == run["run_attempt"]
+            and jobs["jobs"][0]["head_sha"] == head, "Missing exact checkout verification job")
+    latest = api(endpoint)
+    require(all(latest.get(k) == run[k] for k in ("id", "head_sha", "run_attempt", "status", "conclusion")),
+            "Disposable CI attempt changed during verification")
 
 
 def require_passing_rehearsal():
@@ -172,6 +244,7 @@ def require_passing_rehearsal():
         require(type(number) is int and number > 0, "Missing independent rehearsal review ID")
         review = gh_json(f"repos/{REPO}/issues/comments/{number}")
         check(packet, review, deployment(), time.time())
+        verify_execution(packet["receipt"])
         verify_github(packet["receipt"])
         # Read current serving pins again after remote CI and draft queries.
         check(packet, review, deployment(), time.time())

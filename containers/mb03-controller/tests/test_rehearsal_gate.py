@@ -1,4 +1,7 @@
+import base64
 import copy
+import hashlib
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -81,19 +84,24 @@ class RehearsalGateTest(unittest.TestCase):
         receipt = copy.deepcopy(self.receipt)
         receipt["observedContract"]["repositoryId"] = str(gate.FIXTURE_ID)
         receipt["missionContract"]["repositoryId"] = "1273877600"
-        receipt.update(ciRunId=10, draftNumber=1)
+        receipt.update(ciRunId=10, draftNumber=1, writerBotId=123, ciRunAttempt=1)
         repo = {"id": gate.FIXTURE_ID}
         head, branch = receipt["draftHead"], "pbos/mission-MB03-MISSION-001"
-        pr = {"number": 1, "draft": True, "state": "open", "head": {"repo": repo, "sha": head, "ref": branch},
+        pr = {"number": 1, "user": {"id": 123, "type": "Bot"},
+              "body": f"Disposable rehearsal execution {receipt['execution']}\nWorker evidence SHA-256 " + "b" * 64,
+              "draft": True, "state": "open", "head": {"repo": repo, "sha": head, "ref": branch},
               "base": {"repo": repo, "sha": gate.FIXTURE_BASE, "ref": "main"}}
         run = {"id": 10, "repository": repo, "event": "workflow_dispatch", "workflow_id": 439358392,
                "path": gate.CI_FILE, "head_sha": head, "head_branch": branch, "status": "completed",
                "conclusion": "success", "run_attempt": 1}
-        jobs = {"total_count": 1, "jobs": [{"name": "Verify exact disposable proposal", "conclusion": "success"}]}
-        evidence = [repo, [pr], run, {"sha": gate.CI_BLOB}, jobs]
+        jobs = {"total_count": 1, "jobs": [{"id": 20, "name": "Verify exact disposable proposal", "status": "completed",
+            "conclusion": "success", "run_id": 10, "run_attempt": 1, "head_sha": head}]}
+        evidence = [repo, [pr], run, {"sha": gate.CI_BLOB}, jobs, run]
         gate.verify_github(receipt, Mock(side_effect=evidence))
-        for index, value in ((1, [pr, pr]), (2, dict(run, head_sha="b"*40)), (3, {"sha": "b"*40}),
-                             (4, {"total_count": 0, "jobs": []})):
+        for index, value in ((1, [pr, pr]), (1, [dict(pr, body="different execution")]),
+                             (1, [dict(pr, user={"id": 456, "type": "Bot"})]), (2, dict(run, head_sha="b"*40)), (3, {"sha": "b"*40}),
+                             (4, {"total_count": 0, "jobs": []}), (4, {"total_count": 1, "jobs": [dict(jobs["jobs"][0], run_attempt=2)]}),
+                             (5, dict(run, run_attempt=2))):
             altered = list(evidence)
             altered[index] = value
             with self.subTest(index=index), self.assertRaises(gate.HandoffError):
@@ -104,7 +112,7 @@ class RehearsalGateTest(unittest.TestCase):
                 return [pr] if "base=main" in endpoint else [pr, dict(pr, number=2)]
             return next(responses)
 
-        responses = iter([repo, run, {"sha": gate.CI_BLOB}, jobs])
+        responses = iter([repo, run, {"sha": gate.CI_BLOB}, jobs, run])
         with self.assertRaisesRegex(gate.HandoffError, "exactly one"):
             gate.verify_github(receipt, hidden_draft)
 
@@ -119,5 +127,43 @@ class RehearsalGateTest(unittest.TestCase):
 
         with patch.object(gate, "load_packet", return_value=packet), patch.object(gate, "gh_json", return_value=review), \
                 patch.object(gate, "deployment", side_effect=lambda: dict(current)), patch.object(gate.time, "time", return_value=self.now), \
-                patch.object(gate, "verify_github", side_effect=read_github), self.assertRaisesRegex(gate.HandoffError, "jobGeneration"):
+                patch.object(gate, "verify_execution"), patch.object(gate, "verify_github", side_effect=read_github), self.assertRaisesRegex(gate.HandoffError, "jobGeneration"):
             gate.require_passing_rehearsal()
+
+    def test_execution_readback_binds_attempt_runtime_and_pinned_child_image(self):
+        index = json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": [{
+            "platform": {"os": "linux", "architecture": "amd64"}, "digest": "sha256:" + "f" * 64,
+            "mediaType": "application/vnd.oci.image.manifest.v1+json"}]}).encode()
+        repository = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:"
+        container = {"command": ["/entry"], "args": ["controller", "--fixture"], "image": repository + "f" * 64,
+                     "env": [{"name": e, "value": "fixture"} for e in ("PBOS_PLAYBOOK_IMAGE", "PBOS_CODEX_BINARY_SHA256",
+                         "PBOS_WORKER_MODEL", "PBOS_MODEL_ORIGIN", "PBOS_VERCEL_SANDBOX_TEAM_ID", "PBOS_VERCEL_SANDBOX_PROJECT_ID")]}
+        receipt = copy.deepcopy(self.receipt)
+        nonce = "964d9946-79c8-4185-bbdf-3594d0a735b5"
+        container["env"].append({"name":"PBOS_SUCCESSOR_OWNER_NONCE", "value":nonce})
+        receipt.update(attemptNonce=nonce, executionUid="exec-uid", executionJobUid="rehearsal-uid", executionJobGeneration="2",
+                       controllerIndexBase64=base64.b64encode(index).decode())
+        receipt["plannedDeployment"]["jobUid"] = "mission-uid"
+        receipt["observedContract"].update(controllerImage=repository + hashlib.sha256(index).hexdigest(),
+            controllerEntrypoint=gate.digest({k: container[k] for k in ("command","args")}))
+        labels = {"cloud.googleapis.com/location": "us-west1", "run.googleapis.com/job": "fixture",
+                  "run.googleapis.com/jobUid": "rehearsal-uid", "run.googleapis.com/jobGeneration": "2"}
+        task = {"serviceAccountName": "fixture", "maxRetries": 0, "containers": [container]}
+        status = {"succeededCount": 1, "conditions": [{"type": "Completed", "status": "True"}],
+                  "startTime": "2026-12-02T23:58:30Z", "completionTime": "2026-12-02T23:59:00Z"}
+        execution = {"kind":"Execution", "metadata":{"name": "fixture-abc", "namespace":"211508256780",
+                     "uid":"exec-uid", "labels":labels}, "spec": {"parallelism":1, "taskCount":1, "template":{"spec":task}}, "status":status}
+        lookup = Mock(return_value=execution)
+        gate.verify_execution(receipt, lookup)
+        lookup.assert_called_once_with("fixture-abc")
+        for obj, change, error in ((execution["metadata"], {"uid":"another"}, "UID"),
+                (labels, {"run.googleapis.com/job": "pbos-mb03-playbook-readiness"}, "resource"),
+                (receipt["plannedDeployment"], {"jobUid":"rehearsal-uid"}, "resource"),
+                (task, {"maxRetries":1}, "complete once"), (status, {"failedCount":1}, "complete once"),
+                (status, {"completionTime":"2026-12-04T00:00:00Z"}, "complete once"),
+                (task, {"serviceAccountName":"different"}, "identity"), (container, {"args":["--boot"]}, "command"),
+                (container, {"image":repository + "b" * 64}, "Linux image"),
+                (receipt, {"controllerIndexBase64":"e30="}, "index"), (receipt, {"attemptNonce":"5ee562e8-d436-42ea-a442-093240c21971"}, "nonce"),
+                (container, {"env":container["env"][1:]}, "workerImage")):
+            with self.subTest(change=change), patch.dict(obj, change), self.assertRaisesRegex(gate.HandoffError, error):
+                gate.verify_execution(receipt, lookup)
