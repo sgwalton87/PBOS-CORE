@@ -32,7 +32,7 @@ function workerResult() {
         signature: sign(null, evidenceSignatureInput(domain, payload), keys.privateKey).toString("hex")});
     const mission = createRemotePlaybookMission("b2c2259d67f30ca068f32cd1889542991f294e42", "fixture-worker",
         "fixture-state", "964d9946-79c8-4185-bbdf-3594d0a735b5", {missionId: "MB03-MISSION-001", before: "before", after: output.content});
-    const binding = {mission, authorityId: "fixture-authority", deadline: iso(60_000), fence: "worker-fence", approvalDigest: "c".repeat(64)};
+    const binding = {mission, authorityId: "fixture-authority", deadline: iso(60_000), fence: lease.ownerId, approvalDigest: "c".repeat(64)};
     const trust = {authorityId: binding.authorityId, publicKey: keys.publicKey, providerId: "fixture-provider", isolationProfile: "fixture-profile"};
     const identity = {sandboxId: "fixture-sandbox", providerId: trust.providerId, bindingDigest: evidenceDigest(evidenceJson(binding))};
     const manifest = [{path, digest: evidenceDigest(output.content)}];
@@ -132,6 +132,30 @@ describe("isolated Mission 001 publication", () => {
         expect(writes).toEqual([]);
     });
 
+    it("blocks publication under another lease owner before contacting GitHub", async () => {
+        const {context, checkpoint, archive} = workerResult();
+        let calls = 0;
+        const anotherLease = {...lease, ownerId: "replacement-owner", fencingToken: 2n};
+        const forbidden = async () => { calls++; throw Error("unexpected GitHub call"); };
+        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), anotherLease, async () => true,
+            context, checkpoint, archive, "publish", forbidden)).rejects.toThrow("worker and publisher lease owners differ");
+        expect(calls).toBe(0);
+    });
+
+    it("stops after branch creation when authority is revoked and reconciles the partial result read-only", async () => {
+        const {context, checkpoint, archive} = workerResult();
+        const {request, writes} = provider();
+        const publish = () => GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), lease,
+            async () => writes.length === 0, context, checkpoint, archive, "publish", request);
+        await expect(publish()).rejects.toThrow(/lease lost/);
+        const branchWrite = ["POST /repos/" + rehearsalRepository + "/git/refs"];
+        expect(writes).toEqual(branchWrite);
+        const replacement = {...lease, ownerId: "reconciliation-owner", fencingToken: 2n};
+        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), replacement, async () => true,
+            context, checkpoint, archive, "reconcile", request)).rejects.toThrow(/draft absent/);
+        expect(writes).toEqual(branchWrite);
+    });
+
     it("checks the worker signatures, exact bytes and admitted attempt before opening a GitHub connection", async () => {
         const {context, checkpoint, archive, evidence, record} = workerResult();
         let calls = 0;
@@ -139,7 +163,7 @@ describe("isolated Mission 001 publication", () => {
         const attempt = (ctx = context, bytes = checkpoint, stored = archive) =>
             GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), lease, async () => true, ctx, bytes, stored, "publish", forbidden);
         await expect(attempt({...context, executionAttemptNonce: "other"})).rejects.toThrow(/binding/);
-        await expect(attempt({...context, binding: {...context.binding, fence: "different"}})).rejects.toThrow(/binding/);
+        await expect(attempt({...context, binding: {...context.binding, fence: "different"}})).rejects.toThrow(/lease owners differ/);
         await expect(attempt({...context, executionStartedAt: Date.now() + 1000})).rejects.toThrow(/window/);
         await expect(attempt(context, Buffer.from("{}"))).rejects.toThrow(/checkpoint digest/);
         await expect(attempt(context, checkpoint, Buffer.from("{}"))).rejects.toThrow(/archive/);

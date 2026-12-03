@@ -31,6 +31,10 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
         execution.includes("/jobs/pbos-mb03-playbook-codex/")) {
       throw Error("Disposable publication evidence identity invalid.");
     }
+    // A later lease holder can inspect the original draft, but only the worker's owner can publish it.
+    if (operation === "publish" && context.binding.fence !== lease.ownerId) {
+      throw Error("Disposable worker and publisher lease owners differ.");
+    }
     const output = verifyRehearsalWorkerOutput(context, checkpoint, workerArchive);
     const client = await this.fromGrant(raw, requiredUntil, rehearsalRepository, 1481857849, request);
     const body = `Disposable rehearsal execution ${execution}\nWorker evidence SHA-256 ${output.workerEvidenceSha256}`;
