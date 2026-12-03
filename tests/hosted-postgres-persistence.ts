@@ -103,6 +103,8 @@ async function main() {
         await applyMigration("mb03-rehearsal-executor-grants", database);
         await admin(`REVOKE SELECT (nonce) ON pbos_runner.mission_approval_nonce FROM ${role};`);
         assert.equal(await ready(), false);
+        await assert.rejects(nonces.consume(randomUUID(), "MB03-MISSION-001", PLAYBOOK_REMOTE_REPOSITORY, expiresAt),
+            /permission denied/);
         await applyMigration("mb03-rehearsal-executor-grants", database);
         await admin(`GRANT DELETE ON pbos_runner.mission_approval_nonce TO ${role};`);
         assert.equal(await ready(), false);
