@@ -56,6 +56,47 @@ class RehearsalGateTest(unittest.TestCase):
         with self.assertRaisesRegex(gate.HandoffError, "jobGeneration"):
             self.verify(self.receipt, dict(self.pins, jobGeneration="42"))
 
+    def test_deployment_requires_unambiguous_literal_controller_and_broker_pins(self):
+        pins = {"PBOS_PLAYBOOK_IMAGE": "worker-image", "PBOS_CODEX_BINARY_SHA256": "a" * 64,
+                "PBOS_WORKER_MODEL": "gpt-4.1-mini", "PBOS_MODEL_ORIGIN": "https://broker.example.test",
+                "PBOS_VERCEL_SANDBOX_PROJECT_ID": "prj_fixture", "PBOS_VERCEL_SANDBOX_TEAM_ID": "team_fixture"}
+        controller = {"command": ["/entry"], "args": ["controller", "--recover-plan-ready"], "image": "controller-image",
+                      "env": [{"name": k, "value": v} for k, v in pins.items()] + [{"name": "PBOS_PLAYBOOK_SOURCE_SHA",
+                               "value": "b2c2259d67f30ca068f32cd1889542991f294e42"}]}
+        upstream = {"name": "PBOS_MODEL_UPSTREAM_KEY_FILE", "value": "/keys/upstream"}
+        model = {"name": "PBOS_WORKER_MODEL", "value": pins["PBOS_WORKER_MODEL"]}
+        broker = {"env": [upstream, model], "volumeMounts": [{"name": "keys", "mountPath": "/keys"}]}
+        ready = [{"type": "Ready", "status": "True"}]
+        running = {"observedGeneration": 1, "conditions": ready}
+        revision = "broker-00001"
+        task = {"containers": [controller], "serviceAccountName": "controller-account"}
+        resources = {
+            ("jobs", gate.JOB): {"metadata": {"uid": "controller-uid", "generation": 1}, "status": running,
+                                 "spec": {"template": {"spec": {"template": {"spec": task}}}}},
+            ("services", gate.BROKER): {"metadata": {"uid": "broker-uid", "generation": 1},
+                                        "status": {**running, "traffic": [{"percent": 100, "revisionName": revision}]}},
+            ("revisions", revision): {"metadata": {"name": revision}, "status": {"imageDigest": "broker-image", "conditions": ready},
+                                      "spec": {"serviceAccountName": "broker-account", "containers": [broker], "volumes": [
+                                          {"name": "keys", "secret": {"secretName": "mb03-model-upstream-api-key",
+                                                                     "items": [{"key": "3", "path": "upstream"}]}}]}},
+        }
+        read = lambda kind, name: resources[kind, name]
+        with patch.object(gate, "storage_bindings", return_value={}), patch.object(gate, "verify_write_routes"):
+            deployed = gate.deployment("--terminal-successor", read)
+            self.assertEqual(deployed["workerImage"], pins["PBOS_PLAYBOOK_IMAGE"])
+            self.assertEqual(deployed["model"], model["value"])
+            self.assertEqual(deployed["upstreamVersion"], "3")
+            controller_names = [*pins, "PBOS_PLAYBOOK_SOURCE_SHA"]
+            for container, name in [(controller, name) for name in controller_names] + [(broker, upstream["name"]), (broker, model["name"])]:
+                original = next(entry for entry in container["env"] if entry["name"] == name)
+                remaining = [entry for entry in container["env"] if entry["name"] != name]
+                for invalid in ([], [dict(original, value="different"), original], [original, original],
+                                [dict(original, valueFrom={"secretKeyRef": {"name": "fixture", "key": "1"}})],
+                                [dict(original, value=" ")]):
+                    with self.subTest(name=name, invalid=invalid), patch.dict(container, env=remaining + invalid), \
+                            self.assertRaisesRegex(gate.HandoffError, name):
+                        gate.deployment("--terminal-successor", read)
+
     def test_transcript_cannot_relabel_an_unexercised_path(self):
         for field in gate.PATH_PINS:
             receipt = copy.deepcopy(self.receipt)
@@ -270,7 +311,7 @@ class RehearsalGateTest(unittest.TestCase):
         container["env"].remove(source_env)
         for overrides in ([], [dict(source_env, value="a" * 40)], [source_env, source_env]):
             with self.subTest(overrides=overrides), patch.dict(container, env=[*container["env"], *overrides]), \
-                    self.assertRaisesRegex(gate.HandoffError, "Playbook source"):
+                    self.assertRaisesRegex(gate.HandoffError, "Playbook source|PBOS_PLAYBOOK_SOURCE_SHA"):
                 gate.verify_execution(receipt, lookup)
         container["env"].append(source_env)
         with patch.dict(receipt["plannedDeployment"], playbookSource="b" * 40), self.assertRaisesRegex(gate.HandoffError, "Playbook source"):
@@ -294,6 +335,11 @@ class RehearsalGateTest(unittest.TestCase):
         with patch.dict(receipt["observedContract"], evidenceDestination="gs://another/prefix"), \
                 self.assertRaisesRegex(gate.HandoffError, "differs from Cloud Run mount"):
             gate.verify_execution(receipt, lookup)
+        for name in ("PBOS_PLAYBOOK_IMAGE", "PBOS_SUCCESSOR_OWNER_NONCE"):
+            entry = next(e for e in container["env"] if e["name"] == name)
+            with self.subTest(name=name), patch.dict(entry, valueFrom={"secretKeyRef": {"name": "fixture", "key": "1"}}), \
+                    self.assertRaisesRegex(gate.HandoffError, name):
+                gate.verify_execution(receipt, lookup)
         for obj, change, error in ((execution["metadata"], {"uid":"another"}, "UID"),
                 (labels, {"run.googleapis.com/job": "pbos-mb03-playbook-readiness"}, "resource"),
                 (receipt["plannedDeployment"], {"jobUid":"rehearsal-uid"}, "resource"),
@@ -302,6 +348,6 @@ class RehearsalGateTest(unittest.TestCase):
                 (task, {"serviceAccountName":"different"}, "identity"), (container, {"args":["--boot"]}, "command"),
                 (container, {"image":repository + "b" * 64}, "Linux image"),
                 (receipt, {"controllerIndexBase64":"e30="}, "index"), (receipt, {"attemptNonce":"5ee562e8-d436-42ea-a442-093240c21971"}, "nonce"),
-                (container, {"env":container["env"][1:]}, "workerImage")):
+                (container, {"env":container["env"][1:]}, "PBOS_PLAYBOOK_IMAGE")):
             with self.subTest(change=change), patch.dict(obj, change), self.assertRaisesRegex(gate.HandoffError, error):
                 gate.verify_execution(receipt, lookup)

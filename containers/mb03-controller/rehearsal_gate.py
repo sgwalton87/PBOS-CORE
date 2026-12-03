@@ -34,6 +34,9 @@ PATH_PINS = {"controllerImage", "workerImage", "codexBinary", "controllerIdentit
              "brokerImage", "brokerIdentity", "upstreamVersion", "model", "modelOrigin", "sandboxProject",
              "sandboxTeam", "bootstrapCommand", "workerCommand", "workerIdentity", "isolationPolicy",
              "controllerEntrypoint", "publisherPath", "verifierPath"}
+CONTROLLER_ENV_PINS = {"workerImage": "PBOS_PLAYBOOK_IMAGE", "codexBinary": "PBOS_CODEX_BINARY_SHA256",
+                       "model": "PBOS_WORKER_MODEL", "modelOrigin": "PBOS_MODEL_ORIGIN",
+                       "sandboxProject": "PBOS_VERCEL_SANDBOX_PROJECT_ID", "sandboxTeam": "PBOS_VERCEL_SANDBOX_TEAM_ID"}
 
 
 def digest(value):
@@ -128,10 +131,20 @@ def inspect_deployed_storage(name, read=describe):
 def reviewed_playbook_source(container):
     decision = Path(__file__).resolve().parents[2] / "infra/mb03/mission-001-continuation-review.json"
     expected = json.loads(decision.read_text())["decision"]["originalSource"]
-    values = [e.get("value") for e in container["env"] if e["name"] == "PBOS_PLAYBOOK_SOURCE_SHA"]
-    require(isinstance(expected, str) and re.fullmatch(r"[a-f0-9]{40}", expected) and values == [expected],
+    require(isinstance(expected, str) and re.fullmatch(r"[a-f0-9]{40}", expected) and
+            literal_env(container, "PBOS_PLAYBOOK_SOURCE_SHA") == expected,
             "Playbook source differs from the reviewed Mission 001 revision or is ambiguous")
     return expected
+
+
+def literal_env(container, name):
+    entries = [entry for entry in container["env"] if entry["name"] == name]
+    require(len(entries) == 1, f"Expected exactly one literal {name}")
+    entry, = entries
+    value = entry.get("value")
+    require(isinstance(value, str) and value and value == value.strip() and "valueFrom" not in entry,
+            f"Expected a nonempty literal {name}")
+    return value
 
 
 def deployment(controller_mode, read=describe):
@@ -157,23 +170,22 @@ def deployment(controller_mode, read=describe):
     require(isinstance(command, list) and command and all(isinstance(arg, str) and arg for arg in command),
             "Missing deployed controllerEntrypoint")
     entrypoint = digest({"command": command, "args": recovery_controller_args(container["args"], controller_mode)})
-    env = {e["name"]: e.get("value") for e in container["env"]}
+    pins = {field: literal_env(container, name) for field, name in CONTROLLER_ENV_PINS.items()}
     broker = revision["spec"]
     broker_container, = broker["containers"]
-    upstream, = [e["value"] for e in broker_container["env"] if e["name"] == "PBOS_MODEL_UPSTREAM_KEY_FILE"]
+    upstream = literal_env(broker_container, "PBOS_MODEL_UPSTREAM_KEY_FILE")
     mounts = {v["name"]: v["mountPath"] for v in broker_container["volumeMounts"]}
     upstream_version, = [item["key"] for volume in broker["volumes"] if volume.get("secret", {}).get("secretName")
                          == "mb03-model-upstream-api-key" for item in volume["secret"]["items"]
                          if mounts[volume["name"]] + "/" + item["path"] == upstream]
-    model, = [e["value"] for e in broker_container["env"] if e["name"] == "PBOS_WORKER_MODEL"]
-    require(model == env["PBOS_WORKER_MODEL"], "Deployed worker and broker select different models")
+    require(literal_env(broker_container, "PBOS_WORKER_MODEL") == pins["model"],
+            "Deployed worker and broker select different models")
     mounted = storage_bindings(task)
     verify_write_routes(JOB, task, mounted)
-    return {"storageBindings": mounted, "playbookSource": reviewed_playbook_source(container), "controllerEntrypoint": entrypoint, "controllerImage": container["image"], "workerImage": env["PBOS_PLAYBOOK_IMAGE"],
-            "codexBinary": env["PBOS_CODEX_BINARY_SHA256"], "controllerIdentity": task["serviceAccountName"],
-            "brokerIdentity": broker["serviceAccountName"], "upstreamVersion": upstream_version, "model": model,
-            "modelOrigin": env["PBOS_MODEL_ORIGIN"], "sandboxProject": env["PBOS_VERCEL_SANDBOX_PROJECT_ID"],
-            "sandboxTeam": env["PBOS_VERCEL_SANDBOX_TEAM_ID"], "jobUid": job["metadata"]["uid"], "jobGeneration": str(job["metadata"]["generation"]),
+    return {**pins, "storageBindings": mounted, "playbookSource": reviewed_playbook_source(container),
+            "controllerEntrypoint": entrypoint, "controllerImage": container["image"], "controllerIdentity": task["serviceAccountName"],
+            "brokerIdentity": broker["serviceAccountName"], "upstreamVersion": upstream_version,
+            "jobUid": job["metadata"]["uid"], "jobGeneration": str(job["metadata"]["generation"]),
             "jobSpecSha256": digest(job["spec"]), "brokerUid": service["metadata"]["uid"],
             "brokerRevision": name, "brokerImage": revision["status"]["imageDigest"],
             "brokerSpecSha256": digest(revision["spec"]), "brokerTrafficSha256": digest(traffic)}
@@ -300,12 +312,10 @@ def verify_execution(receipt, read=describe_execution):
         require(container["image"] == child, "Executed controller image differs from verified Linux image")
     nonce = receipt.get("attemptNonce")
     require(isinstance(nonce, str) and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", nonce)
-            and [v.get("value") for v in container["env"] if v["name"] == "PBOS_SUCCESSOR_OWNER_NONCE"] == [nonce],
+            and literal_env(container, "PBOS_SUCCESSOR_OWNER_NONCE") == nonce,
             "Executed rehearsal nonce differs from the attested attempt")
-    for env, field in (("PBOS_PLAYBOOK_IMAGE", "workerImage"), ("PBOS_CODEX_BINARY_SHA256", "codexBinary"),
-                       ("PBOS_WORKER_MODEL", "model"), ("PBOS_MODEL_ORIGIN", "modelOrigin"),
-                       ("PBOS_VERCEL_SANDBOX_TEAM_ID", "sandboxTeam"), ("PBOS_VERCEL_SANDBOX_PROJECT_ID", "sandboxProject")):
-        require([v.get("value") for v in container["env"] if v["name"] == env] == [contract[field]],
+    for field, name in CONTROLLER_ENV_PINS.items():
+        require(literal_env(container, name) == contract[field],
                 f"Executed rehearsal configuration differs: {field}")
 
 
