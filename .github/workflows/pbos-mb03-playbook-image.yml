@@ -51,12 +51,15 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Rehearse bootstrap, unprivileged Codex transport and exact-file collection offline
+      - name: Install Ubuntu packages and prepare KVM
+        timeout-minutes: 8
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-system-x86 linux-image-virtual initramfs-tools
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-          bash pbos/master-builder/tests/offline-worker/rehearse.sh
+      - name: Rehearse bootstrap, unprivileged Codex transport and exact-file collection offline
+        timeout-minutes: 5
+        run: bash pbos/master-builder/tests/offline-worker/rehearse.sh
       - name: Assert no publication or execution
         run: |
           echo "Image was built only on the ephemeral GitHub runner."
