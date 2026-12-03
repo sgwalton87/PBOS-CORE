@@ -1,5 +1,6 @@
 import { evidenceDigest, evidenceJson } from "./remote-attestation";
 import type { RemoteWorkerBinding } from "./trusted-remote-worker";
+import { isPlaybookRehearsalScope } from "./playbook-remote-mission";
 
 // Both clocks must fit inside the same signed binding. The broker ends leases
 // this far before the deadline, leaving room for the Sandbox session to start.
@@ -40,9 +41,27 @@ export class HttpsModelLeaseIssuer {
             body: evidenceJson(body) });
     }
 
-    async issue(binding: RemoteWorkerBinding, signal: AbortSignal): Promise<ScopedModelLease> {
+    issue(binding: RemoteWorkerBinding, signal: AbortSignal): Promise<ScopedModelLease> {
+        return this.issueWithLimit(binding, signal, binding.mission.repository === "sgwalton87/mb03-staging-rehearsal");
+    }
+
+    forRehearsal(): Pick<HttpsModelLeaseIssuer, "modelOrigin" | "issue" | "revoke"> {
+        const requireBinding = (binding: RemoteWorkerBinding) => {
+            if (!isPlaybookRehearsalScope(binding.mission)) throw Error("REHEARSAL_MODEL_BINDING");
+        };
+        return { modelOrigin: this.modelOrigin,
+            issue: async (binding, signal) => {
+                requireBinding(binding);
+                return this.issueWithLimit(binding, signal, true);
+            },
+            revoke: async (binding, signal) => {
+                requireBinding(binding);
+                return this.revoke(binding, signal);
+            } };
+    }
+
+    private async issueWithLimit(binding: RemoteWorkerBinding, signal: AbortSignal, rehearsal: boolean): Promise<ScopedModelLease> {
         const bindingDigest = evidenceDigest(evidenceJson(binding));
-        const rehearsal = binding.mission.repository === "sgwalton87/mb03-staging-rehearsal";
         const response = await this.request("/v1/codex/leases", "POST", {
             ...(rehearsal ? { maxResponses: 1 } : {}),
             bindingDigest, fence: binding.fence, deadline: binding.deadline, audience: this.modelOrigin, permission: "responses:create",

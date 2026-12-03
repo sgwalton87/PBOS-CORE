@@ -6,9 +6,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { ProductionMissionRunner, ProductionMissionRequest, ProductionMissionExecutor, ProductionMissionSequence } from "./production-mission-runner";
 import { rehearsalRepository } from "./fenced-playbook-pr-executor";
-import { PLAYBOOK_REMOTE_REPOSITORY } from "../master-builder/playbook-remote-mission";
+import { isPlaybookRehearsalScope, PLAYBOOK_REMOTE_REPOSITORY } from "../master-builder/playbook-remote-mission";
 import { MissionQueueItem } from "./contracts";
-import { HostedMissionScope, SignedHostedMissionApproval, verifyHostedMissionApproval } from "./hosted-signed-mission-approval";
+import { HostedMissionScope, SignedHostedMissionApproval, SignedHostedRehearsalApproval,
+  verifyHostedMissionApproval, verifyHostedRehearsalApproval } from "./hosted-signed-mission-approval";
 
 export interface HostedExecutionLease {
   readonly resource: string;
@@ -27,13 +28,51 @@ export interface HostedExecutionDependencies {
   readonly renewFencedLease: (lease: HostedExecutionLease) => Promise<boolean>;
   readonly recordApprovalNonce: (nonce: string, missionId: string, repository: string, expiresAt: string) => Promise<boolean>;
 }
-export async function runHostedApprovedMission(
+type ExecutorFor = (mission: MissionQueueItem, lease: HostedExecutionLease,
+  current: HostedExecutionDependencies["assertFencedLease"]) => ProductionMissionExecutor | undefined;
+type FinishRehearsal = (sequence: ProductionMissionSequence, lease: HostedExecutionLease,
+  current: HostedExecutionDependencies["assertFencedLease"]) => Promise<void>;
+
+export function runHostedApprovedMission(
   runner: ProductionMissionRunner,
   request: ProductionMissionRequest,
   approval: SignedHostedMissionApproval,
   dependencies: HostedExecutionDependencies,
   missionScope: HostedMissionScope,
-  executorFor: (mission: MissionQueueItem, lease: HostedExecutionLease) => ProductionMissionExecutor | undefined
+  executorFor: ExecutorFor
+): Promise<ProductionMissionSequence> {
+  return runHostedAuthorizedMission(runner, request, approval, dependencies, executorFor, () =>
+    verifyHostedMissionApproval(approval, {
+      missionId: approval.payload.missionId, repository: request.repository,
+      commit: request.commit, operatorId: request.actorId, scope: missionScope
+    }, dependencies.trustedPublicKeyPem));
+}
+
+export function runHostedApprovedRehearsal(
+  runner: ProductionMissionRunner, request: ProductionMissionRequest, approval: SignedHostedRehearsalApproval,
+  dependencies: HostedExecutionDependencies, scope: HostedMissionScope, writerBotId: number,
+  executorFor: ExecutorFor, finish: FinishRehearsal
+) {
+  const authorized = () => {
+    const { missionId, nonce } = approval.payload;
+    return isPlaybookRehearsalScope({ repository: request.repository, missionId, attemptId: nonce,
+      stateNamespace: dependencies.disposableNamespace }) &&
+      Number.isSafeInteger(writerBotId) && writerBotId > 0 &&
+      verifyHostedRehearsalApproval(approval, {
+        missionId, repository: request.repository, commit: request.commit, operatorId: request.actorId, scope
+      }, dependencies.disposableNamespace, writerBotId, dependencies.trustedPublicKeyPem);
+  };
+  return runHostedAuthorizedMission(runner, request, approval, dependencies, executorFor, authorized, async (sequence, lease, current) => {
+    const currentRehearsal = async (candidate: HostedExecutionLease) => authorized() && await current(candidate);
+    if (!await currentRehearsal(lease)) throw new Error("Disposable rehearsal authority expired or fence was lost.");
+    await finish(sequence, lease, currentRehearsal);
+  });
+}
+
+async function runHostedAuthorizedMission(
+  runner: ProductionMissionRunner, request: ProductionMissionRequest,
+  approval: SignedHostedMissionApproval | SignedHostedRehearsalApproval, dependencies: HostedExecutionDependencies,
+  executorFor: ExecutorFor, authorized: () => boolean, finish?: FinishRehearsal
 ): Promise<ProductionMissionSequence> {
   if (request.disposableAttempt || request.triggerSource === "CONTINUATION" ||
       request.autonomousContinuation !== false || request.maximumMissions !== 1 ||
@@ -41,10 +80,7 @@ export async function runHostedApprovedMission(
       request.approvedMissionIds[0] !== approval.payload.missionId) {
     throw new Error("Hosted admission requires one explicitly approved mission and no autonomous continuation.");
   }
-  if (!verifyHostedMissionApproval(approval, {
-    missionId: request.approvedMissionIds[0], repository: request.repository,
-    commit: request.commit, operatorId: request.actorId, scope: missionScope
-  }, dependencies.trustedPublicKeyPem)) throw new Error("Hosted mission signature or lineage invalid.");
+  if (!authorized()) throw new Error("Hosted mission signature or lineage invalid.");
   if (!(await dependencies.canonicalStateVerified())) throw new Error("Canonical Genesis state is not verified.");
   if (!(await dependencies.hostAttested())) throw new Error("Hosted execution identity is not attested.");
   if (dependencies.durableStateVerified && !(await dependencies.durableStateVerified())) {
@@ -61,14 +97,15 @@ export async function runHostedApprovedMission(
   const resource = `pbos:mission:${request.repository}:${request.approvedMissionIds[0]}`;
   return withHostedFence(resource, dependencies, async (lease, assertCurrent) => {
     if (!(await assertCurrent(lease))) throw new Error("Fenced lease ownership lost.");
+    if (!authorized()) throw new Error("Hosted mission signature or lineage expired before admission.");
     runner.assertHostedDisposableAdmission(request, attempt);
     // Nonce persistence MUST be atomic/unique on the durable host. A false result
     // means replay or storage failure. No mission starts before this succeeds.
     if (!(await dependencies.recordApprovalNonce(approval.payload.nonce, approval.payload.missionId, approval.payload.repository, approval.payload.expiresAt))) {
       throw new Error("Mission approval nonce already consumed or cannot be persisted.");
     }
-    return await runner.run({ ...request, disposableAttempt: attempt }, mission => {
-      const executor = executorFor(mission, lease);
+    const sequence = await runner.run({ ...request, disposableAttempt: attempt }, mission => {
+      const executor = executorFor(mission, lease, assertCurrent);
       if (!executor || mission.missionId !== approval.payload.missionId) return undefined;
       return async context => {
         if (!(await assertCurrent(lease))) throw new Error("Fenced lease ownership lost before mission execution.");
@@ -77,6 +114,8 @@ export async function runHostedApprovedMission(
         return result;
       };
     });
+    if (finish) await finish(sequence, lease, assertCurrent);
+    return sequence;
   });
 }
 

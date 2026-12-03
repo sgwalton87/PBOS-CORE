@@ -91,7 +91,27 @@ export interface SignedTerminalSuccessorApproval {
   readonly signatureBase64: string;
 }
 
-type HostedApproval = SignedHostedMissionApproval | SignedPlanReadyApproval | SignedTerminalSuccessorApproval;
+export interface SignedHostedRehearsalApproval {
+  readonly payload: Omit<SignedHostedMissionApproval["payload"], "schema"> & {
+    readonly schema: "pbos.hosted-disposable-rehearsal.v1";
+  };
+  readonly signatureBase64: string;
+}
+
+export function hostedRehearsalScopeDigest(scope: HostedMissionScope, namespace: string, writerBotId: number): string {
+  return createHash("sha256").update(JSON.stringify([
+    "pbos-mb03-playbook-rehearsal", "sgwalton87/mb03-staging-rehearsal", namespace, writerBotId,
+    hostedMissionScopeDigest(scope)
+  ])).digest("hex");
+}
+
+export function verifyHostedRehearsalApproval(approval: SignedHostedRehearsalApproval, expected: HostedMissionLineage,
+  namespace: string, writerBotId: number, key: string, now = new Date()): boolean {
+  return verifyEnvelope(approval, expected, key, now, "pbos.hosted-disposable-rehearsal.v1",
+    hostedRehearsalScopeDigest(expected.scope, namespace, writerBotId));
+}
+
+type HostedApproval = SignedHostedMissionApproval | SignedPlanReadyApproval | SignedTerminalSuccessorApproval | SignedHostedRehearsalApproval;
 
 export function verifyTerminalSuccessorApproval(approval: SignedTerminalSuccessorApproval,
   expected: HostedMissionLineage, key: string, now: Date, reviewedDecisionDigest: string): boolean {

@@ -1,5 +1,7 @@
 import { evidenceDigest, evidenceJson } from "./remote-attestation";
 import type { RemoteWorkerBinding } from "./trusted-remote-worker";
+import { isPlaybookRehearsalScope } from "./playbook-remote-mission";
+import storagePolicy from "../genesis-state/mb03-storage-routes.json";
 
 type AccessToken = (signal: AbortSignal) => Promise<string>;
 
@@ -98,6 +100,14 @@ export class GcsRemoteDispatchJournal {
         await response.body?.cancel();
         if (response.status === 412) throw new Error("Remote mission is already reserved in the independent dispatch journal.");
         if (response.status !== 200) throw new Error("Independent dispatch journal is unavailable or refused admission.");
+    }
+
+    forRehearsal(): Pick<GcsRemoteDispatchJournal, "reserve"> {
+        if (this.bucket !== storagePolicy.rehearsalJournalBucket) throw Error("REHEARSAL_JOURNAL_BUCKET");
+        return { reserve: (binding, signal) => {
+            if (!isPlaybookRehearsalScope(binding.mission)) throw Error("REHEARSAL_JOURNAL_BINDING");
+            return this.reserve(binding, signal);
+        } };
     }
 
     /** Separate, fixed staging slot. Its identity never depends on a nonce, image or decision revision. */
