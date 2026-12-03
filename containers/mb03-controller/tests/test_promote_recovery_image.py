@@ -104,6 +104,18 @@ class RolloutTests(unittest.TestCase):
             p.promote("--apply", altered)
         self.assertFalse(self.writes)
 
+    def test_committed_put_with_unreadable_success_body_uses_only_gets(self):
+        calls = []
+        def truncated(method, path, body=None):
+            calls.append((method, path))
+            result = self.api(method, path, body)
+            if method == "PUT" and path == p.ENDPOINT:
+                raise json.JSONDecodeError("truncated fixture", "{", 1)
+            return result
+        self.assertEqual(p.promote("--apply", truncated), "RECOVERY_CONTROLLER_DEPLOYED")
+        self.assertEqual(calls, [("GET", p.ENDPOINT), ("PUT", p.ENDPOINT + "?dryRun=all"),
+                                 ("PUT", p.ENDPOINT), ("GET", p.ENDPOINT)])
+
     def test_lost_update_response_is_never_retried(self):
         def lost(method, path, body=None):
             result = self.api(method, path, body)
