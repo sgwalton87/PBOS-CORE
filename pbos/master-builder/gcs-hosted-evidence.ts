@@ -51,7 +51,7 @@ export class GcsHostedEvidence {
         const response = await this.http(endpoint, { method: "POST", signal, redirect: "error",
             headers: { authorization, "content-type": "application/json", "content-md5": md5 }, body: bytes.toString("utf8") });
         if (response.status === 200) {
-            const receipt = await response.json().catch(() => null);
+            const receipt = await response.json().catch(() => null) as Record<string, unknown> | null;
             if (receipt?.bucket !== bucket || receipt.name !== name || typeof receipt.generation !== "string" ||
                 !/^[1-9][0-9]*$/.test(receipt.generation) || receipt.size !== String(bytes.length) ||
                 (receipt.md5Hash !== undefined && receipt.md5Hash !== md5)) throw Error("Invalid evidence storage receipt.");
