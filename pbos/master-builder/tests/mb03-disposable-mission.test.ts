@@ -444,8 +444,8 @@ describe("MB-03.1 trusted provider and independent verifier fixtures", () => {
         const repository = { full_name: f.mission.repository };
         const github = new GitHubDisposableProposalReader({ async run(_bin, args) {
             const endpoint = args.at(-1);
-            const response = endpoint?.endsWith("/attempts/1/jobs") ? { jobs: [
-                { name: "Fixture CI", status: "completed", conclusion: "success" }] } :
+            const response = endpoint?.includes("/attempts/1/jobs?") ? [{ total_count: 1, jobs: [
+                { id: 100, run_id: 88, run_attempt: 1, head_sha: proposalSha, name: "Fixture CI", status: "completed", conclusion: "success" }] }] :
                 endpoint?.endsWith("/runs/88") ? { id: 88, workflow_id: 44, path: WORKFLOW, run_attempt: 1,
                     head_sha: reportedHead, repository, event: "workflow_dispatch", status: "completed", conclusion: "success" } :
                     { number: 10, html_url: "https://github.com/fixture/pbos/pull/10", draft: true, state: "open",
