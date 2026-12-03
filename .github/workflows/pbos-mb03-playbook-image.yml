@@ -29,7 +29,8 @@ jobs:
           - '1c313d5f1ce98569a2db940ee7a64e311459c1bf'
     env:
       PLAYBOOK_SOURCE_SHA: ${{ matrix.source }}
-    runs-on: ubuntu-latest
+    # Keep the disposable guest kernel on the Ubuntu LTS runner image.
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -55,8 +56,9 @@ jobs:
       - name: Install Ubuntu packages and prepare KVM
         timeout-minutes: 8
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 linux-image-virtual initramfs-tools
+          apt_network=(-o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25)
+          sudo apt-get "${apt_network[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_network[@]}" install -y --no-install-recommends qemu-system-x86 linux-image-virtual initramfs-tools
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
       - name: Rehearse bootstrap, unprivileged Codex transport and exact-file collection offline
         timeout-minutes: 5
