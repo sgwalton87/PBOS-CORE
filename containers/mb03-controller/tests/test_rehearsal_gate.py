@@ -144,6 +144,13 @@ class RehearsalGateTest(unittest.TestCase):
         self.assertEqual((located["status"], located["draftHead"], located["ciRunId"]), ("CI_RUN_LOCATED", head, 10))
         empty = github | {list_url: {"total_count": 0, "workflow_runs": []}}
         self.assertEqual(gate.inspect_fixture_ci(*identity, empty.__getitem__)["status"], "NO_CI_RUN_VISIBLE")
+        for listing in ({"total_count": 0, "workflow_runs": []},
+                        {"total_count": 1, "workflow_runs": [dict(run, id=11)]},
+                        {"total_count": 1, "workflow_runs": [dict(run, run_attempt=2)]},
+                        {"total_count": 2, "workflow_runs": [run, dict(run, id=11)]},
+                        {"total_count": 2, "workflow_runs": [run]}):
+            with self.subTest(verification_inventory=listing), self.assertRaisesRegex(gate.HandoffError, "exact-head inventory"):
+                gate.verify_github(receipt, (github | {list_url: listing}).__getitem__)
         for listing in ({"total_count": 2, "workflow_runs": [run, dict(run, id=11)]},
                         {"total_count": 2, "workflow_runs": [run]}, {"total_count": 1, "workflow_runs": [dict(run, head_sha="c"*40)]}):
             with self.subTest(listing=listing), self.assertRaises(gate.HandoffError):

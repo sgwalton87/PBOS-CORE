@@ -340,9 +340,7 @@ def read_fixture_draft(execution, worker_digest, bot_id, api):
     return pr["number"], head
 
 
-def inspect_fixture_ci(execution, worker_digest, bot_id, api=gh_json):
-    """Recover a candidate run ID by reading GitHub when a dispatch acknowledgment is unavailable."""
-    number, head = read_fixture_draft(execution, worker_digest, bot_id, api)
+def find_fixture_ci(head, api):
     root = f"repos/{FIXTURE_REPO}"
     query = urlencode({"head_sha": head, "branch": FIXTURE_BRANCH, "event": "workflow_dispatch", "per_page": 2})
     listing = api(f"{root}/actions/workflows/{CI_WORKFLOW_ID}/runs?{query}")
@@ -350,11 +348,20 @@ def inspect_fixture_ci(execution, worker_digest, bot_id, api=gh_json):
     require(type(listing["total_count"]) is int and isinstance(runs, list)
             and listing["total_count"] == len(runs) <= 1, "No unique CI candidate in exact-head inventory")
     if not runs:
-        return {"status": "NO_CI_RUN_VISIBLE", "draftNumber": number, "draftHead": head}
+        return None
     run, = runs
     require(type(run["id"]) is int and run["id"] > 0 and run["repository"]["id"] == FIXTURE_ID
             and run["head_sha"] == head and run["head_branch"] == FIXTURE_BRANCH and run["workflow_id"] == CI_WORKFLOW_ID
             and run["event"] == "workflow_dispatch" and run["path"] == CI_FILE, "Unrelated CI candidate")
+    return run
+
+
+def inspect_fixture_ci(execution, worker_digest, bot_id, api=gh_json):
+    """Recover a candidate run ID by reading GitHub when a dispatch acknowledgment is unavailable."""
+    number, head = read_fixture_draft(execution, worker_digest, bot_id, api)
+    run = find_fixture_ci(head, api)
+    if run is None:
+        return {"status": "NO_CI_RUN_VISIBLE", "draftNumber": number, "draftHead": head}
     require(read_fixture_draft(execution, worker_digest, bot_id, api) == (number, head),
             "Disposable draft changed during CI discovery")
     return {"status": "CI_RUN_LOCATED", "draftNumber": number, "draftHead": head, "ciRunId": run["id"],
@@ -382,8 +389,12 @@ def verify_github(receipt, api=gh_json):
             and jobs["jobs"][0]["run_id"] == run_id and jobs["jobs"][0]["run_attempt"] == run["run_attempt"]
             and jobs["jobs"][0]["head_sha"] == head, "Missing exact checkout verification job")
     require(read_fixture_draft(*identity, api) == published, "Disposable draft changed during CI verification")
+    fields = ("id", "head_sha", "run_attempt", "status", "conclusion")
+    discovered = find_fixture_ci(head, api)
+    require(discovered is not None and all(discovered.get(k) == run[k] for k in fields),
+            "Reviewed CI attempt differs from exact-head inventory")
     latest = api(endpoint)
-    require(all(latest.get(k) == run[k] for k in ("id", "head_sha", "run_attempt", "status", "conclusion")),
+    require(all(latest.get(k) == run[k] for k in fields),
             "Disposable CI attempt changed during verification")
 
 
