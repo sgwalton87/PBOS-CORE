@@ -318,14 +318,27 @@ function requireSandboxName(vm: Pick<Vm, "name">, requested: string) {
 
 async function confirmSandboxStop(api: SandboxApi, input: ImageIdentity, name: string, sessionId: string) {
     const { token, teamId, projectId } = input;
-    const observed = await api.get({ name, token, teamId, projectId, resume: false, signal: AbortSignal.timeout(5000) });
-    const session = observed.currentSession();
-    const requested = session.requestedStopAt?.getTime();
-    const stopped = session.stoppedAt?.getTime();
-    return observed.name === name && observed.persistent === false && matchesSandboxImage(observed.image, input.image) &&
-        session.sessionId === sessionId && session.status === "stopped" &&
-        requested !== undefined && stopped !== undefined && requested > 0 && stopped >= requested &&
-        observed.currentSnapshotId === undefined && session.snapshottedAt === undefined;
+    const signal = AbortSignal.timeout(5000);
+    const observed = await api.get({ name, token, teamId, projectId, resume: false, signal });
+    if (observed.name !== name || observed.persistent !== false || !matchesSandboxImage(observed.image, input.image) ||
+        observed.currentSnapshotId !== undefined) return false;
+
+    const matches = (id: string, status: string, requested: number | undefined, stopped: number | undefined,
+        snapshotted: boolean) => id === sessionId && status === "stopped" && !snapshotted &&
+        requested !== undefined && stopped !== undefined && Number.isSafeInteger(requested) && Number.isSafeInteger(stopped) &&
+        requested > 0 && stopped >= requested;
+    let session: ReturnType<Vm["currentSession"]>;
+    try {
+        session = observed.currentSession();
+    } catch {
+        // A stopped disposable guest can have a history entry and no active session.
+        const history = await observed.listSessions({ limit: 2, signal });
+        if (history.sessions.length !== 1 || history.pagination.next !== null) return false;
+        const entry = history.sessions[0];
+        return matches(entry.id, entry.status, entry.requestedStopAt, entry.stoppedAt, entry.snapshottedAt !== undefined);
+    }
+    return matches(session.sessionId, session.status, session.requestedStopAt?.getTime(),
+        session.stoppedAt?.getTime(), session.snapshottedAt !== undefined);
 }
 
 async function verifySessionStopped(stopped: Awaited<ReturnType<Vm["stop"]>> | undefined, sessionId: string | undefined,

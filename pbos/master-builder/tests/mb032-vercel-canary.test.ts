@@ -169,6 +169,22 @@ describe("MB-03.2 concrete SDK provider with synthetic transport", () => {
         expect(f.vm.stop).toHaveBeenCalledOnce();
     });
 
+    it.each(["exact", "wrong session", "another page", "snapshot", "running", "inverted time"])(
+        "checks session history when the stopped Sandbox has no current session: %s", async outcome => {
+            const { record, session, probe } = setupStopReadback();
+            const listSessions = vi.fn(async () => ({
+                sessions: [{ id: outcome === "wrong session" ? "other-session" : session.sessionId,
+                    status: outcome === "running" ? "running" : "stopped",
+                    requestedStopAt: 1000, stoppedAt: outcome === "inverted time" ? 900 : 1200,
+                    snapshottedAt: outcome === "snapshot" ? 1150 : undefined }],
+                pagination: { next: outcome === "another page" ? "cursor" : null },
+            }));
+            Object.assign(record, { currentSession: () => { throw new Error("No active session"); }, listSessions });
+            if (outcome === "exact") await expect(probe()).resolves.toMatchObject({sessionId: session.sessionId, teardown: "stopped"});
+            else await expect(probe()).rejects.toThrow("readback-mismatch");
+            expect(listSessions).toHaveBeenCalledOnce();
+        });
+
     it("reads the final session when the stop acknowledgement is still stopping", async () => {
         const { f, probe, get } = setupStopReadback();
         f.vm.stop.mockReset().mockResolvedValueOnce({ id: "sandbox-fixture", status: "stopping" });
