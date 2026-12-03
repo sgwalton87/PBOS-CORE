@@ -13,7 +13,7 @@ import time
 import recovery_handoff as h
 import continuation_review as continuation
 import terminal_successor as terminal
-from writer_handoff import require, approved_step
+from writer_handoff import require, approved_step, recovery_controller_args
 
 PACKET = json.loads((h.HERE.parents[1] / "infra/mb03/mission-001-continuation-review.json").read_text())
 DECISION = "a237997d338592f635826878c3b9b7763adbaf90ca68429175e3a89f92e56ec4"
@@ -91,7 +91,7 @@ def baseline(request, bound, nonce=None):
     override, = preview["overrides"]["containerOverrides"]
     task = job["template"]["template"]
     require(int(job["template"]["taskCount"]) == 1 and int(task["maxRetries"]) == 0, "Unsafe task count or retries")
-    override["args"] = [*task["containers"][0]["args"][:-1], "--terminal-successor"]
+    override["args"] = recovery_controller_args(task["containers"][0]["args"], "--terminal-successor")
     override["env"].append({"name": "PBOS_RECOVERY_APPROVAL_JSON", "valueSource": {"secretKeyRef": {
         "secret": h.APPROVAL, "version": bound["approvalVersion"]}}})
     if nonce is not None:

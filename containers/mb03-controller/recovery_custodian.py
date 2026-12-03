@@ -53,6 +53,7 @@ class RecoveryCustody:
     issuance_budget = signing_budget + 120
     approval_version = h.APPROVAL_VERSION
     preview_mode = "--preview-plan-ready"
+    controller_mode = "--recover-plan-ready"
     sign_mode = "--recover-plan-ready"
 
     def check_preview(self, preview):
@@ -78,7 +79,7 @@ class RecoveryCustody:
 
     def preflight(self, *, initial=True):
         if initial:
-            require_passing_rehearsal()
+            require_passing_rehearsal(self.controller_mode)
         require(sys.stdin.isatty() and sys.stderr.isatty(), "Custodians need their interactive local terminal")
         for name in (self.private, self.public):
             path = Path(name)
@@ -105,7 +106,7 @@ class RecoveryCustody:
                 "Protected preflight or writer lifetime changed")
         access = writer.preflight_access_token()
         require(self.approved(bound, reserve=self.signing_budget), "Too late to start signing")
-        require_passing_rehearsal()
+        require_passing_rehearsal(self.controller_mode)
         require(self.approved(bound, reserve=self.signing_budget), "Too late after rehearsal receipt verification")
         print("Writer scope and protected preflight passed. Viveca may now review the recovery signer.", flush=True)
         raw = subprocess.check_output([*SIGNER, self.sign_mode, "MB03-MISSION-001", "viveca-walton",
@@ -155,6 +156,7 @@ class RecoveryCustody:
 
 class TerminalCustody(RecoveryCustody):
     preview_mode = "--preview-terminal-successor"
+    controller_mode = "--terminal-successor"
     sign_mode = "--sign-terminal-successor"
 
     def __init__(self, private, public, image):

@@ -11,7 +11,7 @@ import time
 from urllib.parse import urlencode
 from pathlib import Path
 
-from writer_handoff import HandoffError, REPO, gh_json, require, timestamp
+from writer_handoff import HandoffError, REPO, gh_json, require, timestamp, recovery_controller_args
 
 PACKET = "infra/mb03/mission-001-rehearsal-receipt.json"
 PROJECT = "pbos-genesis-staging"
@@ -125,7 +125,7 @@ def inspect_deployed_storage(name, read=describe):
             "generation": generation, "bindings": observed}
 
 
-def deployment(read=describe):
+def deployment(controller_mode, read=describe):
     job = read("jobs", JOB)
     service = read("services", BROKER)
     for resource in (job, service):
@@ -144,6 +144,10 @@ def deployment(read=describe):
     # worker binary/image and numbered secret references. Never read secret payloads.
     task = job["spec"]["template"]["spec"]["template"]["spec"]
     container, = task["containers"]
+    command = container["command"]
+    require(isinstance(command, list) and command and all(isinstance(arg, str) and arg for arg in command),
+            "Missing deployed controllerEntrypoint")
+    entrypoint = digest({"command": command, "args": recovery_controller_args(container["args"], controller_mode)})
     env = {e["name"]: e.get("value") for e in container["env"]}
     broker = revision["spec"]
     broker_container, = broker["containers"]
@@ -156,7 +160,7 @@ def deployment(read=describe):
     require(model == env["PBOS_WORKER_MODEL"], "Deployed worker and broker select different models")
     mounted = storage_bindings(task)
     verify_write_routes(JOB, task, mounted)
-    return {"storageBindings": mounted, "controllerImage": container["image"], "workerImage": env["PBOS_PLAYBOOK_IMAGE"],
+    return {"storageBindings": mounted, "controllerEntrypoint": entrypoint, "controllerImage": container["image"], "workerImage": env["PBOS_PLAYBOOK_IMAGE"],
             "codexBinary": env["PBOS_CODEX_BINARY_SHA256"], "controllerIdentity": task["serviceAccountName"],
             "brokerIdentity": broker["serviceAccountName"], "upstreamVersion": upstream_version, "model": model,
             "modelOrigin": env["PBOS_MODEL_ORIGIN"], "sandboxProject": env["PBOS_VERCEL_SANDBOX_PROJECT_ID"],
@@ -201,6 +205,7 @@ def check(packet, review, current, now):
     planned, observed = receipt["missionContract"], receipt["observedContract"]
     require(set(planned) == set(observed) == PATH_PINS | set(SUBSTITUTIONS),
             "Rehearsal comparison has missing or unknown fields")
+    require("controllerEntrypoint" in current, "Missing deployed controllerEntrypoint")
     for field in PATH_PINS:
         require(isinstance(planned[field], str) and planned[field] and observed[field] == planned[field],
                 f"Rehearsal path mismatch: {field}")
@@ -371,17 +376,17 @@ def verify_github(receipt, api=gh_json):
             "Disposable CI attempt changed during verification")
 
 
-def require_passing_rehearsal():
+def require_passing_rehearsal(controller_mode):
     try:
         packet = load_packet()
         number = packet["reviewComment"]
         require(type(number) is int and number > 0, "Missing independent rehearsal review ID")
         review_path = f"repos/{REPO}/issues/comments/{number}"
-        check(packet, gh_json(review_path), deployment(), time.time())
+        check(packet, gh_json(review_path), deployment(controller_mode), time.time())
         verify_execution(packet["receipt"])
         verify_github(packet["receipt"])
         # Recheck both the serving pins and the reviewer’s decision after the provider queries.
-        current = deployment()
+        current = deployment(controller_mode)
         check(packet, gh_json(review_path), current, time.time())
     except HandoffError:
         raise

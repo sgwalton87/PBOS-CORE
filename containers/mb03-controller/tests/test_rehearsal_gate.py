@@ -15,7 +15,7 @@ import recovery_custodian as custody
 class RehearsalGateTest(unittest.TestCase):
     def setUp(self):
         run = "projects/pbos-genesis-staging/locations/us-west1/jobs/pbos-mb03-playbook-rehearsal/executions/pbos-mb03-playbook-rehearsal-abc"
-        self.pins = {"jobGeneration": "41", "jobSpecSha256": "a" * 64}
+        self.pins = {"jobGeneration": "41", "jobSpecSha256": "a" * 64, "controllerEntrypoint": "fixture"}
         self.receipt = {"schema": "pbos.mb03.disposable-rehearsal.v1", "missionId": "MB03-MISSION-001",
             "status": "PASS", "execution": run, "verifiedAt": "2026-12-03T00:00:00Z",
             "expiresAt": "2026-12-04T00:00:00Z", "checks": {
@@ -34,6 +34,22 @@ class RehearsalGateTest(unittest.TestCase):
         review = {"id": 12, "user": {"id": author}, "issue_url": gate.ISSUE,
                   "body": body or "Independently verified MB-03 rehearsal PASS " + gate.digest(receipt)}
         gate.check({"receipt": receipt, "reviewComment": 12}, review, pins or self.pins, self.now)
+
+    def test_derive_actual_dispatch_arguments_for_each_custodian(self):
+        args = ["./node_modules/.bin/tsx", "pbos/tools/mb03-protected-playbook-codex.ts", "--recover-plan-ready"]
+        self.assertEqual(gate.recovery_controller_args(args, custody.RecoveryCustody.controller_mode), args)
+        self.assertEqual(gate.recovery_controller_args(args, custody.TerminalCustody.controller_mode),
+                         [*args[:-1], "--terminal-successor"])
+        for changed, mode in ((["wrong-default"], "--terminal-successor"), (args, "--verify-bindings")):
+            with self.assertRaisesRegex(gate.HandoffError, "arguments"):
+                gate.recovery_controller_args(changed, mode)
+        with self.assertRaisesRegex(gate.HandoffError, "controllerEntrypoint"):
+            self.verify(self.receipt, dict(self.pins, controllerEntrypoint="another-command"))
+
+    def test_packet_cannot_self_attest_its_controller_command(self):
+        self.pins.pop("controllerEntrypoint", None)
+        with self.assertRaisesRegex(gate.HandoffError, "controllerEntrypoint"):
+            self.verify(self.receipt)
 
     def test_pass_and_change_after_pass(self):
         self.verify(self.receipt)
@@ -164,7 +180,7 @@ class RehearsalGateTest(unittest.TestCase):
                 patch.object(gate, "deployment", return_value=self.pins), patch.object(gate.time, "time", return_value=self.now), \
                 patch.object(gate, "verify_execution"), patch.object(gate, "verify_github"), \
                 self.assertRaisesRegex(gate.HandoffError, "Independent review"):
-            gate.require_passing_rehearsal()
+            gate.require_passing_rehearsal("--terminal-successor")
 
     def test_pin_change_during_github_readback_blocks_signature(self):
         packet = {"receipt": self.receipt, "reviewComment": 12}
@@ -176,9 +192,9 @@ class RehearsalGateTest(unittest.TestCase):
             current["jobGeneration"] = "42"
 
         with patch.object(gate, "load_packet", return_value=packet), patch.object(gate, "gh_json", return_value=review), \
-                patch.object(gate, "deployment", side_effect=lambda: dict(current)), patch.object(gate.time, "time", return_value=self.now), \
+                patch.object(gate, "deployment", side_effect=lambda mode: dict(current)), patch.object(gate.time, "time", return_value=self.now), \
                 patch.object(gate, "verify_execution"), patch.object(gate, "verify_github", side_effect=read_github), self.assertRaisesRegex(gate.HandoffError, "jobGeneration"):
-            gate.require_passing_rehearsal()
+            gate.require_passing_rehearsal("--terminal-successor")
 
     def test_execution_readback_binds_attempt_runtime_and_pinned_child_image(self):
         index = json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": [{
