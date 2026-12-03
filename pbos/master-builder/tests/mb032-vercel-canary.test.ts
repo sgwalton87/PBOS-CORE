@@ -409,7 +409,7 @@ describe("independent replay anchor and narrow model leases", () => {
         await issuer.revoke(binding, signal);
         const older = new HttpsModelLeaseIssuer(adminOrigin, modelOrigin, async () => adminCredential, async (url, init) => {
             const reply = await route(url, init);
-            const body = await reply.json();
+            const body = await reply.json() as Record<string, unknown>;
             delete body.maxResponses;
             return Response.json(body, { status: reply.status });
         });
