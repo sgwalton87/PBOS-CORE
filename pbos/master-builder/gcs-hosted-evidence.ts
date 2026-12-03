@@ -48,17 +48,20 @@ export class GcsHostedEvidence {
         if (!bearer || /\s/.test(bearer)) throw new Error("Evidence storage identity unavailable.");
         const authorization = "Bearer " + bearer;
         const md5 = createHash("md5").update(bytes).digest("base64");
-        // A lost POST acknowledgment leaves the result unknown. Reconcile the same object without a second POST.
+        // A lost POST acknowledgment or unreadable 200 body leaves the result unknown.
+        // Reconcile the same object without a second POST.
         const response = await this.http(endpoint, { method: "POST", signal, redirect: "error",
             headers: { authorization, "content-type": "application/json", "content-md5": md5 }, body: bytes.toString("utf8") }).catch(() => undefined);
-        if (response?.status === 200) {
-            const receipt = await response.json().catch(() => null) as Record<string, unknown> | null;
+        const receipt = response?.status === 200
+            ? await response.json().catch(() => undefined) as Record<string, unknown> | null | undefined
+            : undefined;
+        if (receipt !== undefined) {
             if (receipt?.bucket !== bucket || receipt.name !== name || typeof receipt.generation !== "string" ||
                 !/^[1-9][0-9]*$/.test(receipt.generation) || receipt.size !== String(bytes.length) ||
                 (receipt.md5Hash !== undefined && receipt.md5Hash !== md5)) throw Error("Invalid evidence storage receipt.");
         } else {
-            await response?.body?.cancel();
-            if (response && response.status !== 412 && response.status !== 408 && response.status < 500)
+            if (response && !response.bodyUsed) await response.body?.cancel();
+            if (response && ![200, 408, 412].includes(response.status) && response.status < 500)
                 throw Error("Evidence object creation refused.");
             const url = new URL("https://storage.googleapis.com/storage/v1/b/" + bucket + "/o/" + encodeURIComponent(name));
             url.searchParams.set("alt", "media");

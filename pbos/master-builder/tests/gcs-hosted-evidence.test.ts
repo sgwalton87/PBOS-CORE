@@ -89,6 +89,32 @@ describe("hosted evidence publication", () => {
         expect(methods).toEqual(["POST", "GET"]);
     });
 
+    it.each(["committed", "absent", "corrupt"])(
+        "reconciles an interrupted 200 acknowledgment against the exact object (%s)", async outcome => {
+            let stored = "";
+            const http = vi.fn<typeof fetch>(async (input, init) => {
+                if (init?.method === "POST") {
+                    stored = String(init.body);
+                    writeFileSync(join(directory, evidenceDigest(stored)), stored, { mode: 0o600 });
+                    // The upload committed before the acknowledgment body was interrupted.
+                    return new Response('{"bucket":', { status: 200 });
+                }
+                const endpoint = new URL(String(input));
+                expect(endpoint.origin + endpoint.pathname).toBe("https://storage.googleapis.com/storage/v1/b/" +
+                    "pbos-genesis-staging-mb03-execution-state/o/" + encodeURIComponent("synthetic/evidence/" + evidenceDigest(stored)));
+                return outcome === "absent" ? new Response(null, { status: 404 }) :
+                    new Response(outcome === "corrupt" ? stored + "x" : stored, { headers: { "x-goog-generation": "9" } });
+            });
+            const result = new GcsHostedEvidence(directory, async () => "fixture", http).preserve({ fixture: true });
+            if (outcome === "committed") {
+                const digest = await result;
+                expect(digest).toBe(evidenceDigest(stored));
+            } else {
+                await expect(result).rejects.toThrow(/Existing evidence/);
+            }
+            expect(http.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "GET"]);
+        });
+
     it("rejects oversized evidence before requesting a token", async () => {
         const token = vi.fn();
         await expect(new GcsHostedEvidence(directory, token).preserve("a".repeat(8 * 1024 * 1024))).rejects.toThrow(/size/);
