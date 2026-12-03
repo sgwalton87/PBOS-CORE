@@ -144,7 +144,7 @@ def apply_reviewed(mode, request, pause, live, manifest, expected, check_lifecyc
     # Compare-and-swap using the original resourceVersion. Never retry the write.
     try:
         request("PUT", endpoint, manifest)
-    except (OSError, http.client.HTTPException):
+    except (OSError, http.client.HTTPException, json.JSONDecodeError, UnicodeDecodeError):
         # A lost response can follow a committed write. Reconcile with GET only.
         pass
     for _ in range(30):

@@ -17,6 +17,7 @@ from writer_handoff import require, approved_step, recovery_controller_args
 
 PACKET = json.loads((h.HERE.parents[1] / "infra/mb03/mission-001-continuation-review.json").read_text())
 DECISION = "a237997d338592f635826878c3b9b7763adbaf90ca68429175e3a89f92e56ec4"
+REGION = "us-west1"
 NAME = "Mission 001 reviewed continuation"
 PRECHECK = "Verify successor controller and prior receipts"
 WAIT = "Await successor signature and owner nonce"
@@ -50,20 +51,63 @@ def approved(bound, reserve=0, *, return_deadline=False):
                          window=12 * 60 - reserve, return_deadline=return_deadline)
 
 
-def check_job(job, generation, image):
+def check_configuration(job, generation, image):
     meta, status = job["metadata"], job["status"]
-    last = status["latestCreatedExecution"]
+    require(meta.get("labels", {}).get("cloud.googleapis.com/location") == REGION,
+            "Signed controller region differs")
     require(meta["name"] == terminal.JOB and meta["uid"] == h.promotion["UID"] and meta["namespace"] == "211508256780"
             and meta.get("resourceVersion") and int(meta["generation"]) == int(status["observedGeneration"]) == generation
-            and status["executionCount"] == EXECUTIONS and last["name"] == continuation.EXECUTION
-            and last["completionStatus"] == "EXECUTION_FAILED"
             and [c["status"] for c in status["conditions"] if c["type"] == "Ready"] == ["True"],
-            "Signed controller or historical execution changed")
+            "Signed controller identity, generation or readiness changed")
     spec = copy.deepcopy(job["spec"])
     container = h.promotion["container"](spec)
     require(container["image"] == image, "Controller image differs")
     container["image"] = h.IMAGE
     require(checksum(spec) == h.SPEC_HASH, "Signed controller spec changed beyond image")
+
+
+def check_job(job, generation, image):
+    check_configuration(job, generation, image)
+    status = job["status"]
+    last = status["latestCreatedExecution"]
+    require(status["executionCount"] == EXECUTIONS and last["name"] == continuation.EXECUTION
+            and last["completionStatus"] == "EXECUTION_FAILED", "Signed controller execution history changed")
+
+
+# System event emitted at the end of the reviewed generation-40 replacement.
+ROLLOUT_LOG = f"projects/{terminal.PROJECT}/logs/cloudaudit.googleapis.com%2Fsystem_event"
+ROLLOUT_EVENT = "1mdo0ea8rfi"
+ROLLOUT_TIME = "2026-12-02T18:42:53.432847Z"
+
+
+def inspect_deployed_rollout(cloud=terminal.cloud):
+    query = f'logName="{ROLLOUT_LOG}" AND insertId="{ROLLOUT_EVENT}" AND timestamp="{ROLLOUT_TIME}"'
+    events = json.loads(cloud("logging", "read", query, "--format=json", "--limit=2"))
+    require(len(events) == 1, "Expected exactly one staging replacement audit record")
+    record, = events
+    audit, resource = record["protoPayload"], record["resource"]
+    require(record["logName"] == ROLLOUT_LOG and record["insertId"] == ROLLOUT_EVENT and record["timestamp"] == ROLLOUT_TIME
+            and resource["type"] == "cloud_run_job" and resource["labels"] == {
+                "job_name": terminal.JOB, "location": REGION, "project_id": terminal.PROJECT}
+            and audit["serviceName"] == "run.googleapis.com" and audit["methodName"] == "/Jobs.ReplaceJob"
+            and audit["resourceName"] == f"namespaces/{terminal.PROJECT}/jobs/{terminal.JOB}"
+            and audit.get("status", {}).get("code", 0) == 0, "Unexpected staging rollout audit identity or outcome")
+    image = checked_image(DEPLOYED_DIGEST)
+    check_job(audit["response"], DEPLOYED_GENERATION, image)
+    current = json.loads(cloud("run", "jobs", "describe", terminal.JOB, f"--region={REGION}", "--format=json"))
+    check_configuration(current, DEPLOYED_GENERATION, image)
+    status = current["status"]
+    count, latest = status["executionCount"], status["latestCreatedExecution"]
+    require(type(count) is int and count >= EXECUTIONS and isinstance(latest["name"], str)
+            and latest["name"].startswith(terminal.JOB + "-"), "Invalid current execution history")
+    if count == EXECUTIONS:
+        check_job(current, DEPLOYED_GENERATION, image)
+    else:
+        require(latest["name"] != continuation.EXECUTION, "Execution count advanced without a new execution identity")
+    return {"status": "ROLLOUT_CONFIGURATION_VERIFIED", "job": terminal.JOB, "jobUid": current["metadata"]["uid"],
+            "region": REGION, "generation": DEPLOYED_GENERATION, "digest": DEPLOYED_DIGEST,
+            "auditEvent": ROLLOUT_EVENT, "completedAt": ROLLOUT_TIME, "countAtRollout": EXECUTIONS,
+            "currentCount": count, "latestExecution": latest["name"], "missionAuthorized": False}
 
 
 def rollout(request, image, mode):
@@ -115,6 +159,9 @@ def inspect_before_signing(image, read=terminal.gh):
 
 def main():
     mode, = sys.argv[1:]
+    if mode == "--inspect-deployed-rollout":
+        print(json.dumps(inspect_deployed_rollout()))
+        return
     image = os.environ["SUCCESSOR_IMAGE"]
     if mode == "--deployed-image-source":
         require(image == DEPLOYED_DIGEST, "Expected generation-40 controller digest")

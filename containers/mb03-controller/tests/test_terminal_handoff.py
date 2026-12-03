@@ -1,4 +1,5 @@
 import copy
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -22,7 +23,8 @@ class SuccessorHandoff(unittest.TestCase):
         c = {"image": self.image, "args": ["./node_modules/.bin/tsx", "pbos/tools/mb03-protected-playbook-codex.ts",
                                             "--recover-plan-ready"], "env": []}
         self.v1 = {"metadata": {"name": s.terminal.JOB, "uid": s.h.promotion["UID"], "namespace": "211508256780",
-                                "generation": 40, "resourceVersion": "r"},
+                                "generation": 40, "resourceVersion": "r",
+                                "labels": {"cloud.googleapis.com/location":"us-west1"}},
                    "spec": {"template": {"metadata":{"annotations":{}}, "spec": {"template": {"spec": {"containers": [c]}}}}},
                    "status": {"observedGeneration": 40, "executionCount": 33, "conditions": [{"type":"Ready","status":"True"}],
                               "latestCreatedExecution": {"name":s.continuation.EXECUTION,"completionStatus":"EXECUTION_FAILED"}}}
@@ -190,6 +192,49 @@ class SuccessorHandoff(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "failed successor execution"):
                 s.rollout(request, DIGEST, "--apply")
             self.assertEqual([call.args[0] for call in request.call_args_list], ["GET", "GET"])
+
+    def test_wrong_region_blocks_before_dry_run(self):
+        self.v1["metadata"]["generation"] = self.v1["status"]["observedGeneration"] = 39
+        s.h.promotion["container"](self.v1["spec"])["image"] = s.continuation.IMAGE
+        request = Mock(side_effect=self.request)
+        self.v1["metadata"]["labels"]["cloud.googleapis.com/location"] = "us-east1"
+        with self.assertRaisesRegex(ValueError, "region"):
+            s.rollout(request, DIGEST, "--apply")
+        self.assertEqual([call.args[0] for call in request.call_args_list], ["GET"])
+
+    def test_reconstruct_rollout_from_audit_and_live_config_without_dispatch(self):
+        current = copy.deepcopy(self.v1)
+        current["status"]["executionCount"] = 34
+        current["status"]["latestCreatedExecution"]["name"] = s.terminal.JOB + "-later"
+        record = {"logName": s.ROLLOUT_LOG, "insertId": s.ROLLOUT_EVENT, "timestamp": s.ROLLOUT_TIME,
+                  "resource": {"type": "cloud_run_job", "labels": {"job_name": s.terminal.JOB,
+                      "location": s.REGION, "project_id": s.terminal.PROJECT}},
+                  "protoPayload": {"serviceName": "run.googleapis.com", "methodName": "/Jobs.ReplaceJob",
+                      "resourceName": f"namespaces/{s.terminal.PROJECT}/jobs/{s.terminal.JOB}", "response": self.v1}}
+        def inspect(records):
+            cloud = Mock(side_effect=[json.dumps(records), json.dumps(current)])
+            try:
+                return s.inspect_deployed_rollout(cloud)
+            finally:
+                self.assertEqual(cloud.call_args_list[0].args[:2], ("logging", "read"))
+                if cloud.call_count == 2:
+                    self.assertEqual(cloud.call_args.args[:3], ("run", "jobs", "describe"))
+                self.assertLessEqual(cloud.call_count, 2)
+        result = inspect([record])
+        self.assertEqual((result["countAtRollout"], result["currentCount"], result["missionAuthorized"]), (33, 34, False))
+        for records in ([], [record, record], [dict(record, insertId="wrong")]):
+            with self.subTest(records=len(records)), self.assertRaises(ValueError):
+                inspect(records)
+        for obj, fields in ((record["protoPayload"], {"status": {"code": 7}}),
+                            (self.v1["status"], {"executionCount": 34}),
+                            (current["metadata"], {"generation": 41}),
+                            (current["metadata"], {"namespace": "another-project"}),
+                            (current["status"], {"conditions": [{"type":"Ready", "status":"False"}]}),
+                            (current["status"], {"executionCount": 32}),
+                            (current["status"], {"latestCreatedExecution": {"name":s.continuation.EXECUTION}}),
+                            (s.h.promotion["container"](current["spec"]), {"image": s.h.IMAGE})):
+            with self.subTest(fields=fields), patch.dict(obj, fields), self.assertRaises(ValueError):
+                inspect([record])
 
     def test_predecessor_digest_cannot_be_reused_for_the_continuation(self):
         digest = s.continuation.IMAGE.split("@")[1]
