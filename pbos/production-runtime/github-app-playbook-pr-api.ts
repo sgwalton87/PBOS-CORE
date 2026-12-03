@@ -7,6 +7,7 @@ import { createFencedRehearsalPr, rehearsalBase, rehearsalRepository } from "./f
 import { withRehearsalPublisherFence, type HostedExecutionLease, type RehearsalWorkerFence } from "./hosted-approved-mission";
 import { verifyRehearsalWorkerOutput, type RehearsalPublicationContext } from "./rehearsal-worker-output";
 type Json = Record<string,unknown>;
+const rehearsalRepositoryId = 1481857849;
 export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   private repository: FencedPrInput["repository"] = "sgwalton87/playbook-platform";
   private rehearsalDraft?: { body: string; writerBotId: number };
@@ -17,6 +18,11 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
    * Confirm live installation repository selection before the controller touches the interrupted state. */
   static async fromRecoveryWriterGrant(raw: string, requiredUntil: string, request: typeof fetch = fetch) {
     return this.fromGrant(raw, requiredUntil, "sgwalton87/playbook-platform", 1273877600, request);
+  }
+
+  /** Validate the rehearsal writer before consuming approval, without exposing a write client. */
+  static async verifyRehearsalWriterGrant(raw: string, requiredUntil: string, request: typeof fetch = fetch): Promise<void> {
+    await this.fromGrant(raw, requiredUntil, rehearsalRepository, rehearsalRepositoryId, request);
   }
 
   /** The fixture client is never returned. This operation accepts only the reviewed test bytes.
@@ -44,7 +50,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     const publish = async (lease: HostedExecutionLease, isCurrent: typeof current) => {
       const guard = async (fence: HostedExecutionLease) => await isCurrent(fence) && Date.now() < deadline;
       if (!await guard(lease)) throw Error("Fenced lease lost or publication authority expired.");
-      const client = await this.fromGrant(raw, requiredUntil, rehearsalRepository, 1481857849, request);
+      const client = await this.fromGrant(raw, requiredUntil, rehearsalRepository, rehearsalRepositoryId, request);
       client.rehearsalDraft = { body, writerBotId };
       const draft = await createFencedRehearsalPr(client, lease, guard, {
         repository: rehearsalRepository, baseSha: rehearsalBase, missionId: "MB03-MISSION-001",
@@ -55,7 +61,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
       return draft;
     };
     if ("workerLease" in authority) {
-      return withRehearsalPublisherFence(authority, current, publish);
+      return withRehearsalPublisherFence(authority, context.executionAttemptNonce, current, publish);
     }
     return publish(authority, current);
   }
@@ -251,7 +257,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
       const base = j.base as Json | undefined;
       if (this.repository === rehearsalRepository && (!this.rehearsalDraft || j.body !== this.rehearsalDraft.body ||
           (j.user as Json | undefined)?.id !== this.rehearsalDraft.writerBotId || (j.user as Json | undefined)?.type !== "Bot" ||
-          (head?.repo as Json | undefined)?.id !== 1481857849 || (base?.repo as Json | undefined)?.id !== 1481857849)) {
+          (head?.repo as Json | undefined)?.id !== rehearsalRepositoryId || (base?.repo as Json | undefined)?.id !== rehearsalRepositoryId)) {
         throw Error("Disposable draft evidence or repository identity mismatch.");
       }
       if (url !== `https://github.com/${repository}/pull/${number}` || j.state !== "open" || j.draft !== true ||

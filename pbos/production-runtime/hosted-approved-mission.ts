@@ -6,7 +6,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { ProductionMissionRunner, ProductionMissionRequest, ProductionMissionExecutor, ProductionMissionSequence } from "./production-mission-runner";
 import { rehearsalRepository } from "./fenced-playbook-pr-executor";
-import { isPlaybookRehearsalScope, PLAYBOOK_REMOTE_REPOSITORY } from "../master-builder/playbook-remote-mission";
+import { isPlaybookRehearsalAttemptId, isPlaybookRehearsalScope,
+  PLAYBOOK_REMOTE_REPOSITORY } from "../master-builder/playbook-remote-mission";
 import { MissionQueueItem } from "./contracts";
 import { HostedMissionScope, SignedHostedMissionApproval, SignedHostedRehearsalApproval,
   verifyHostedMissionApproval, verifyHostedRehearsalApproval } from "./hosted-signed-mission-approval";
@@ -30,8 +31,16 @@ export interface HostedExecutionDependencies {
 }
 type ExecutorFor = (mission: MissionQueueItem, lease: HostedExecutionLease,
   current: HostedExecutionDependencies["assertFencedLease"]) => ProductionMissionExecutor | undefined;
-type FinishRehearsal = (sequence: ProductionMissionSequence, lease: HostedExecutionLease,
-  current: HostedExecutionDependencies["assertFencedLease"]) => Promise<void>;
+interface RehearsalPublication {
+  verifyWriter(): Promise<void>;
+  finish(sequence: ProductionMissionSequence, lease: HostedExecutionLease,
+    current: HostedExecutionDependencies["assertFencedLease"]): Promise<void>;
+}
+
+export function rehearsalCheckpointMissionId(attemptId: string): string {
+  if (!isPlaybookRehearsalAttemptId(attemptId)) throw Error("Invalid rehearsal checkpoint attempt.");
+  return `MB03-MISSION-001:rehearsal:${attemptId}`;
+}
 
 export function runHostedApprovedMission(
   runner: ProductionMissionRunner,
@@ -51,7 +60,7 @@ export function runHostedApprovedMission(
 export function runHostedApprovedRehearsal(
   runner: ProductionMissionRunner, request: ProductionMissionRequest, approval: SignedHostedRehearsalApproval,
   dependencies: HostedExecutionDependencies, scope: HostedMissionScope, writerBotId: number,
-  executorFor: ExecutorFor, finish: FinishRehearsal
+  executorFor: ExecutorFor, publication: RehearsalPublication
 ) {
   const authorized = () => {
     const { missionId, nonce } = approval.payload;
@@ -62,17 +71,21 @@ export function runHostedApprovedRehearsal(
         missionId, repository: request.repository, commit: request.commit, operatorId: request.actorId, scope
       }, dependencies.disposableNamespace, writerBotId, dependencies.trustedPublicKeyPem);
   };
-  return runHostedAuthorizedMission(runner, request, approval, dependencies, executorFor, authorized, async (sequence, lease, current) => {
-    const currentRehearsal = async (candidate: HostedExecutionLease) => authorized() && await current(candidate);
-    if (!await currentRehearsal(lease)) throw new Error("Disposable rehearsal authority expired or fence was lost.");
-    await finish(sequence, lease, currentRehearsal);
+  return runHostedAuthorizedMission(runner, request, approval, dependencies, executorFor, authorized, {
+    verifyWriter: publication.verifyWriter,
+    async finish(sequence, lease, current) {
+      const currentRehearsal = async (candidate: HostedExecutionLease) => authorized() && await current(candidate);
+      if (!await currentRehearsal(lease)) throw new Error("Disposable rehearsal authority expired or fence was lost.");
+      await publication.finish(sequence, lease, currentRehearsal);
+    }
   });
 }
 
 async function runHostedAuthorizedMission(
   runner: ProductionMissionRunner, request: ProductionMissionRequest,
   approval: SignedHostedMissionApproval | SignedHostedRehearsalApproval, dependencies: HostedExecutionDependencies,
-  executorFor: ExecutorFor, authorized: () => boolean, finish?: FinishRehearsal
+  executorFor: ExecutorFor, authorized: () => boolean,
+  rehearsal?: RehearsalPublication
 ): Promise<ProductionMissionSequence> {
   if (request.disposableAttempt || request.triggerSource === "CONTINUATION" ||
       request.autonomousContinuation !== false || request.maximumMissions !== 1 ||
@@ -94,7 +107,9 @@ async function runHostedAuthorizedMission(
     scopeDigest: approval.payload.scopeDigest,
   };
   runner.assertHostedDisposableAdmission(request, attempt);
-  const resource = `pbos:mission:${request.repository}:${request.approvedMissionIds[0]}`;
+  if (rehearsal) await rehearsal.verifyWriter();
+  const checkpointMissionId = rehearsal ? rehearsalCheckpointMissionId(attempt.attemptId) : attempt.missionId;
+  const resource = `pbos:mission:${request.repository}:${checkpointMissionId}`;
   return withHostedFence(resource, dependencies, async (lease, assertCurrent) => {
     if (!(await assertCurrent(lease))) throw new Error("Fenced lease ownership lost.");
     if (!authorized()) throw new Error("Hosted mission signature or lineage expired before admission.");
@@ -114,7 +129,7 @@ async function runHostedAuthorizedMission(
         return result;
       };
     });
-    if (finish) await finish(sequence, lease, assertCurrent);
+    if (rehearsal) await rehearsal.finish(sequence, lease, assertCurrent);
     return sequence;
   });
 }
@@ -135,11 +150,11 @@ export interface RehearsalWorkerFence {
 /** The rehearsal host supplies its isolated store and the active worker heartbeat.
  * Acquire a distinct durable row for the disposable repository under that same worker owner. */
 export async function withRehearsalPublisherFence<T>(
-  source: RehearsalWorkerFence, current: CurrentLease,
+  source: RehearsalWorkerFence, attemptId: string, current: CurrentLease,
   work: (lease: HostedExecutionLease, assertCurrent: CurrentLease) => Promise<T>
 ): Promise<T> {
   const worker = source.workerLease;
-  if (worker.resource !== `pbos:mission:${PLAYBOOK_REMOTE_REPOSITORY}:MB03-MISSION-001` ||
+  if (worker.resource !== `pbos:mission:${PLAYBOOK_REMOTE_REPOSITORY}:${rehearsalCheckpointMissionId(attemptId)}` ||
       worker.fencingToken < 1n || !await current(worker) || !await source.publisherLeases.assertFencedLease(worker)) throw Error("Disposable worker lease lost or out of scope.");
   return withOwnedFence(`pbos:mission:${rehearsalRepository}:MB03-MISSION-001`, worker.ownerId,
     source.publisherLeases, (destination, currentDestination) =>

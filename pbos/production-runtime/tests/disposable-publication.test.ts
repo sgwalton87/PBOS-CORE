@@ -1,17 +1,18 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import type { HostedExecutionLease } from "../hosted-approved-mission";
+import { rehearsalCheckpointMissionId, type HostedExecutionLease } from "../hosted-approved-mission";
 import { GitHubAppPlaybookPrApi } from "../github-app-playbook-pr-api";
 import { rehearsalBase, rehearsalRepository } from "../fenced-playbook-pr-executor";
 
 import { evidenceDigest, evidenceJson, evidenceSignatureInput } from "../../master-builder/remote-attestation";
 import { encodeRetainedEvidence } from "../../master-builder/remote-evidence-archive";
-import { createRemotePlaybookMission } from "../../master-builder/playbook-remote-mission";
+import { createRemotePlaybookMission, PLAYBOOK_REMOTE_REPOSITORY } from "../../master-builder/playbook-remote-mission";
 import { REMOTE_PROVISION_DOMAIN, REMOTE_RETURN_DOMAIN, REMOTE_DISPOSAL_DOMAIN } from "../../master-builder/trusted-remote-worker";
 
 import { branch, grant, head, output, path, provider, repo, until } from "./fixtures/disposable-publication-provider";
 
 const lease = { resource: `pbos:mission:${rehearsalRepository}:MB03-MISSION-001`, ownerId: "fixture", fencingToken: 1n };
+const sourceResource = (attemptId: string) => `pbos:mission:${PLAYBOOK_REMOTE_REPOSITORY}:${rehearsalCheckpointMissionId(attemptId)}`;
 
 // Synthetic provider signatures over the same checkpoint and archive format produced by the hosted worker.
 function workerResult(source = "b2c2259d67f30ca068f32cd1889542991f294e42") {
@@ -46,7 +47,7 @@ function runWithFixtureLeases(raw: string, until: string, destination: HostedExe
     checkpoint: Buffer, archive: Buffer, operation: "publish" | "reconcile", request: typeof fetch) {
     if (operation === "reconcile") return GitHubAppPlaybookPrApi.publishRehearsalOutput(
         raw, until, destination, current, context, checkpoint, archive, operation, request);
-    const workerLease = {...destination, resource: "pbos:mission:sgwalton87/playbook-platform:MB03-MISSION-001"};
+    const workerLease = {...destination, resource: sourceResource(context.binding.mission.attemptId)};
     return GitHubAppPlaybookPrApi.publishRehearsalOutput(raw, until, {
         workerLease, publisherLeases: {
             acquireFencedLease: async () => destination, assertFencedLease: current,
@@ -59,7 +60,7 @@ describe("isolated Mission 001 publication", () => {
     it("publishes from the checkpoint owner's live source fence with a separately acquired destination lease", async () => {
         const {context, checkpoint, archive} = workerResult();
         const {request, writes} = provider(false);
-        const source = {...lease, resource: "pbos:mission:sgwalton87/playbook-platform:MB03-MISSION-001"};
+        const source = {...lease, resource: sourceResource(context.executionAttemptNonce)};
         const destination = {...lease, fencingToken: 7n};
         const store = {
             acquireFencedLease: vi.fn(async (resource: string, owner: string) => {
@@ -80,12 +81,12 @@ describe("isolated Mission 001 publication", () => {
         expect(store.releaseFencedLease).toHaveBeenCalledExactlyOnceWith(destination);
     });
 
-    it.each(["source lost", "destination lost", "destination busy", "different store", "wrong source"] as const)(
+    it.each(["source lost", "destination lost", "destination busy", "different store", "wrong source", "wrong attempt"] as const)(
         "refuses or stops writes when %s", async condition => {
             const {context, checkpoint, archive} = workerResult();
             const {request, writes} = provider(false);
-            const source = {...lease, resource: condition === "wrong source" ? lease.resource :
-                "pbos:mission:sgwalton87/playbook-platform:MB03-MISSION-001"};
+            const attemptId = condition === "wrong attempt" ? "b185f276-bf72-4b50-88cd-d2b445e17cc5" : context.executionAttemptNonce;
+            const source = {...lease, resource: condition === "wrong source" ? lease.resource : sourceResource(attemptId)};
             const current = async (candidate: HostedExecutionLease) => candidate === source &&
                 !(condition === "source lost" && writes.length > 0);
             const store = {

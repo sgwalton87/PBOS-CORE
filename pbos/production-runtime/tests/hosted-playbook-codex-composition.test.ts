@@ -179,7 +179,9 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
 describe("MB-03 composed hosted Playbook Codex execution", () => {
     it.each(["published", "lost source fence", "corrupt archive", "wrong job", "wrong writer", "ordinary namespace",
         "ordinary journal", "wrong broker origin", "unverified durable state", "ordinary approval",
-        "rehearsal approval in mission mode"] as const)("checks the disposable publication handoff: %s", async scenario => {
+        "rehearsal approval in mission mode", "malformed writer grant", "wrong writer installation",
+        "writer installation changes before publication", "lost provision acknowledgment"
+    ] as const)("checks the disposable publication handoff: %s", async scenario => {
         const f = fixture("MB03-MISSION-001", GenesisStateRepository.createDisposable, false,
             rehearsalOutput.content, scenario !== "ordinary namespace");
         const { input, adapters } = f.composition;
@@ -195,6 +197,31 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         vi.mocked(adapters.admission.assertFencedLease).mockImplementation(async lease => live.has(lease));
         vi.mocked(adapters.admission.releaseFencedLease).mockImplementation(async lease => { live.delete(lease); });
         const github = rehearsalGithub(false);
+        let installationReads = 0;
+        const githubRequest: typeof fetch = async (url, init) => {
+            if (new URL(String(url)).pathname === "/installation/repositories") {
+                expect(init?.method).toBe("GET");
+                installationReads++;
+                if (installationReads === 1) {
+                    expect(admission.recordApprovalNonce).not.toHaveBeenCalled();
+                    expect(f.api.create).not.toHaveBeenCalled();
+                    expect(live.size).toBe(0);
+                } else {
+                    expect(live.size).toBe(2);
+                }
+                if (scenario === "wrong writer installation" ||
+                    (scenario === "writer installation changes before publication" && installationReads === 2)) {
+                    return Response.json({ total_count: 0, repositories: [] });
+                }
+            }
+            return github.request(url, init);
+        };
+        if (scenario === "lost provision acknowledgment") {
+            vi.mocked(f.api.create).mockImplementationOnce(async options => {
+                f.vm.name = options?.name ?? "";
+                throw Error("fixture lost sandbox creation acknowledgment");
+            });
+        }
         const journalHttp = vi.fn<typeof fetch>(async (url, init) => {
             expect(new URL(String(url)).pathname).toContain("/b/" + routes.rehearsalJournalBucket);
             if (init?.method === "GET") return Response.json({
@@ -228,7 +255,8 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
             ...rehearsalOutput,
             execution: scenario === "wrong job" ? rehearsalOutput.execution.replaceAll("playbook-rehearsal", "playbook-codex") : rehearsalOutput.execution,
             writerBotId: scenario === "wrong writer" ? rehearsalOutput.writerBotId + 1 : rehearsalOutput.writerBotId,
-            executionStartedAt: Date.now(), writerGrant: rehearsalGrant(), readEvidence, journal, modelLeases
+            executionStartedAt: Date.now(), writerGrant: scenario === "malformed writer grant" ? "{}" : rehearsalGrant(),
+            readEvidence, journal, modelLeases
         };
         const approved = { ...f.composition, input: { ...input, approval }, adapters: { ...adapters, admission } };
         if (scenario === "rehearsal approval in mission mode") {
@@ -236,7 +264,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
                 .rejects.toThrow("exact reviewed authority");
         } else {
             const candidate = scenario === "ordinary approval" ? f.composition as unknown as typeof approved : approved;
-            const result = executeHostedPlaybookCodexRehearsal(candidate, publication, f.api, github.request);
+            const result = executeHostedPlaybookCodexRehearsal(candidate, publication, f.api, githubRequest);
             if (scenario === "published") {
                 await expect(result).resolves.toMatchObject({ draft: { number: 7 },
                     sequence: { stopReason: "INDEPENDENT_VERIFICATION_REQUIRED", runs: [expect.objectContaining({ status: "PAUSED" })] } });
@@ -249,22 +277,45 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
                 expect(f.reserve).not.toHaveBeenCalled();
                 expect(f.issued).not.toHaveBeenCalled();
                 const [destination, source] = vi.mocked(adapters.admission.releaseFencedLease).mock.calls.map(([lease]) => lease);
-                expect(destination.resource).toContain("mb03-staging-rehearsal");
-                expect(source.resource).toContain("playbook-platform");
+                const checkpointId = "MB03-MISSION-001:rehearsal:" + input.mission.attemptId;
+                expect(destination.resource).toBe("pbos:mission:sgwalton87/mb03-staging-rehearsal:MB03-MISSION-001");
+                expect(source.resource).toBe("pbos:mission:sgwalton87/playbook-platform:" + checkpointId);
                 expect(destination.ownerId).toBe(source.ownerId);
+                expect(f.checkpoints.commit).toHaveBeenCalledWith(source, checkpointId, input.mission.repository, 0n, expect.any(Uint8Array));
+                expect(installationReads).toBe(2);
+                expect(live.size).toBe(0);
+                return;
+            }
+            if (scenario === "lost provision acknowledgment") {
+                await expect(result).rejects.toThrow(/fixture lost sandbox creation acknowledgment.*Verified worker disposal [a-f0-9]{64}/);
+                const [digest] = readdirSync(join(f.root, "archive"));
+                expect(adapters.trust.archive.read(digest)).toMatchObject({
+                    schema: "pbos.mb03.failed-provision-disposal.v1",
+                    binding: { mission: { attemptId: input.mission.attemptId } },
+                    disposal: { payload: { sandboxId: "sandbox-isolated-fixture", status: "STOPPED_AND_REVOKED" } }
+                });
+                expect(f.api.get).toHaveBeenCalledOnce();
+                expect(f.vm.stop).toHaveBeenCalledOnce();
+                expect(modelHttp).not.toHaveBeenCalled();
+                expect(f.checkpoints.commit).not.toHaveBeenCalled();
+                expect(github.writes).toEqual([]);
                 expect(live.size).toBe(0);
                 return;
             }
             await expect(result).rejects.toThrow();
         }
         expect(github.writes).toEqual([]);
-        if (scenario === "lost source fence" || scenario === "corrupt archive") {
+        if (scenario === "lost source fence" || scenario === "corrupt archive" ||
+            scenario === "writer installation changes before publication") {
             expect(readEvidence).toHaveBeenCalledOnce();
             expect(f.checkpoints.commit).toHaveBeenCalledOnce();
+            if (scenario === "writer installation changes before publication") expect(installationReads).toBe(2);
         } else {
             expect(journalHttp).not.toHaveBeenCalled();
             expect(modelHttp).not.toHaveBeenCalled();
             expect(readEvidence).not.toHaveBeenCalled();
+            expect(admission.recordApprovalNonce).not.toHaveBeenCalled();
+            expect(f.api.create).not.toHaveBeenCalled();
         }
         expect(live.size).toBe(0);
     });
@@ -278,6 +329,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         expect(result.stopReason).toBe("INDEPENDENT_VERIFICATION_REQUIRED");
         expect(provision).toHaveBeenCalledOnce();
         expect(f.checkpoints.commit).toHaveBeenCalledOnce();
+        expect(f.checkpoints.commit.mock.calls[0][1]).toBe("MB03-MISSION-001");
         const checkpoint = Buffer.from(f.checkpoints.commit.mock.calls[0][4]);
         const digest = JSON.parse(checkpoint.toString("utf8")).remoteEvidenceDigest;
         expect(result.runs[0].evidenceIds).toContain(digest);

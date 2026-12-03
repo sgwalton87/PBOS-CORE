@@ -48,6 +48,43 @@ describe("GitHub App Playbook transport",()=>{
  it("rejects missing installation token",()=>expect(()=>new GitHubAppPlaybookPrApi("")).toThrow("token"));
 });
 
+describe("disposable rehearsal writer preflight", () => {
+  const repo = {id: 1481857849, full_name: "sgwalton87/mb03-staging-rehearsal"};
+  const missionRepo = {id: 1273877600, full_name: "sgwalton87/playbook-platform"};
+  const approvedUntil = () => new Date(Date.now() + 60_000).toISOString();
+  const grant = (expiresAt: string) => ({token: "fixture-rehearsal-writer", expires_at: expiresAt,
+    repositories: [repo], permissions: {contents: "write", pull_requests: "write", metadata: "read"}});
+
+  it("checks the installation with a single GET and returns no write client", async () => {
+    const until = approvedUntil();
+    const request = vi.fn<typeof fetch>(async () => Response.json({total_count: 1, repositories: [repo]}));
+    await expect(GitHubAppPlaybookPrApi.verifyRehearsalWriterGrant(JSON.stringify(grant(until)), until, request))
+      .resolves.toBeUndefined();
+    expect(request).toHaveBeenCalledExactlyOnceWith("https://api.github.com/installation/repositories?per_page=2",
+      expect.objectContaining({method: "GET", redirect: "error", body: undefined,
+        headers: expect.objectContaining({Authorization: "Bearer fixture-rehearsal-writer"})}));
+  });
+
+  it("rejects malformed, expired and live-Mission grants before calling GitHub", async () => {
+    const until = approvedUntil();
+    const request = vi.fn<typeof fetch>();
+    for (const raw of ["{", JSON.stringify(grant(new Date(0).toISOString())),
+      JSON.stringify({...grant(until), repositories: [missionRepo]})]) {
+      await expect(GitHubAppPlaybookPrApi.verifyRehearsalWriterGrant(raw, until, request))
+        .rejects.toThrow("RECOVERY_WRITER_GRANT");
+    }
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("rejects a rehearsal grant whose live installation can access the Mission repository", async () => {
+    const until = approvedUntil();
+    const request = vi.fn<typeof fetch>(async () => Response.json({total_count: 1, repositories: [missionRepo]}));
+    await expect(GitHubAppPlaybookPrApi.verifyRehearsalWriterGrant(JSON.stringify(grant(until)), until, request))
+      .rejects.toThrow("RECOVERY_WRITER_REPOSITORY");
+    expect(request).toHaveBeenCalledOnce();
+  });
+});
+
 describe("Mission 001 tracked-document safeguards", () => {
   const missionId = "MB03-MISSION-001";
   const input = {

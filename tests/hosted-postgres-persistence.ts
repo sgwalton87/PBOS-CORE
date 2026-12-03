@@ -7,6 +7,8 @@ import { join, resolve } from "node:path";
 import { NeonFencedLeaseProvider, type NeonLeaseSql } from "../pbos/production-runtime/neon-fenced-lease-provider";
 import { NeonFencedMissionCheckpoint } from "../pbos/production-runtime/neon-fenced-mission-checkpoint";
 import { NeonMissionApprovalNonceLedger } from "../pbos/production-runtime/neon-mission-approval-nonce-ledger";
+import { rehearsalCheckpointMissionId } from "../pbos/production-runtime/hosted-approved-mission";
+import { PLAYBOOK_REMOTE_REPOSITORY } from "../pbos/master-builder/playbook-remote-mission";
 
 async function main() {
     const bin = process.env.MB03_TEST_PG_BIN || execFileSync("pg_config", ["--bindir"], { encoding: "utf8" }).trim();
@@ -88,9 +90,25 @@ async function main() {
         const checkpointQuery = "SELECT state_version || ':' || encode(checkpoint_ciphertext,'hex') FROM pbos_runner.mission_checkpoint;";
         assert.equal(await psql(checkpointQuery, "restored"), "2:" + finalBytes.toString("hex"));
         assert.equal(await psql(checkpointQuery), await psql(checkpointQuery, "restored"));
+
+        const [missionKey, firstRehearsal, secondRehearsal] = [
+            "MB03-MISSION-001", rehearsalCheckpointMissionId(randomUUID()), rehearsalCheckpointMissionId(randomUUID())
+        ];
+        for (const key of [missionKey, firstRehearsal, secondRehearsal]) {
+            const lease = await leases.acquire(`pbos:mission:${PLAYBOOK_REMOTE_REPOSITORY}:${key}`, randomUUID());
+            assert.ok(lease);
+            const ciphertext = Buffer.from(key);
+            assert.equal(await checkpoints.commit(lease, key, PLAYBOOK_REMOTE_REPOSITORY, 0n, ciphertext), 1n);
+            await assert.rejects(checkpoints.commit(lease, key, PLAYBOOK_REMOTE_REPOSITORY, 0n, ciphertext), /checkpoint version conflict/);
+            await leases.release(lease);
+        }
+        assert.equal(await psql(
+            "SELECT state_version || ':' || convert_from(checkpoint_ciphertext,'UTF8') FROM pbos_runner.mission_checkpoint " +
+            "WHERE mission_id = 'MB03-MISSION-001';"), "1:MB03-MISSION-001");
         console.log(JSON.stringify({postgres: await psql("SHOW server_version;"), leaseContenders: 8, leaseWinners: 1,
             nonceContenders: 8, nonceWinners: 1, checkpointContenders: 2, checkpointWinners: 1,
-            staleWriteRejected: true, restoredVersion: 2, restoredNonceReplayRejected: true}));
+            staleWriteRejected: true, restoredVersion: 2, restoredNonceReplayRejected: true,
+            independentRehearsalCheckpoints: 2, rehearsalCheckpointReplayRejected: true}));
     } finally {
         if (started) execFileSync(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"], { env });
         rmSync(root, {recursive: true, force: true});
