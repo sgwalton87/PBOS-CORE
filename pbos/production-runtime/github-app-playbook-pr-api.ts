@@ -5,6 +5,7 @@
 import type { FencedPrInput, GithubDraftReference, GitHubPrApi } from "./fenced-playbook-pr-executor";
 import { createFencedRehearsalPr, rehearsalBase, rehearsalRepository } from "./fenced-playbook-pr-executor";
 import type { HostedExecutionLease } from "./hosted-approved-mission";
+import { verifyRehearsalWorkerOutput, type RehearsalPublicationContext } from "./rehearsal-worker-output";
 type Json = Record<string,unknown>;
 export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   private repository: FencedPrInput["repository"] = "sgwalton87/playbook-platform";
@@ -21,18 +22,19 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   /** The fixture client is never returned. This operation accepts only the reviewed test bytes.
    * A subsequent call may adopt a draft only for the same recorded execution and worker receipt. */
   static async publishRehearsalOutput(raw: string, requiredUntil: string, lease: HostedExecutionLease,
-    current: (lease: HostedExecutionLease) => Promise<boolean>, output: {
-      content: string; execution: string; workerEvidenceSha256: string; writerBotId: number;
-    }, operation: "publish" | "reconcile", request: typeof fetch = fetch) {
+    current: (lease: HostedExecutionLease) => Promise<boolean>, context: RehearsalPublicationContext,
+    checkpoint: Buffer, workerArchive: Buffer, operation: "publish" | "reconcile", request: typeof fetch = fetch) {
+    const { execution, writerBotId } = context;
     if ((operation !== "publish" && operation !== "reconcile") ||
-        !Number.isSafeInteger(output.writerBotId) || output.writerBotId < 1 ||
-        !/^projects\/(?:pbos-genesis-staging|211508256780)\/locations\/us-west1\/jobs\/([a-z][a-z0-9-]+)\/executions\/\1-[a-z0-9]+$/.test(output.execution) ||
-        output.execution.includes("/jobs/pbos-mb03-playbook-codex/") || !/^[0-9a-f]{64}$/.test(output.workerEvidenceSha256)) {
+        !Number.isSafeInteger(writerBotId) || writerBotId < 1 ||
+        !/^projects\/(?:pbos-genesis-staging|211508256780)\/locations\/us-west1\/jobs\/([a-z][a-z0-9-]+)\/executions\/\1-[a-z0-9]+$/.test(execution) ||
+        execution.includes("/jobs/pbos-mb03-playbook-codex/")) {
       throw Error("Disposable publication evidence identity invalid.");
     }
+    const output = verifyRehearsalWorkerOutput(context, checkpoint, workerArchive);
     const client = await this.fromGrant(raw, requiredUntil, rehearsalRepository, 1481857849, request);
-    const body = `Disposable rehearsal execution ${output.execution}\nWorker evidence SHA-256 ${output.workerEvidenceSha256}`;
-    client.rehearsalDraft = { body, writerBotId: output.writerBotId };
+    const body = `Disposable rehearsal execution ${execution}\nWorker evidence SHA-256 ${output.workerEvidenceSha256}`;
+    client.rehearsalDraft = { body, writerBotId };
     const guard = async (fence: HostedExecutionLease) => await current(fence) && Date.now() < Date.parse(requiredUntil);
     const draft = await createFencedRehearsalPr(client, lease, guard, {
       repository: rehearsalRepository, baseSha: rehearsalBase, missionId: "MB03-MISSION-001",

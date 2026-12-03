@@ -1,7 +1,12 @@
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { GitHubAppPlaybookPrApi } from "../github-app-playbook-pr-api";
 import { rehearsalBase, rehearsalRepository } from "../fenced-playbook-pr-executor";
+
+import { evidenceDigest, evidenceJson, evidenceSignatureInput } from "../../master-builder/remote-attestation";
+import { encodeRetainedEvidence } from "../../master-builder/remote-evidence-archive";
+import { createRemotePlaybookMission } from "../../master-builder/playbook-remote-mission";
+import { REMOTE_PROVISION_DOMAIN, REMOTE_RETURN_DOMAIN, REMOTE_DISPOSAL_DOMAIN } from "../../master-builder/trusted-remote-worker";
 
 const repo = { full_name: rehearsalRepository, id: 1481857849 };
 const branch = "pbos/mission-MB03-MISSION-001";
@@ -11,12 +16,39 @@ const until = () => new Date(Date.now() + 60_000).toISOString();
 const output = {
     content: "# Disposable MB-03 worker edit verified\n",
     execution: "projects/pbos-genesis-staging/locations/us-west1/jobs/test-job/executions/test-job-fixture",
-    workerEvidenceSha256: "8".repeat(64), writerBotId: 123
+    writerBotId: 123
 };
 const blob = createHash("sha1").update(`blob ${Buffer.byteLength(output.content)}\0${output.content}`).digest("hex");
 const grant = () => JSON.stringify({ token: "fixture", expires_at: new Date(Date.now() + 120_000).toISOString(),
     repositories: [repo], permissions: { contents: "write", pull_requests: "write", metadata: "read" } });
 const lease = { resource: `pbos:mission:${rehearsalRepository}:MB03-MISSION-001`, ownerId: "fixture", fencingToken: 1n };
+
+// Synthetic provider signatures over the same checkpoint and archive format produced by the hosted worker.
+function workerResult() {
+    const now = Date.now();
+    const iso = (offset: number) => new Date(now + offset).toISOString();
+    const keys = generateKeyPairSync("ed25519");
+    const signed = <T>(domain: string, payload: T) => ({payload,
+        signature: sign(null, evidenceSignatureInput(domain, payload), keys.privateKey).toString("hex")});
+    const mission = createRemotePlaybookMission("b2c2259d67f30ca068f32cd1889542991f294e42", "fixture-worker",
+        "fixture-state", "964d9946-79c8-4185-bbdf-3594d0a735b5", {missionId: "MB03-MISSION-001", before: "before", after: output.content});
+    const binding = {mission, authorityId: "fixture-authority", deadline: iso(60_000), fence: "worker-fence", approvalDigest: "c".repeat(64)};
+    const trust = {authorityId: binding.authorityId, publicKey: keys.publicKey, providerId: "fixture-provider", isolationProfile: "fixture-profile"};
+    const identity = {sandboxId: "fixture-sandbox", providerId: trust.providerId, bindingDigest: evidenceDigest(evidenceJson(binding))};
+    const manifest = [{path, digest: evidenceDigest(output.content)}];
+    const evidence = {schema: "pbos.mb03.hosted-remote-worker.v1", binding, manifest,
+        provision: signed(REMOTE_PROVISION_DOMAIN, {...identity, isolationProfile: trust.isolationProfile, issuedAt: iso(-6000),
+            expiresAt: iso(50000), credentialExpiresAt: iso(45000)}),
+        receipt: signed(REMOTE_RETURN_DOMAIN, {...identity, completedAt: iso(-3000), status: "SUCCEEDED", outputsDigest: evidenceDigest(evidenceJson(manifest))}),
+        disposal: signed(REMOTE_DISPOSAL_DOMAIN, {...identity, disposedAt: iso(-2000), status: "STOPPED_AND_REVOKED"})};
+    const archive = encodeRetainedEvidence(evidence, 90);
+    const record = {schema: "pbos.mb03.hosted-remote-output.v1", missionId: mission.missionId, repository: mission.repository,
+        revision: mission.sourceSha, path, contentBase64: Buffer.from(output.content).toString("base64"), remoteEvidenceDigest: evidenceDigest(archive)};
+    const checkpoint = Buffer.from(JSON.stringify(record));
+    const context = {binding, trust, execution: output.execution, executionStartedAt: now - 8000, executionAttemptNonce: mission.attemptId,
+        writerBotId: output.writerBotId, checkpointSha256: evidenceDigest(checkpoint)};
+    return {record, evidence, archive, checkpoint, context};
+}
 
 function provider() {
     let tip: string | undefined;
@@ -72,8 +104,9 @@ function provider() {
 describe("isolated Mission 001 publication", () => {
     it("reads back one exact draft after losing the create response and never writes during reconciliation", async () => {
         const {request,writes} = provider();
-        const call = (op: "publish" | "reconcile", fields = output) =>
-            GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(),until(),lease,async () => true,fields,op,request);
+        const {context, checkpoint, archive} = workerResult();
+        const call = (op: "publish" | "reconcile", fields = context) =>
+            GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(),until(),lease,async () => true,fields,checkpoint,archive,op,request);
         await expect(call("reconcile")).rejects.toThrow(/absent/);
         expect(writes).toEqual([]);
         await expect(call("publish")).rejects.toThrow("lost create acknowledgment");
@@ -81,22 +114,42 @@ describe("isolated Mission 001 publication", () => {
         expect(original).toEqual(["POST /repos/" + rehearsalRepository + "/git/refs", "POST /graphql",
             "POST /repos/" + rehearsalRepository + "/pulls"]);
         await expect(call("reconcile")).resolves.toMatchObject({number:7, headSha:head, baseSha:rehearsalBase});
-        await expect(call("reconcile",{...output,writerBotId:456})).rejects.toThrow(/identity/);
-        await expect(call("reconcile",{...output,workerEvidenceSha256:"9".repeat(64)})).rejects.toThrow(/identity/);
+        await expect(call("reconcile",{...context,writerBotId:456})).rejects.toThrow(/identity/);
+        await expect(call("reconcile",{...context,execution:output.execution + "2"})).rejects.toThrow(/identity/);
         expect(writes).toEqual(original);
     });
 
     it("keeps the mission and fixture grants separate and refuses a stale lease or different output", async () => {
         const { request,writes } = provider();
+        const {context, checkpoint, archive} = workerResult();
         const real = JSON.parse(grant());
         real.repositories = [{id:1273877600, full_name:"sgwalton87/playbook-platform"}];
         await expect(GitHubAppPlaybookPrApi.fromRecoveryWriterGrant(grant(),until(),request)).rejects.toThrow("RECOVERY_WRITER_GRANT");
-        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(JSON.stringify(real),until(),lease,async()=>true,output,"publish",request))
+        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(JSON.stringify(real),until(),lease,async()=>true,context,checkpoint,archive,"publish",request))
             .rejects.toThrow("RECOVERY_WRITER_GRANT");
-        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(),until(),lease,async()=>false,output,"publish",request))
+        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(),until(),lease,async()=>false,context,checkpoint,archive,"publish",request))
             .rejects.toThrow(/lease lost/);
-        await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(),until(),lease,async()=>true,
-            {...output,content:"unexpected"},"publish",request)).rejects.toThrow(/scope mismatch/);
         expect(writes).toEqual([]);
+    });
+
+    it("checks the worker signatures, exact bytes and admitted attempt before opening a GitHub connection", async () => {
+        const {context, checkpoint, archive, evidence, record} = workerResult();
+        let calls = 0;
+        const forbidden = async () => { calls++; throw Error("unexpected network call"); };
+        const attempt = (ctx = context, bytes = checkpoint, stored = archive) =>
+            GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), lease, async () => true, ctx, bytes, stored, "publish", forbidden);
+        await expect(attempt({...context, executionAttemptNonce: "other"})).rejects.toThrow(/binding/);
+        await expect(attempt({...context, binding: {...context.binding, fence: "different"}})).rejects.toThrow(/binding/);
+        await expect(attempt({...context, executionStartedAt: Date.now() + 1000})).rejects.toThrow(/window/);
+        await expect(attempt(context, Buffer.from("{}"))).rejects.toThrow(/checkpoint digest/);
+        await expect(attempt(context, checkpoint, Buffer.from("{}"))).rejects.toThrow(/archive/);
+        const wrongBytes = Buffer.from(JSON.stringify({...record, contentBase64: "AA=="}));
+        await expect(attempt({...context, checkpointSha256: evidenceDigest(wrongBytes)}, wrongBytes)).rejects.toThrow(/scope mismatch/);
+        for (const stage of ["provision", "receipt", "disposal"] as const) {
+            const altered = encodeRetainedEvidence({...evidence, [stage]: {...evidence[stage], signature: "0".repeat(128)}}, 90);
+            const other = Buffer.from(JSON.stringify({...record, remoteEvidenceDigest: evidenceDigest(altered)}));
+            await expect(attempt({...context, checkpointSha256: evidenceDigest(other)}, other, altered)).rejects.toThrow(/signature/);
+        }
+        expect(calls).toBe(0);
     });
 });
