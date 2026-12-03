@@ -345,12 +345,22 @@ FIXTURE_BRANCH = "pbos/mission-MB03-MISSION-001"
 CI_WORKFLOW_ID = 439358392
 
 
+def verify_fixture_ref(root, branch, expected, api):
+    ref = api(f"{root}/git/ref/heads/{branch}")
+    target = ref.get("object") if isinstance(ref, dict) else None
+    require(isinstance(target, dict) and ref.get("ref") == f"refs/heads/{branch}"
+            and target.get("type") == "commit" and target.get("sha") == expected,
+            f"Disposable Git ref changed or is malformed: {branch}")
+
+
 def read_fixture_draft(execution, worker_digest, bot_id, api):
     require_disposable_execution(execution)
     require(type(bot_id) is int and bot_id > 0 and isinstance(worker_digest, str)
             and re.fullmatch(HASH, worker_digest), "Invalid disposable publication identity")
     root = f"repos/{FIXTURE_REPO}"
-    require(api(root)["id"] == FIXTURE_ID, "Disposable GitHub repository identity changed")
+    repository = api(root)
+    require(isinstance(repository, dict) and repository.get("id") == FIXTURE_ID and repository.get("default_branch") == "main",
+            "Disposable GitHub repository or default branch changed")
     drafts = api(root + "/pulls?" + urlencode({"state": "all", "head": "sgwalton87:" + FIXTURE_BRANCH, "per_page": 2}))
     require(isinstance(drafts, list) and len(drafts) == 1, "Expected exactly one disposable proposal")
     pr, = drafts
@@ -367,7 +377,22 @@ def read_fixture_draft(execution, worker_digest, bot_id, api):
     commit = api(f"{root}/git/commits/{head}")
     require(commit["sha"] == head and [parent["sha"] for parent in commit["parents"]] == [FIXTURE_BASE]
             and commit["tree"]["sha"] == FIXTURE_OUTPUT_TREE, "Disposable head tree or parent differs from reviewed edit")
+    verify_fixture_ref(root, "main", FIXTURE_BASE, api)
+    verify_fixture_ref(root, FIXTURE_BRANCH, head, api)
     return pr["number"], head
+
+
+def verify_fixture_workflow(head, api):
+    root = f"repos/{FIXTURE_REPO}"
+    workflow = api(f"{root}/actions/workflows/{CI_WORKFLOW_ID}")
+    require(isinstance(workflow, dict) and workflow.get("id") == CI_WORKFLOW_ID
+            and workflow.get("path") == CI_FILE and workflow.get("state") == "active",
+            "Pinned disposable workflow is missing, changed or inactive")
+    for commit in (FIXTURE_BASE, head):
+        file = api(f"{root}/contents/{CI_FILE}?ref={commit}")
+        require(isinstance(file, dict) and file.get("type") == "file"
+                and file.get("path") == CI_FILE and file.get("sha") == CI_BLOB,
+                "Disposable checkout workflow changed")
 
 
 def find_fixture_ci(head, api):
@@ -389,11 +414,14 @@ def find_fixture_ci(head, api):
 def inspect_fixture_ci(execution, worker_digest, bot_id, api=gh_json):
     """Recover a candidate run ID by reading GitHub when a dispatch acknowledgment is unavailable."""
     number, head = read_fixture_draft(execution, worker_digest, bot_id, api)
+    verify_fixture_workflow(head, api)
     run = find_fixture_ci(head, api)
-    if run is None:
-        return {"status": "NO_CI_RUN_VISIBLE", "draftNumber": number, "draftHead": head}
     require(read_fixture_draft(execution, worker_digest, bot_id, api) == (number, head),
             "Disposable draft changed during CI discovery")
+    if run is None:
+        return {"status": "NO_CI_RUN_VISIBLE", "draftNumber": number, "draftHead": head,
+                "workflow": {"repository": FIXTURE_REPO, "id": CI_WORKFLOW_ID, "ref": FIXTURE_BRANCH,
+                             "inputs": {"expected_head": head, "expected_base": FIXTURE_BASE}}}
     return {"status": "CI_RUN_LOCATED", "draftNumber": number, "draftHead": head, "ciRunId": run["id"],
             "runStatus": run["status"], "conclusion": run["conclusion"]}
 
@@ -405,6 +433,7 @@ def verify_github(receipt, api=gh_json):
     identity = (receipt["execution"], receipt["checks"]["workerEdit"]["evidenceSha256"], receipt["writerBotId"])
     published = read_fixture_draft(*identity, api)
     require(published == (receipt["draftNumber"], head), "Disposable draft lineage changed")
+    verify_fixture_workflow(head, api)
     root = f"repos/{FIXTURE_REPO}"
     endpoint = f"{root}/actions/runs/{run_id}"
     run = api(endpoint)
@@ -412,20 +441,23 @@ def verify_github(receipt, api=gh_json):
             and run["workflow_id"] == CI_WORKFLOW_ID and run["path"] == CI_FILE and run["head_sha"] == head
             and run["head_branch"] == FIXTURE_BRANCH and run["status"] == "completed" and run["conclusion"] == "success"
             and type(receipt["ciRunAttempt"]) is int and receipt["ciRunAttempt"] == run["run_attempt"] > 0, "Disposable exact-head CI mismatch")
-    require(api(f"{root}/contents/{CI_FILE}?ref={head}")["sha"] == CI_BLOB, "Disposable checkout workflow changed")
     jobs = api(f"{root}/actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs")
     require(jobs["total_count"] == len(jobs["jobs"]) == 1 and jobs["jobs"][0]["name"] == "Verify exact disposable proposal"
             and jobs["jobs"][0]["conclusion"] == "success" and jobs["jobs"][0]["status"] == "completed"
             and jobs["jobs"][0]["run_id"] == run_id and jobs["jobs"][0]["run_attempt"] == run["run_attempt"]
             and jobs["jobs"][0]["head_sha"] == head, "Missing exact checkout verification job")
-    require(read_fixture_draft(*identity, api) == published, "Disposable draft changed during CI verification")
-    fields = ("id", "head_sha", "run_attempt", "status", "conclusion")
+    created, completed = run.get("created_at"), jobs["jobs"][0].get("completed_at")
+    require(isinstance(created, str) and isinstance(completed, str)
+            and timestamp(receipt["executionStartedAt"]) <= timestamp(created) <= timestamp(completed) <= timestamp(receipt["verifiedAt"]),
+            "Disposable exact-head CI is outside the rehearsal receipt window")
+    fields = ("id", "head_sha", "run_attempt", "status", "conclusion", "created_at")
     discovered = find_fixture_ci(head, api)
     require(discovered is not None and all(discovered.get(k) == run[k] for k in fields),
             "Reviewed CI attempt differs from exact-head inventory")
     latest = api(endpoint)
     require(all(latest.get(k) == run[k] for k in fields),
             "Disposable CI attempt changed during verification")
+    require(read_fixture_draft(*identity, api) == published, "Disposable draft changed during CI verification")
 
 
 def require_passing_rehearsal(controller_mode):
