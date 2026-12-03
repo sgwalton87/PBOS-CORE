@@ -19,6 +19,16 @@ CHECKS = {"workerEdit", "brokerStream", "exactDiff", "draftPublication", "exactH
           "workerShutdown", "credentialRetirement", "independentExecutionReceipt"}
 
 
+# Only these named fields may vary between the signed plan and disposable execution.
+SUBSTITUTIONS = {"authorization": "testAuthorization", "credentialReferences": "credential",
+                 "inputData": "data", "repositoryId": "destination",
+                 "stateDestination": "destination", "evidenceDestination": "destination"}
+PATH_PINS = {"controllerImage", "workerImage", "codexBinary", "controllerIdentity", "brokerRevision",
+             "brokerImage", "brokerIdentity", "upstreamVersion", "model", "modelOrigin", "sandboxProject",
+             "sandboxTeam", "bootstrapCommand", "workerCommand", "workerIdentity", "isolationPolicy",
+             "controllerEntrypoint", "publisherPath", "verifierPath"}
+
+
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -48,7 +58,23 @@ def deployment(read=describe):
             "Serving broker revision unready")
     # The complete specs bind commands, runtime identities, network settings, model,
     # worker binary/image and numbered secret references. Never read secret payloads.
-    return {"jobUid": job["metadata"]["uid"], "jobGeneration": str(job["metadata"]["generation"]),
+    task = job["spec"]["template"]["spec"]["template"]["spec"]
+    container, = task["containers"]
+    env = {e["name"]: e.get("value") for e in container["env"]}
+    broker = revision["spec"]
+    broker_container, = broker["containers"]
+    upstream, = [e["value"] for e in broker_container["env"] if e["name"] == "PBOS_MODEL_UPSTREAM_KEY_FILE"]
+    mounts = {v["name"]: v["mountPath"] for v in broker_container["volumeMounts"]}
+    upstream_version, = [item["key"] for volume in broker["volumes"] if volume.get("secret", {}).get("secretName")
+                         == "mb03-model-upstream-api-key" for item in volume["secret"]["items"]
+                         if mounts[volume["name"]] + "/" + item["path"] == upstream]
+    model, = [e["value"] for e in broker_container["env"] if e["name"] == "PBOS_WORKER_MODEL"]
+    require(model == env["PBOS_WORKER_MODEL"], "Deployed worker and broker select different models")
+    return {"controllerImage": container["image"], "workerImage": env["PBOS_PLAYBOOK_IMAGE"],
+            "codexBinary": env["PBOS_CODEX_BINARY_SHA256"], "controllerIdentity": task["serviceAccountName"],
+            "brokerIdentity": broker["serviceAccountName"], "upstreamVersion": upstream_version, "model": model,
+            "modelOrigin": env["PBOS_MODEL_ORIGIN"], "sandboxProject": env["PBOS_VERCEL_SANDBOX_PROJECT_ID"],
+            "sandboxTeam": env["PBOS_VERCEL_SANDBOX_TEAM_ID"], "jobUid": job["metadata"]["uid"], "jobGeneration": str(job["metadata"]["generation"]),
             "jobSpecSha256": digest(job["spec"]), "brokerUid": service["metadata"]["uid"],
             "brokerRevision": name, "brokerImage": revision["status"]["imageDigest"],
             "brokerSpecSha256": digest(revision["spec"]), "brokerTrafficSha256": digest(traffic)}
@@ -82,10 +108,21 @@ def check(packet, review, current, now):
     require(receipt["draftCount"] == 1 and receipt["changedFileCount"] == 1 and
             re.fullmatch(r"[a-f0-9]{40}", receipt["draftHead"]) and receipt["checkoutSha"] == receipt["draftHead"],
             "Exact draft, changed file, or checked-out commit mismatch")
-    require(isinstance(receipt["differences"], list) and all(
-        d["kind"] in {"testAuthorization", "credential", "data", "destination"}
-        and isinstance(d["field"], str) and d["field"] and d["test"] != d["mission"]
-        for d in receipt["differences"]), "Unapproved rehearsal-to-mission difference")
+    planned, observed = receipt["missionContract"], receipt["observedContract"]
+    require(set(planned) == set(observed) == PATH_PINS | set(SUBSTITUTIONS),
+            "Rehearsal comparison has missing or unknown fields")
+    for field in PATH_PINS:
+        require(isinstance(planned[field], str) and planned[field] and observed[field] == planned[field],
+                f"Rehearsal path mismatch: {field}")
+        if field in current:
+            require(planned[field] == current[field], f"Rehearsal deployment changed: {field}")
+    require(observed["upstreamVersion"] == "3", "Unreviewed upstream secret version")
+    differences = []
+    for field, kind in sorted(SUBSTITUTIONS.items()):
+        require(isinstance(planned[field], str) and planned[field] and isinstance(observed[field], str)
+                and observed[field] and planned[field] != observed[field], f"Disposable scope not isolated: {field}")
+        differences.append({"field": field, "kind": kind, "mission": planned[field], "test": observed[field]})
+    require(receipt["differences"] == differences, "Unapproved or incomplete rehearsal-to-mission differences")
     issued, expires = timestamp(receipt["verifiedAt"]), timestamp(receipt["expiresAt"])
     require(issued <= now < expires, "Rehearsal receipt expired or not yet valid")
     expected = receipt["plannedDeployment"]

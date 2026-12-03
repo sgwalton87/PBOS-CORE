@@ -86,6 +86,19 @@ if subprocess.run(["runuser", "-u", user, "--", "/usr/bin/test", "-r", source]).
     raise SystemExit("worker can read administrative Git checkout")
 `;
 
+// Login shells in the pinned image cannot resolve Codex's transient patch helper.
+// Expose only the pinned binary's shipped argv[0] entrypoint, before dropping privileges.
+const PLAYBOOK_BOOTSTRAP = BOOTSTRAP.replace("os.mkdir(root, 0o755)", String.raw`
+helper = pathlib.Path("/usr/local/bin/apply_patch")
+parent = helper.parent.stat()
+if parent.st_uid != 0 or parent.st_mode & 0o022:
+    raise SystemExit("insecure patch command directory")
+if not os.path.lexists(helper):
+    helper.symlink_to(codex)
+if not helper.is_symlink() or helper.lstat().st_uid != 0 or helper.resolve(strict=True) != pathlib.Path(codex):
+    raise SystemExit("unexpected patch command")
+os.mkdir(root, 0o755)`);
+
 const COLLECT = String.raw`
 import base64, os, pathlib, stat, subprocess, sys
 root, relative, sha, expected = sys.argv[1:]
@@ -148,7 +161,8 @@ const workerCommand = ["-u", USER, "--", "/usr/bin/env", "-i", "PATH=/usr/local/
 
 async function bootstrap(vm: Vm, sha: string, codexBinaryDigest: string, signal: AbortSignal,
     target: RemoteSandboxTarget = CANARY_TARGET, diagnostic = false) {
-    const result = await vm.runCommand({ cmd: "python3", sudo: true, signal, args: ["-I", "-c", BOOTSTRAP,
+    const result = await vm.runCommand({ cmd: "python3", sudo: true, signal, args: ["-I", "-c",
+        target.repository === PLAYBOOK_REMOTE_REPOSITORY ? PLAYBOOK_BOOTSTRAP : BOOTSTRAP,
         "/opt/pbos-source", ROOT, WORKTREE, HOME, CODEX_HOME, SCRATCH, USER, target.path,
         `https://github.com/${target.repository}`, sha, CODEX, codexBinaryDigest, target.before] });
     if (result.exitCode !== 0) throw new Error("Vercel Sandbox source, binary, or write boundary could not be verified." +
@@ -414,7 +428,7 @@ export function vercelIsolationProfile(policy: Pick<VercelCanaryPolicy,
     "image" | "codexBinaryDigest" | "model" | "teamId" | "projectId" | "sourceSha" | "playbook">, broker: string) {
     return evidenceDigest(evidenceJson({
         implementation: policy.playbook ? "pbos-vercel-playbook-v1" : "pbos-vercel-canary-v1", image: policy.image, codex: policy.codexBinaryDigest, model: policy.model,
-        teamId: policy.teamId, projectId: policy.projectId, broker: broker, bootstrap: evidenceDigest(BOOTSTRAP),
+        teamId: policy.teamId, projectId: policy.projectId, broker: broker, bootstrap: evidenceDigest(policy.playbook ? PLAYBOOK_BOOTSTRAP : BOOTSTRAP),
         collector: evidenceDigest(policy.playbook ? PLAYBOOK_COLLECT : COLLECT), egress: "broker-responses-post-only", persistent: false,
         ...(policy.playbook ? { repository: PLAYBOOK_REMOTE_REPOSITORY, mission: policy.playbook.missionId,
             sourceSha: policy.sourceSha, target: assertPlaybookRemoteTarget(policy.playbook) } : {}),

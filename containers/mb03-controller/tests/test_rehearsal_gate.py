@@ -19,6 +19,12 @@ class RehearsalGateTest(unittest.TestCase):
                 name: {"execution": run, "evidenceSha256": "b" * 64} for name in gate.CHECKS},
             "draftHead": "a" * 40, "checkoutSha": "a" * 40, "draftCount": 1, "changedFileCount": 1,
             "lostAcknowledgmentEvidenceSha256": "b" * 64, "differences": [], "plannedDeployment": self.pins}
+        contract = dict.fromkeys(gate.PATH_PINS, "fixture")
+        contract["upstreamVersion"] = "3"
+        self.receipt["missionContract"] = {**contract, **dict.fromkeys(gate.SUBSTITUTIONS, "planned")}
+        self.receipt["observedContract"] = {**contract, **dict.fromkeys(gate.SUBSTITUTIONS, "disposable")}
+        self.receipt["differences"] = [{"field": field, "kind": kind, "mission": "planned", "test": "disposable"}
+                                       for field, kind in sorted(gate.SUBSTITUTIONS.items())]
         self.now = gate.timestamp("2026-12-03T01:00:00Z")
 
     def verify(self, receipt, pins=None, author=gate.REVIEWER, body=None):
@@ -30,6 +36,18 @@ class RehearsalGateTest(unittest.TestCase):
         self.verify(self.receipt)
         with self.assertRaisesRegex(gate.HandoffError, "jobGeneration"):
             self.verify(self.receipt, dict(self.pins, jobGeneration="42"))
+
+    def test_transcript_cannot_relabel_an_unexercised_path(self):
+        for field in gate.PATH_PINS:
+            receipt = copy.deepcopy(self.receipt)
+            receipt["observedContract"][field] = "alternative"
+            with self.subTest(field=field), self.assertRaisesRegex(gate.HandoffError, field):
+                self.verify(receipt)
+        for field in gate.SUBSTITUTIONS:
+            receipt = copy.deepcopy(self.receipt)
+            receipt["observedContract"][field] = "planned"
+            with self.subTest(field=field), self.assertRaisesRegex(gate.HandoffError, field):
+                self.verify(receipt)
 
     def test_fail_closed(self):
         for changes, error in (({"status": "FAIL"}, "PASS"), ({"expiresAt": "2026-12-02T00:00:00Z"}, "expired"),
