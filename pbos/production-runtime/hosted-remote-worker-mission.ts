@@ -125,7 +125,7 @@ export async function executeHostedRemoteWorkerRehearsal(
                     output = { checkpoint: Buffer.from(checkpoint), binding, evidenceId };
                 }),
         {
-            verifyWriter: () => GitHubAppPlaybookPrApi.verifyRehearsalWriterGrant(writerGrant, approval.payload.expiresAt, request),
+            verifyPublication: () => GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(writerGrant, approval.payload.expiresAt, request),
             async finish(result, lease, current) {
                 if (result.stopReason !== "INDEPENDENT_VERIFICATION_REQUIRED" || result.runs.length !== 1 || !output ||
                     !result.runs[0].evidenceIds.includes(output.evidenceId) ||

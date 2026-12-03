@@ -198,14 +198,16 @@ describe("isolated Mission 001 publication", () => {
             expect(writes).toEqual(originalWrites);
         });
 
-    it("reads back one exact draft after losing the create response and never writes during reconciliation", async () => {
+    it("returns one exact draft after losing the create response and never writes during reconciliation", async () => {
         const {request,writes} = provider();
         const {context, checkpoint, archive} = workerResult();
         const call = (op: "publish" | "reconcile", fields = context) =>
             runWithFixtureLeases(grant(),until(),lease,async () => true,fields,checkpoint,archive,op,request);
         await expect(call("reconcile")).rejects.toThrow(/absent/);
         expect(writes).toEqual([]);
-        await expect(call("publish")).rejects.toThrow("lost create acknowledgment");
+        const draft = await call("publish");
+        expect(draft).toMatchObject({number:7, headSha:head, baseSha:rehearsalBase,
+            creationAcknowledgment: "RECOVERED_BY_READ_BACK"});
         const original = [...writes];
         expect(original).toEqual(["POST /repos/" + rehearsalRepository + "/git/refs", "POST /graphql",
             "POST /repos/" + rehearsalRepository + "/pulls"]);
@@ -213,6 +215,46 @@ describe("isolated Mission 001 publication", () => {
         await expect(call("reconcile",{...context,writerBotId:456})).rejects.toThrow(/identity/);
         await expect(call("reconcile",{...context,execution:output.execution + "2"})).rejects.toThrow(/identity/);
         expect(writes).toEqual(original);
+    });
+
+    it.each([
+        ["draft absent", "lost create acknowledgment"],
+        ["different writer", "Disposable draft evidence or repository identity mismatch"],
+        ["different commit", "Existing draft PR head differs from the verified edit"],
+        ["lease lost", "Fenced lease lost"]
+    ] as const)("holds publication after the lost create response when %s", async (scenario, reason) => {
+        const { request, writes } = provider();
+        const { context, checkpoint, archive } = workerResult();
+        const pullRequestWrite = "POST /repos/" + rehearsalRepository + "/pulls";
+        const draftWritten = () => writes.includes(pullRequestWrite);
+        const readsAfterWrite: string[] = [];
+        const replacementHead = "d".repeat(40);
+        const readBack: typeof fetch = async (url, init) => {
+            if (!draftWritten() || (init?.method ?? "GET") !== "GET") return request(url, init);
+            const path = new URL(String(url)).pathname;
+            readsAfterWrite.push(path);
+            if (path.endsWith("/pulls")) {
+                if (scenario === "draft absent") return Response.json([]);
+                const drafts = await (await request(url, init)).json();
+                if (!Array.isArray(drafts) || drafts.length !== 1) throw Error("Expected one fixture draft");
+                const [draft] = drafts;
+                if (scenario === "different writer") return Response.json([{ ...draft, user: { ...draft.user, id: 456 } }]);
+                if (scenario === "different commit") return Response.json([{ ...draft, head: { ...draft.head, sha: replacementHead } }]);
+            }
+            if (scenario === "different commit") {
+                if (path.endsWith("/git/ref/heads/" + branch)) return Response.json({ object: { sha: replacementHead } });
+                if (path.endsWith("/commits/" + replacementHead)) {
+                    const commit = await (await request(String(url).replace(replacementHead, head), init)).json() as Record<string, unknown>;
+                    return Response.json({ ...commit, sha: replacementHead });
+                }
+            }
+            return request(url, init);
+        };
+        const current = async () => scenario !== "lease lost" || !draftWritten();
+        await expect(runWithFixtureLeases(grant(), until(), lease, current, context,
+            checkpoint, archive, "publish", readBack)).rejects.toThrow(reason);
+        expect(writes).toEqual(["POST /repos/" + rehearsalRepository + "/git/refs", "POST /graphql", pullRequestWrite]);
+        if (scenario === "lease lost") expect(readsAfterWrite).toEqual([]);
     });
 
     it("keeps the mission and fixture grants separate and refuses a stale lease or different output", async () => {

@@ -3,11 +3,13 @@
  * No merge, workflow dispatch, or arbitrary repository writes are exposed.
  */
 import type { FencedPrInput, GithubDraftReference, GitHubPrApi } from "./fenced-playbook-pr-executor";
-import { createFencedRehearsalPr, rehearsalBase, rehearsalRepository } from "./fenced-playbook-pr-executor";
+import { createFencedRehearsalPr, rehearsalBase, rehearsalInputBlob, rehearsalRepository } from "./fenced-playbook-pr-executor";
 import { withRehearsalPublisherFence, type HostedExecutionLease, type RehearsalWorkerFence } from "./hosted-approved-mission";
 import { verifyRehearsalWorkerOutput, type RehearsalPublicationContext } from "./rehearsal-worker-output";
 type Json = Record<string,unknown>;
 const rehearsalRepositoryId = 1481857849;
+const rehearsalBranch = "pbos/mission-MB03-MISSION-001";
+const rehearsalPath = "docs/pbos-missions/MB03-MISSION-001.md";
 export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   private repository: FencedPrInput["repository"] = "sgwalton87/playbook-platform";
   private rehearsalDraft?: { body: string; writerBotId: number };
@@ -20,9 +22,16 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     return this.fromGrant(raw, requiredUntil, "sgwalton87/playbook-platform", 1273877600, request);
   }
 
-  /** Validate the rehearsal writer before consuming approval, without exposing a write client. */
-  static async verifyRehearsalWriterGrant(raw: string, requiredUntil: string, request: typeof fetch = fetch): Promise<void> {
-    await this.fromGrant(raw, requiredUntil, rehearsalRepository, rehearsalRepositoryId, request);
+  /** Verify the writer and the exact unused fixture destination before consuming approval. */
+  static async verifyRehearsalPublicationReadiness(raw: string, requiredUntil: string, request: typeof fetch = fetch): Promise<void> {
+    const client = await this.fromGrant(raw, requiredUntil, rehearsalRepository, rehearsalRepositoryId, request);
+    if (await client.getBranchSha(rehearsalRepository, "main") !== rehearsalBase ||
+        await client.getTrackedFileBlob(rehearsalRepository, rehearsalBase, rehearsalPath) !== rehearsalInputBlob) {
+      throw Error("Disposable rehearsal base or reviewed input changed.");
+    }
+    if (!await client.publicationSlotIsEmpty(rehearsalRepository, rehearsalBranch)) {
+      throw Error("Disposable rehearsal branch or proposal already exists or could not be verified.");
+    }
   }
 
   /** The fixture client is never returned. This operation accepts only the reviewed test bytes.
@@ -54,7 +63,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
       client.rehearsalDraft = { body, writerBotId };
       const draft = await createFencedRehearsalPr(client, lease, guard, {
         repository: rehearsalRepository, baseSha: rehearsalBase, missionId: "MB03-MISSION-001",
-        branch: "pbos/mission-MB03-MISSION-001", path: "docs/pbos-missions/MB03-MISSION-001.md",
+        branch: rehearsalBranch, path: rehearsalPath,
         content: output.content, title: "Review disposable Mission 001 edit", body
       }, operation);
       if (!await guard(lease)) throw Error("Disposable publication authority expired or lost; reconcile the draft.");
@@ -160,11 +169,15 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
 
   async assertUnpublished(repository: string, branch: string) {
     if (branch !== "pbos/mission-MB03-MISSION-001") throw Error("SUCCESSOR_BRANCH_SCOPE");
+    if (!await this.publicationSlotIsEmpty(repository, branch)) throw Error("SUCCESSOR_PUBLICATION_EXISTS_OR_UNKNOWN");
+  }
+
+  private async publicationSlotIsEmpty(repository: string, branch: string): Promise<boolean> {
     const repo = this.repo(repository);
     const refs = await this.api("GET", repo + "/git/matching-refs/heads/" + branch);
     const prs = await this.api("GET", repo + "/pulls?state=all&head=sgwalton87%3A" + encodeURIComponent(branch) + "&per_page=1");
-    if (!Array.isArray(refs) || refs.some(ref => typeof ref?.ref !== "string" || ref.ref === "refs/heads/" + branch) ||
-        !Array.isArray(prs) || prs.length) throw Error("SUCCESSOR_PUBLICATION_EXISTS_OR_UNKNOWN");
+    return Array.isArray(refs) && refs.every(ref => typeof ref?.ref === "string" && ref.ref !== "refs/heads/" + branch) &&
+      Array.isArray(prs) && prs.length === 0;
   }
 
   async getTrackedFileBlob(repository: string, revision: string, path: string): Promise<string> {

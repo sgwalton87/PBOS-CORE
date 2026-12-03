@@ -29,9 +29,11 @@ export interface GitHubPrApi {
 export interface FencedPrResult extends GithubDraftReference {
   readonly branch: string;
   readonly fileOperation: "added" | "modified";
+  readonly creationAcknowledgment?: "RECOVERED_BY_READ_BACK";
 }
 export const rehearsalRepository = "sgwalton87/mb03-staging-rehearsal";
 export const rehearsalBase = "9546f69fc79905f636958fd6f6d96b0a1925bd1a";
+export const rehearsalInputBlob = "7e046b0a3b1526a8a683eef2e3a9991c40325094";
 export interface FencedPrInput {
   readonly repository: "sgwalton87/playbook-platform" | typeof rehearsalRepository;
   readonly baseSha: string;
@@ -89,7 +91,7 @@ async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
   const outputBlob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
   await fence();
   const previousBlob = tracked ? await api.getTrackedFileBlob(input.repository, base, input.path) : undefined;
-  if (input.repository === rehearsalRepository && previousBlob !== "7e046b0a3b1526a8a683eef2e3a9991c40325094") {
+  if (input.repository === rehearsalRepository && previousBlob !== rehearsalInputBlob) {
     throw Error("Disposable rehearsal input blob changed.");
   }
   if (tracked && previousBlob === outputBlob) throw new Error("Tracked mission proposes no change.");
@@ -98,14 +100,13 @@ async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
     await api.assertSingleTrackedEdit(input, head, outputBlob);
     return head;
   };
-  await fence();
-  const existing = await api.findPullRequest(input.repository,input.branch,"main");
-  if (existing) {
-    if (successor) throw Error("SUCCESSOR_EXISTING_PR");
+  const verifyExistingDraft = async (existing: GithubDraftReference, expectedHead?: string): Promise<FencedPrResult> => {
     await fence();
     if (tracked) {
       const head = await verifyHead();
-      if (existing.headSha !== head || existing.baseSha !== base) throw new Error("Existing draft PR head differs from the verified edit.");
+      if (existing.headSha !== head || existing.baseSha !== base || (expectedHead !== undefined && head !== expectedHead)) {
+        throw new Error("Existing draft PR head differs from the verified edit.");
+      }
     }
     const content = await api.getFileContent(input.repository,input.branch,input.path);
     if (content !== input.content) throw new Error("Existing mission PR content differs from the signed payload.");
@@ -124,6 +125,12 @@ async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
       await fence();
     }
     return {...existing, branch: input.branch, fileOperation: tracked ? "modified" : "added"};
+  };
+  await fence();
+  const existing = await api.findPullRequest(input.repository,input.branch,"main");
+  if (existing) {
+    if (successor) throw Error("SUCCESSOR_EXISTING_PR");
+    return verifyExistingDraft(existing);
   }
   await fence();
   if (reconcileOnly) throw Error("Disposable draft absent during read-only reconciliation.");
@@ -152,7 +159,17 @@ async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
     throw new Error("Playbook main advanced before draft creation; reconcile the existing branch.");
   }
   await fence();
-  const pr=await api.createPullRequest(input.repository,input.branch,"main",input.title,input.body);
+  let pr: GithubDraftReference;
+  try {
+    pr = await api.createPullRequest(input.repository,input.branch,"main",input.title,input.body);
+  } catch (error) {
+    if (input.repository !== rehearsalRepository) throw error;
+    // The disposable draft may already exist. Recover only the exact draft while both leases remain current.
+    await fence();
+    const observed = await api.findPullRequest(input.repository,input.branch,"main");
+    if (!observed) throw error;
+    return { ...await verifyExistingDraft(observed, verifiedHead), creationAcknowledgment: "RECOVERED_BY_READ_BACK" };
+  }
   if (!Number.isSafeInteger(pr.number) || pr.number < 1 || pr.url !== `https://github.com/${input.repository}/pull/${pr.number}`) {
     throw new Error("GitHub returned untrusted Playbook PR URL.");
   }

@@ -180,7 +180,8 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
     it.each(["published", "lost source fence", "corrupt archive", "wrong job", "wrong writer", "ordinary namespace",
         "ordinary journal", "wrong broker origin", "unverified durable state", "ordinary approval",
         "rehearsal approval in mission mode", "malformed writer grant", "wrong writer installation",
-        "writer installation changes before publication", "lost provision acknowledgment"
+        "writer installation changes before publication", "lost provision acknowledgment", "lost draft acknowledgment",
+        "previous draft", "base already moved", "base moves before publication"
     ] as const)("checks the disposable publication handoff: %s", async scenario => {
         const f = fixture("MB03-MISSION-001", GenesisStateRepository.createDisposable, false,
             rehearsalOutput.content, scenario !== "ordinary namespace");
@@ -196,10 +197,11 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         });
         vi.mocked(adapters.admission.assertFencedLease).mockImplementation(async lease => live.has(lease));
         vi.mocked(adapters.admission.releaseFencedLease).mockImplementation(async lease => { live.delete(lease); });
-        const github = rehearsalGithub(false);
+        const github = rehearsalGithub(scenario === "lost draft acknowledgment");
         let installationReads = 0;
         const githubRequest: typeof fetch = async (url, init) => {
-            if (new URL(String(url)).pathname === "/installation/repositories") {
+            const path = new URL(String(url)).pathname;
+            if (path === "/installation/repositories") {
                 expect(init?.method).toBe("GET");
                 installationReads++;
                 if (installationReads === 1) {
@@ -213,6 +215,18 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
                     (scenario === "writer installation changes before publication" && installationReads === 2)) {
                     return Response.json({ total_count: 0, repositories: [] });
                 }
+            }
+            if (path.endsWith("/git/matching-refs/heads/pbos/mission-MB03-MISSION-001")) {
+                expect(init?.method).toBe("GET");
+                expect(live.size).toBe(0);
+                return Response.json([]);
+            }
+            if (path.endsWith("/pulls") && init?.method === "GET" && scenario === "previous draft") {
+                return Response.json([{ number: 6, state: "closed" }]);
+            }
+            if (path.endsWith("/git/ref/heads/main") && (scenario === "base already moved" ||
+                (scenario === "base moves before publication" && installationReads === 2))) {
+                return Response.json({ object: { sha: "a".repeat(40) } });
             }
             return github.request(url, init);
         };
@@ -265,8 +279,10 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         } else {
             const candidate = scenario === "ordinary approval" ? f.composition as unknown as typeof approved : approved;
             const result = executeHostedPlaybookCodexRehearsal(candidate, publication, f.api, githubRequest);
-            if (scenario === "published") {
-                await expect(result).resolves.toMatchObject({ draft: { number: 7 },
+            if (scenario === "published" || scenario === "lost draft acknowledgment") {
+                const expectedDraft = scenario === "lost draft acknowledgment"
+                    ? { number: 7, creationAcknowledgment: "RECOVERED_BY_READ_BACK" } : { number: 7 };
+                await expect(result).resolves.toMatchObject({ draft: expectedDraft,
                     sequence: { stopReason: "INDEPENDENT_VERIFICATION_REQUIRED", runs: [expect.objectContaining({ status: "PAUSED" })] } });
                 expect(github.writes).toHaveLength(3);
                 expect(journalHttp.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
@@ -306,10 +322,12 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         }
         expect(github.writes).toEqual([]);
         if (scenario === "lost source fence" || scenario === "corrupt archive" ||
-            scenario === "writer installation changes before publication") {
+            scenario === "writer installation changes before publication" || scenario === "base moves before publication") {
             expect(readEvidence).toHaveBeenCalledOnce();
             expect(f.checkpoints.commit).toHaveBeenCalledOnce();
-            if (scenario === "writer installation changes before publication") expect(installationReads).toBe(2);
+            if (scenario === "writer installation changes before publication" || scenario === "base moves before publication") {
+                expect(installationReads).toBe(2);
+            }
         } else {
             expect(journalHttp).not.toHaveBeenCalled();
             expect(modelHttp).not.toHaveBeenCalled();

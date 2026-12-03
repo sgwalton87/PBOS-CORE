@@ -32,7 +32,7 @@ export interface HostedExecutionDependencies {
 type ExecutorFor = (mission: MissionQueueItem, lease: HostedExecutionLease,
   current: HostedExecutionDependencies["assertFencedLease"]) => ProductionMissionExecutor | undefined;
 interface RehearsalPublication {
-  verifyWriter(): Promise<void>;
+  verifyPublication(): Promise<void>;
   finish(sequence: ProductionMissionSequence, lease: HostedExecutionLease,
     current: HostedExecutionDependencies["assertFencedLease"]): Promise<void>;
 }
@@ -72,7 +72,7 @@ export function runHostedApprovedRehearsal(
       }, dependencies.disposableNamespace, writerBotId, dependencies.trustedPublicKeyPem);
   };
   return runHostedAuthorizedMission(runner, request, approval, dependencies, executorFor, authorized, {
-    verifyWriter: publication.verifyWriter,
+    verifyPublication: publication.verifyPublication,
     async finish(sequence, lease, current) {
       const currentRehearsal = async (candidate: HostedExecutionLease) => authorized() && await current(candidate);
       if (!await currentRehearsal(lease)) throw new Error("Disposable rehearsal authority expired or fence was lost.");
@@ -107,7 +107,7 @@ async function runHostedAuthorizedMission(
     scopeDigest: approval.payload.scopeDigest,
   };
   runner.assertHostedDisposableAdmission(request, attempt);
-  if (rehearsal) await rehearsal.verifyWriter();
+  if (rehearsal) await rehearsal.verifyPublication();
   const checkpointMissionId = rehearsal ? rehearsalCheckpointMissionId(attempt.attemptId) : attempt.missionId;
   const resource = `pbos:mission:${request.repository}:${checkpointMissionId}`;
   return withHostedFence(resource, dependencies, async (lease, assertCurrent) => {
