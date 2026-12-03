@@ -1,9 +1,12 @@
 import { evidenceDigest, evidenceJson } from "./remote-attestation";
 import type { RemoteWorkerBinding } from "./trusted-remote-worker";
+import { isPlaybookRehearsalScope } from "./playbook-remote-mission";
 
 // Both clocks must fit inside the same signed binding. The broker ends leases
 // this far before the deadline, leaving room for the Sandbox session to start.
 export const MODEL_LEASE_DEADLINE_MARGIN_MS = 5_000;
+// The reviewed rehearsal needs the tool request and its completion turn.
+export const PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT = 2;
 
 export interface ScopedModelLease {
     readonly id: string;
@@ -40,11 +43,33 @@ export class HttpsModelLeaseIssuer {
             body: evidenceJson(body) });
     }
 
-    async issue(binding: RemoteWorkerBinding, signal: AbortSignal): Promise<ScopedModelLease> {
+    issue(binding: RemoteWorkerBinding, signal: AbortSignal): Promise<ScopedModelLease> {
+        const limit = binding.mission.repository === "sgwalton87/mb03-staging-rehearsal" ? 1 : undefined;
+        return this.issueWithLimit(binding, signal, limit);
+    }
+
+    forRehearsal(): Pick<HttpsModelLeaseIssuer, "modelOrigin" | "issue" | "revoke"> {
+        const requireBinding = (binding: RemoteWorkerBinding) => {
+            if (binding.mission.environment !== "DISPOSABLE" || !isPlaybookRehearsalScope(binding.mission)) {
+                throw Error("REHEARSAL_MODEL_BINDING");
+            }
+        };
+        return { modelOrigin: this.modelOrigin,
+            issue: async (binding, signal) => {
+                requireBinding(binding);
+                return this.issueWithLimit(binding, signal, PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT);
+            },
+            revoke: async (binding, signal) => {
+                requireBinding(binding);
+                return this.revoke(binding, signal);
+            } };
+    }
+
+    private async issueWithLimit(binding: RemoteWorkerBinding, signal: AbortSignal,
+        maxResponses?: 1 | typeof PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT): Promise<ScopedModelLease> {
         const bindingDigest = evidenceDigest(evidenceJson(binding));
-        const rehearsal = binding.mission.repository === "sgwalton87/mb03-staging-rehearsal";
         const response = await this.request("/v1/codex/leases", "POST", {
-            ...(rehearsal ? { maxResponses: 1 } : {}),
+            ...(maxResponses === undefined ? {} : { maxResponses }),
             bindingDigest, fence: binding.fence, deadline: binding.deadline, audience: this.modelOrigin, permission: "responses:create",
         }, signal);
         if (response.status !== 201) {
@@ -52,7 +77,7 @@ export class HttpsModelLeaseIssuer {
             throw new Error("Scoped model lease issuance failed.");
         }
         const data = await response.json() as ScopedModelLease & { bindingDigest: string; audience: string; permission: string; maxResponses?: number };
-        if ((rehearsal && data.maxResponses !== 1) || data.bindingDigest !== bindingDigest || data.id !== binding.fence || data.audience !== this.modelOrigin ||
+        if ((maxResponses !== undefined && data.maxResponses !== maxResponses) || data.bindingDigest !== bindingDigest || data.id !== binding.fence || data.audience !== this.modelOrigin ||
             data.permission !== "responses:create" || !/^[A-Za-z0-9_-]{32,512}$/.test(data.token) ||
             !(Date.parse(data.expiresAt) > Date.now() && Date.parse(data.expiresAt) <= Date.parse(binding.deadline))) {
             throw new Error("Scoped model lease does not match the dispatch fence.");

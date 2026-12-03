@@ -15,7 +15,8 @@ import recovery_custodian as custody
 class RehearsalGateTest(unittest.TestCase):
     def setUp(self):
         run = "projects/pbos-genesis-staging/locations/us-west1/jobs/pbos-mb03-playbook-rehearsal/executions/pbos-mb03-playbook-rehearsal-abc"
-        self.pins = {"jobGeneration": "41", "jobSpecSha256": "a" * 64, "controllerEntrypoint": "fixture"}
+        self.pins = {"jobGeneration": "41", "jobSpecSha256": "a" * 64,
+                     "controllerEntrypoint": "a" * 64, "rehearsalControllerEntrypoint": "b" * 64}
         self.receipt = {"schema": "pbos.mb03.disposable-rehearsal.v1", "missionId": "MB03-MISSION-001",
             "status": "PASS", "execution": run, "verifiedAt": "2026-12-03T00:00:00Z",
             "expiresAt": "2026-12-04T00:00:00Z", "checks": {
@@ -26,7 +27,10 @@ class RehearsalGateTest(unittest.TestCase):
         contract["upstreamVersion"] = "3"
         self.receipt["missionContract"] = {**contract, **dict.fromkeys(gate.SUBSTITUTIONS, "planned")}
         self.receipt["observedContract"] = {**contract, **dict.fromkeys(gate.SUBSTITUTIONS, "disposable")}
-        self.receipt["differences"] = [{"field": field, "kind": kind, "mission": "planned", "test": "disposable"}
+        self.receipt["missionContract"]["controllerEntrypoint"] = self.pins["controllerEntrypoint"]
+        self.receipt["observedContract"]["controllerEntrypoint"] = self.pins["rehearsalControllerEntrypoint"]
+        self.receipt["differences"] = [{"field": field, "kind": kind, "mission": self.receipt["missionContract"][field],
+                                        "test": self.receipt["observedContract"][field]}
                                        for field, kind in sorted(gate.SUBSTITUTIONS.items())]
         self.now = gate.timestamp("2026-12-03T01:00:00Z")
 
@@ -47,14 +51,69 @@ class RehearsalGateTest(unittest.TestCase):
             self.verify(self.receipt, dict(self.pins, controllerEntrypoint="another-command"))
 
     def test_packet_cannot_self_attest_its_controller_command(self):
-        self.pins.pop("controllerEntrypoint", None)
+        for missing in ("controllerEntrypoint", "rehearsalControllerEntrypoint"):
+            with self.subTest(missing=missing), self.assertRaisesRegex(gate.HandoffError, "controllerEntrypoint"):
+                self.verify(self.receipt, {key: value for key, value in self.pins.items() if key != missing})
+
+    def test_attests_only_the_derived_rehearsal_entrypoint_substitution(self):
+        report = copy.deepcopy(self.receipt)
+        self.verify(report)
+        difference = next(item for item in report["differences"] if item["field"] == "controllerEntrypoint")
+        self.assertEqual(difference["kind"], "testAuthorizationMode")
+        report["observedContract"]["controllerEntrypoint"] = "c" * 64
+        difference["test"] = "c" * 64
+        report["plannedDeployment"]["rehearsalControllerEntrypoint"] = "c" * 64
         with self.assertRaisesRegex(gate.HandoffError, "controllerEntrypoint"):
-            self.verify(self.receipt)
+            self.verify(report)
 
     def test_pass_and_change_after_pass(self):
         self.verify(self.receipt)
         with self.assertRaisesRegex(gate.HandoffError, "jobGeneration"):
             self.verify(self.receipt, dict(self.pins, jobGeneration="42"))
+
+    def test_deployment_requires_unambiguous_literal_controller_and_broker_pins(self):
+        pins = {"PBOS_PLAYBOOK_IMAGE": "worker-image", "PBOS_CODEX_BINARY_SHA256": "a" * 64,
+                "PBOS_WORKER_MODEL": "gpt-4.1-mini", "PBOS_MODEL_ORIGIN": "https://broker.example.test",
+                "PBOS_VERCEL_SANDBOX_PROJECT_ID": "prj_fixture", "PBOS_VERCEL_SANDBOX_TEAM_ID": "team_fixture"}
+        controller = {"command": ["/entry"], "args": ["controller", "--recover-plan-ready"], "image": "controller-image",
+                      "env": [{"name": k, "value": v} for k, v in pins.items()] + [{"name": "PBOS_PLAYBOOK_SOURCE_SHA",
+                               "value": "b2c2259d67f30ca068f32cd1889542991f294e42"}]}
+        upstream = {"name": "PBOS_MODEL_UPSTREAM_KEY_FILE", "value": "/keys/upstream"}
+        model = {"name": "PBOS_WORKER_MODEL", "value": pins["PBOS_WORKER_MODEL"]}
+        broker = {"env": [upstream, model], "volumeMounts": [{"name": "keys", "mountPath": "/keys"}]}
+        ready = [{"type": "Ready", "status": "True"}]
+        running = {"observedGeneration": 1, "conditions": ready}
+        revision = "broker-00001"
+        task = {"containers": [controller], "serviceAccountName": "controller-account"}
+        resources = {
+            ("jobs", gate.JOB): {"metadata": {"uid": "controller-uid", "generation": 1}, "status": running,
+                                 "spec": {"template": {"spec": {"template": {"spec": task}}}}},
+            ("services", gate.BROKER): {"metadata": {"uid": "broker-uid", "generation": 1},
+                                        "status": {**running, "traffic": [{"percent": 100, "revisionName": revision}]}},
+            ("revisions", revision): {"metadata": {"name": revision}, "status": {"imageDigest": "broker-image", "conditions": ready},
+                                      "spec": {"serviceAccountName": "broker-account", "containers": [broker], "volumes": [
+                                          {"name": "keys", "secret": {"secretName": "mb03-model-upstream-api-key",
+                                                                     "items": [{"key": "3", "path": "upstream"}]}}]}},
+        }
+        read = lambda kind, name: resources[kind, name]
+        with patch.object(gate, "storage_bindings", return_value={}), patch.object(gate, "verify_write_routes"):
+            deployed = gate.deployment("--terminal-successor", read)
+            self.assertEqual(deployed["controllerEntrypoint"], gate.digest({"command": ["/entry"], "args": ["controller", "--terminal-successor"]}))
+            self.assertEqual(deployed["rehearsalControllerEntrypoint"],
+                             gate.digest({"command": ["/entry"], "args": ["controller", "--disposable-rehearsal"]}))
+            self.assertEqual(deployed["workerImage"], pins["PBOS_PLAYBOOK_IMAGE"])
+            self.assertEqual(deployed["model"], model["value"])
+            self.assertEqual(deployed["upstreamVersion"], "3")
+            controller_names = [*pins, "PBOS_PLAYBOOK_SOURCE_SHA"]
+            for container, name in [(controller, name) for name in controller_names] + [(broker, upstream["name"]), (broker, model["name"])]:
+                original = next(entry for entry in container["env"] if entry["name"] == name)
+                remaining = [entry for entry in container["env"] if entry["name"] != name]
+                for invalid in ([], [dict(original, value="different"), original], [original, original],
+                                [dict(original, valueFrom={"secretKeyRef": {"name": "fixture", "key": "1"}})],
+                                [dict(original, value=" ")]):
+                    with self.subTest(name=name, invalid=invalid), patch.dict(container, env=remaining + invalid), \
+                            self.assertRaisesRegex(gate.HandoffError, name):
+                        gate.deployment("--terminal-successor", read)
 
     def test_transcript_cannot_relabel_an_unexercised_path(self):
         for field in gate.PATH_PINS:
@@ -100,8 +159,9 @@ class RehearsalGateTest(unittest.TestCase):
         receipt = copy.deepcopy(self.receipt)
         receipt["observedContract"]["repositoryId"] = str(gate.FIXTURE_ID)
         receipt["missionContract"]["repositoryId"] = "1273877600"
-        receipt.update(ciRunId=10, draftNumber=1, writerBotId=123, ciRunAttempt=1)
-        repo = {"id": gate.FIXTURE_ID}
+        receipt.update(ciRunId=10, draftNumber=1, writerBotId=123, ciRunAttempt=1,
+                       executionStartedAt="2026-12-02T23:55:00Z")
+        repo = {"id": gate.FIXTURE_ID, "default_branch": "main"}
         head, branch = receipt["draftHead"], "pbos/mission-MB03-MISSION-001"
         pr = {"number": 1, "user": {"id": 123, "type": "Bot"},
               "body": f"Disposable rehearsal execution {receipt['execution']}\nWorker evidence SHA-256 " + "b" * 64,
@@ -109,20 +169,30 @@ class RehearsalGateTest(unittest.TestCase):
               "base": {"repo": repo, "sha": gate.FIXTURE_BASE, "ref": "main"}}
         run = {"id": 10, "repository": repo, "event": "workflow_dispatch", "workflow_id": 439358392,
                "path": gate.CI_FILE, "head_sha": head, "head_branch": branch, "status": "completed",
-               "conclusion": "success", "run_attempt": 1}
+               "conclusion": "success", "run_attempt": 1, "created_at": "2026-12-02T23:57:00Z"}
         jobs = {"total_count": 1, "jobs": [{"id": 20, "name": "Verify exact disposable proposal", "status": "completed",
-            "conclusion": "success", "run_id": 10, "run_attempt": 1, "head_sha": head}]}
+            "conclusion": "success", "run_id": 10, "run_attempt": 1, "head_sha": head,
+            "completed_at": "2026-12-02T23:59:00Z"}]}
         commit = {"sha": head, "parents": [{"sha": gate.FIXTURE_BASE}], "tree": {"sha": gate.FIXTURE_OUTPUT_TREE}}
         root = f"repos/{gate.FIXTURE_REPO}"
         draft_url = root + "/pulls?state=all&head=sgwalton87%3Apbos%2Fmission-MB03-MISSION-001&per_page=2"
         commit_url = root + "/git/commits/" + head
         run_url = root + "/actions/runs/10"
         workflow_url = root + "/contents/" + gate.CI_FILE + "?ref=" + head
+        default_workflow_url = root + "/contents/" + gate.CI_FILE + "?ref=" + gate.FIXTURE_BASE
+        workflow_meta_url = root + f"/actions/workflows/{gate.CI_WORKFLOW_ID}"
+        workflow_file = {"sha": gate.CI_BLOB, "type": "file", "path": gate.CI_FILE}
+        workflow_meta = {"id": gate.CI_WORKFLOW_ID, "state": "active", "path": gate.CI_FILE}
+        main_ref_url, head_ref_url = (f"{root}/git/ref/heads/{ref}" for ref in ("main", branch))
+        main_ref = {"ref": "refs/heads/main", "object": {"type": "commit", "sha": gate.FIXTURE_BASE}}
+        head_ref = {"ref": f"refs/heads/{branch}", "object": {"type": "commit", "sha": head}}
         jobs_url = run_url + "/attempts/1/jobs"
         list_url = (root + "/actions/workflows/439358392/runs?head_sha=" + head +
                     "&branch=pbos%2Fmission-MB03-MISSION-001&event=workflow_dispatch&per_page=2")
-        github = {root: repo, draft_url: [pr], commit_url: commit, run_url: run, workflow_url: {"sha": gate.CI_BLOB},
-                  jobs_url: jobs, list_url: {"total_count": 1, "workflow_runs": [run]}}
+        github = {root: repo, draft_url: [pr], commit_url: commit, run_url: run, workflow_url: workflow_file,
+                  default_workflow_url: workflow_file, workflow_meta_url: workflow_meta,
+                  main_ref_url: main_ref, head_ref_url: head_ref, jobs_url: jobs,
+                  list_url: {"total_count": 1, "workflow_runs": [run]}}
         gate.verify_github(receipt, github.__getitem__)
         for key, value in ((draft_url, [pr, pr]), (draft_url, [dict(pr, body="different execution")]),
                            (draft_url, [dict(pr, user={"id": 456, "type": "Bot"})]),
@@ -138,12 +208,48 @@ class RehearsalGateTest(unittest.TestCase):
             replies = iter([github[key], changed])
             with self.subTest(changed=key), self.assertRaises(gate.HandoffError):
                 gate.verify_github(receipt, lambda url: next(replies) if url == key else github[url])
+        for key, value in ((run_url, dict(run, created_at="2026-12-02T23:54:59Z")),
+                           (jobs_url, {"total_count": 1, "jobs": [dict(jobs["jobs"][0], completed_at="2026-12-03T00:00:01Z")]})):
+            with self.subTest(chronology=key), self.assertRaisesRegex(gate.HandoffError, "rehearsal receipt window"):
+                gate.verify_github(receipt, (github | {key: value}).__getitem__)
 
         identity = (receipt["execution"], receipt["checks"]["workerEdit"]["evidenceSha256"], 123)
         located = gate.inspect_fixture_ci(*identity, github.__getitem__)
         self.assertEqual((located["status"], located["draftHead"], located["ciRunId"]), ("CI_RUN_LOCATED", head, 10))
         empty = github | {list_url: {"total_count": 0, "workflow_runs": []}}
-        self.assertEqual(gate.inspect_fixture_ci(*identity, empty.__getitem__)["status"], "NO_CI_RUN_VISIBLE")
+        self.assertEqual(gate.inspect_fixture_ci(*identity, empty.__getitem__),
+                         {"status": "NO_CI_RUN_VISIBLE", "draftNumber": 1, "draftHead": head,
+                          "workflow": {"repository": gate.FIXTURE_REPO, "id": gate.CI_WORKFLOW_ID, "ref": branch,
+                                       "inputs": {"expected_head": head, "expected_base": gate.FIXTURE_BASE}}})
+        for key, value, reason in (
+            (root, dict(repo, default_branch="other"), "default branch changed"),
+            (main_ref_url, dict(main_ref, object={"type": "commit", "sha": "b"*40}), "Git ref changed or is malformed: main"),
+            (head_ref_url, dict(head_ref, object={"type": "commit", "sha": "b"*40}), "Git ref changed or is malformed"),
+            (head_ref_url, {}, "Git ref changed or is malformed"),
+            (head_ref_url, None, "Git ref changed or is malformed"),
+            (head_ref_url, dict(head_ref, object={"type": "tag", "sha": head}), "Git ref changed or is malformed"),
+            (workflow_meta_url, dict(workflow_meta, state="disabled_manually"), "workflow is missing, changed or inactive"),
+            (workflow_url, dict(workflow_file, sha="c"*40), "checkout workflow changed"),
+            (default_workflow_url, dict(workflow_file, sha="d"*40), "checkout workflow changed"),
+        ):
+            with self.subTest(discovery=key, value=value), self.assertRaisesRegex(gate.HandoffError, reason):
+                gate.inspect_fixture_ci(*identity, (empty | {key: value}).__getitem__)
+        for listing in (github, empty):
+            for ref_url in (main_ref_url, head_ref_url):
+                current = listing[ref_url]
+                replies = iter([current, dict(current, object={"type": "commit", "sha": "b"*40})])
+                with self.subTest(moved=ref_url, empty=listing is empty), self.assertRaisesRegex(gate.HandoffError, "Git ref changed"):
+                    gate.inspect_fixture_ci(*identity, lambda url: next(replies) if url == ref_url else listing[url])
+        replies = iter([head_ref, dict(head_ref, object={"type": "commit", "sha": "b"*40})])
+        with self.assertRaisesRegex(gate.HandoffError, "Git ref changed"):
+            gate.verify_github(receipt, lambda url: next(replies) if url == head_ref_url else github[url])
+        for listing in ({"total_count": 0, "workflow_runs": []},
+                        {"total_count": 1, "workflow_runs": [dict(run, id=11)]},
+                        {"total_count": 1, "workflow_runs": [dict(run, run_attempt=2)]},
+                        {"total_count": 2, "workflow_runs": [run, dict(run, id=11)]},
+                        {"total_count": 2, "workflow_runs": [run]}):
+            with self.subTest(verification_inventory=listing), self.assertRaisesRegex(gate.HandoffError, "exact-head inventory"):
+                gate.verify_github(receipt, (github | {list_url: listing}).__getitem__)
         for listing in ({"total_count": 2, "workflow_runs": [run, dict(run, id=11)]},
                         {"total_count": 2, "workflow_runs": [run]}, {"total_count": 1, "workflow_runs": [dict(run, head_sha="c"*40)]}):
             with self.subTest(listing=listing), self.assertRaises(gate.HandoffError):
@@ -155,7 +261,7 @@ class RehearsalGateTest(unittest.TestCase):
             gate.verify_github(receipt, (live | {run_url: in_progress}).__getitem__)
 
     def test_ci_discovery_stops_on_real_mission_or_missing_draft(self):
-        api = Mock(side_effect=[{"id": gate.FIXTURE_ID}, []])
+        api = Mock(side_effect=[{"id": gate.FIXTURE_ID, "default_branch": "main"}, []])
         signed = "projects/pbos-genesis-staging/locations/us-west1/jobs/" + gate.JOB + "/executions/" + gate.JOB + "-abc"
         with self.assertRaisesRegex(gate.HandoffError, "execution mismatch"):
             gate.inspect_fixture_ci(signed, "b" * 64, 123, api)
@@ -201,14 +307,16 @@ class RehearsalGateTest(unittest.TestCase):
             "platform": {"os": "linux", "architecture": "amd64"}, "digest": "sha256:" + "f" * 64,
             "mediaType": "application/vnd.oci.image.manifest.v1+json"}]}).encode()
         repository = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:"
-        container = {"command": ["/entry"], "args": ["controller", "--fixture"], "image": repository + "f" * 64,
+        container = {"command": ["/entry"], "args": ["controller", "--disposable-rehearsal"], "image": repository + "f" * 64,
                      "env": [{"name": e, "value": "fixture"} for e in ("PBOS_PLAYBOOK_IMAGE", "PBOS_CODEX_BINARY_SHA256",
                          "PBOS_WORKER_MODEL", "PBOS_MODEL_ORIGIN", "PBOS_VERCEL_SANDBOX_TEAM_ID", "PBOS_VERCEL_SANDBOX_PROJECT_ID")]}
         receipt = copy.deepcopy(self.receipt)
         nonce = "964d9946-79c8-4185-bbdf-3594d0a735b5"
-        container["env"].append({"name":"PBOS_SUCCESSOR_OWNER_NONCE", "value":nonce})
+        execution_disabled = {"name":"PBOS_MISSION_EXECUTION_APPROVED", "value":"false"}
+        rehearsal_enabled = {"name":"PBOS_REHEARSAL_EXECUTION_APPROVED", "value":"true"}
+        container["env"].extend((execution_disabled, rehearsal_enabled))
         receipt.update(attemptNonce=nonce, executionUid="exec-uid", executionJobUid="rehearsal-uid", executionJobGeneration="2",
-                       controllerIndexBase64=base64.b64encode(index).decode())
+                       executionStartedAt="2026-12-02T23:58:40Z", controllerIndexBase64=base64.b64encode(index).decode())
         receipt["plannedDeployment"]["jobUid"] = "mission-uid"
         receipt["observedContract"].update(controllerImage=repository + hashlib.sha256(index).hexdigest(),
             controllerEntrypoint=gate.digest({k: container[k] for k in ("command","args")}))
@@ -217,11 +325,10 @@ class RehearsalGateTest(unittest.TestCase):
         task = {"serviceAccountName": "fixture", "maxRetries": 0, "containers": [container]}
         container["volumeMounts"] = [{"name":"state","mountPath":"/var/lib/pbos-missions"},
                                      {"name":"evidence","mountPath":"/var/lib/pbos-evidence"}]
-        storage_id = "1e921730-252c-44fd-8d3d-c01c41248fcb"
-        container["env"].append({"name":"PBOS_REHEARSAL_STORAGE_ID", "value":storage_id})
+        container["env"].append({"name":"PBOS_REHEARSAL_STORAGE_ID", "value":nonce})
         container["env"].append({"name":"PBOS_DISPATCH_JOURNAL_BUCKET","value":"pbos-genesis-staging-mb03-rehearsal-journal"})
         task["volumes"] = [{"name": name, "csi": {"driver": "gcsfuse.run.googleapis.com", "volumeAttributes":
-            {"bucketName": "pbos-genesis-staging-mb03-rehearsal", "mountOptions": "only-dir=rehearsals/" + storage_id + "/" + name + ",uid=1000"}}}
+            {"bucketName": "pbos-genesis-staging-mb03-rehearsal", "mountOptions": "only-dir=rehearsals/" + nonce + "/" + name + ",uid=1000"}}}
             for name in ("state", "evidence")]
         observed = gate.storage_bindings(task)
         planned = {"stateDestination":"gs://runner-data/synthetic", "evidenceDestination":"gs://runner-data/synthetic/evidence",
@@ -263,7 +370,7 @@ class RehearsalGateTest(unittest.TestCase):
         container["env"].remove(source_env)
         for overrides in ([], [dict(source_env, value="a" * 40)], [source_env, source_env]):
             with self.subTest(overrides=overrides), patch.dict(container, env=[*container["env"], *overrides]), \
-                    self.assertRaisesRegex(gate.HandoffError, "Playbook source"):
+                    self.assertRaisesRegex(gate.HandoffError, "Playbook source|PBOS_PLAYBOOK_SOURCE_SHA"):
                 gate.verify_execution(receipt, lookup)
         container["env"].append(source_env)
         with patch.dict(receipt["plannedDeployment"], playbookSource="b" * 40), self.assertRaisesRegex(gate.HandoffError, "Playbook source"):
@@ -287,14 +394,34 @@ class RehearsalGateTest(unittest.TestCase):
         with patch.dict(receipt["observedContract"], evidenceDestination="gs://another/prefix"), \
                 self.assertRaisesRegex(gate.HandoffError, "differs from Cloud Run mount"):
             gate.verify_execution(receipt, lookup)
+        for name in ("PBOS_PLAYBOOK_IMAGE", "PBOS_REHEARSAL_STORAGE_ID"):
+            entry = next(e for e in container["env"] if e["name"] == name)
+            with self.subTest(name=name), patch.dict(entry, valueFrom={"secretKeyRef": {"name": "fixture", "key": "1"}}), \
+                    self.assertRaisesRegex(gate.HandoffError, name):
+                gate.verify_execution(receipt, lookup)
+        for recorded_time in ("2026-12-02T23:58:29Z", "2026-12-02T23:59:01Z"):
+            with self.subTest(recorded_time=recorded_time), patch.dict(receipt, executionStartedAt=recorded_time), \
+                    self.assertRaisesRegex(gate.HandoffError, "provider execution window"):
+                gate.verify_execution(receipt, lookup)
+        with patch.dict(execution_disabled, value="true"), self.assertRaisesRegex(gate.HandoffError, "Mission 001 execution authority"):
+            gate.verify_execution(receipt, lookup)
+        with patch.dict(rehearsal_enabled, value="false"), self.assertRaisesRegex(gate.HandoffError, "explicit rehearsal authorization"):
+            gate.verify_execution(receipt, lookup)
+        for name in ("PBOS_SUCCESSOR_OWNER_NONCE", "PBOS_RECOVERY_APPROVAL_JSON",
+                     "PBOS_GITHUB_APP_WRITER_GRANT_JSON", "PBOS_GITHUB_APP_INSTALLATION_TOKEN"):
+            with self.subTest(name=name), patch.dict(container, env=[*container["env"], {"name": name, "value": "fixture"}]), \
+                    self.assertRaisesRegex(gate.HandoffError, "Mission 001 execution authority"):
+                gate.verify_execution(receipt, lookup)
         for obj, change, error in ((execution["metadata"], {"uid":"another"}, "UID"),
                 (labels, {"run.googleapis.com/job": "pbos-mb03-playbook-readiness"}, "resource"),
                 (receipt["plannedDeployment"], {"jobUid":"rehearsal-uid"}, "resource"),
                 (task, {"maxRetries":1}, "complete once"), (status, {"failedCount":1}, "complete once"),
                 (status, {"completionTime":"2026-12-04T00:00:00Z"}, "complete once"),
                 (task, {"serviceAccountName":"different"}, "identity"), (container, {"args":["--boot"]}, "command"),
+                (container, {"args":["other-script", "--disposable-rehearsal"]}, "command"),
+                (container, {"command":["/other-executable"]}, "command"),
                 (container, {"image":repository + "b" * 64}, "Linux image"),
                 (receipt, {"controllerIndexBase64":"e30="}, "index"), (receipt, {"attemptNonce":"5ee562e8-d436-42ea-a442-093240c21971"}, "nonce"),
-                (container, {"env":container["env"][1:]}, "workerImage")):
+                (container, {"env":container["env"][1:]}, "PBOS_PLAYBOOK_IMAGE")):
             with self.subTest(change=change), patch.dict(obj, change), self.assertRaisesRegex(gate.HandoffError, error):
                 gate.verify_execution(receipt, lookup)

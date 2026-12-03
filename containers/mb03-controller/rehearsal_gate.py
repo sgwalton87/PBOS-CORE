@@ -18,6 +18,7 @@ PROJECT = "pbos-genesis-staging"
 REGION = "us-west1"
 JOB = "pbos-mb03-playbook-codex"
 REHEARSAL_JOB = "pbos-mb03-playbook-rehearsal"
+REHEARSAL_CONTROLLER_MODE = "--disposable-rehearsal"
 BROKER = "pbos-mb03-model-broker"
 ISSUE = f"https://api.github.com/repos/{REPO}/issues/95"
 REVIEWER = 359396399
@@ -28,12 +29,16 @@ CHECKS = {"workerEdit", "brokerStream", "exactDiff", "draftPublication", "exactH
 
 # Only these named fields may vary between the signed plan and disposable execution.
 SUBSTITUTIONS = {"authorization": "testAuthorization", "credentialReferences": "credential",
+                 "controllerEntrypoint": "testAuthorizationMode",
                  "inputData": "data", "repositoryId": "destination",
                  "stateDestination": "destination", "evidenceDestination": "destination"}
 PATH_PINS = {"controllerImage", "workerImage", "codexBinary", "controllerIdentity", "brokerRevision",
              "brokerImage", "brokerIdentity", "upstreamVersion", "model", "modelOrigin", "sandboxProject",
              "sandboxTeam", "bootstrapCommand", "workerCommand", "workerIdentity", "isolationPolicy",
-             "controllerEntrypoint", "publisherPath", "verifierPath"}
+             "publisherPath", "verifierPath"}
+CONTROLLER_ENV_PINS = {"workerImage": "PBOS_PLAYBOOK_IMAGE", "codexBinary": "PBOS_CODEX_BINARY_SHA256",
+                       "model": "PBOS_WORKER_MODEL", "modelOrigin": "PBOS_MODEL_ORIGIN",
+                       "sandboxProject": "PBOS_VERCEL_SANDBOX_PROJECT_ID", "sandboxTeam": "PBOS_VERCEL_SANDBOX_TEAM_ID"}
 
 
 def digest(value):
@@ -128,10 +133,20 @@ def inspect_deployed_storage(name, read=describe):
 def reviewed_playbook_source(container):
     decision = Path(__file__).resolve().parents[2] / "infra/mb03/mission-001-continuation-review.json"
     expected = json.loads(decision.read_text())["decision"]["originalSource"]
-    values = [e.get("value") for e in container["env"] if e["name"] == "PBOS_PLAYBOOK_SOURCE_SHA"]
-    require(isinstance(expected, str) and re.fullmatch(r"[a-f0-9]{40}", expected) and values == [expected],
+    require(isinstance(expected, str) and re.fullmatch(r"[a-f0-9]{40}", expected) and
+            literal_env(container, "PBOS_PLAYBOOK_SOURCE_SHA") == expected,
             "Playbook source differs from the reviewed Mission 001 revision or is ambiguous")
     return expected
+
+
+def literal_env(container, name):
+    entries = [entry for entry in container["env"] if entry["name"] == name]
+    require(len(entries) == 1, f"Expected exactly one literal {name}")
+    entry, = entries
+    value = entry.get("value")
+    require(isinstance(value, str) and value and value == value.strip() and "valueFrom" not in entry,
+            f"Expected a nonempty literal {name}")
+    return value
 
 
 def deployment(controller_mode, read=describe):
@@ -156,24 +171,26 @@ def deployment(controller_mode, read=describe):
     command = container["command"]
     require(isinstance(command, list) and command and all(isinstance(arg, str) and arg for arg in command),
             "Missing deployed controllerEntrypoint")
-    entrypoint = digest({"command": command, "args": recovery_controller_args(container["args"], controller_mode)})
-    env = {e["name"]: e.get("value") for e in container["env"]}
+    args = recovery_controller_args(container["args"], controller_mode)
+    entrypoint = digest({"command": command, "args": args})
+    rehearsal_entrypoint = digest({"command": command, "args": [*args[:-1], REHEARSAL_CONTROLLER_MODE]})
+    pins = {field: literal_env(container, name) for field, name in CONTROLLER_ENV_PINS.items()}
     broker = revision["spec"]
     broker_container, = broker["containers"]
-    upstream, = [e["value"] for e in broker_container["env"] if e["name"] == "PBOS_MODEL_UPSTREAM_KEY_FILE"]
+    upstream = literal_env(broker_container, "PBOS_MODEL_UPSTREAM_KEY_FILE")
     mounts = {v["name"]: v["mountPath"] for v in broker_container["volumeMounts"]}
     upstream_version, = [item["key"] for volume in broker["volumes"] if volume.get("secret", {}).get("secretName")
                          == "mb03-model-upstream-api-key" for item in volume["secret"]["items"]
                          if mounts[volume["name"]] + "/" + item["path"] == upstream]
-    model, = [e["value"] for e in broker_container["env"] if e["name"] == "PBOS_WORKER_MODEL"]
-    require(model == env["PBOS_WORKER_MODEL"], "Deployed worker and broker select different models")
+    require(literal_env(broker_container, "PBOS_WORKER_MODEL") == pins["model"],
+            "Deployed worker and broker select different models")
     mounted = storage_bindings(task)
     verify_write_routes(JOB, task, mounted)
-    return {"storageBindings": mounted, "playbookSource": reviewed_playbook_source(container), "controllerEntrypoint": entrypoint, "controllerImage": container["image"], "workerImage": env["PBOS_PLAYBOOK_IMAGE"],
-            "codexBinary": env["PBOS_CODEX_BINARY_SHA256"], "controllerIdentity": task["serviceAccountName"],
-            "brokerIdentity": broker["serviceAccountName"], "upstreamVersion": upstream_version, "model": model,
-            "modelOrigin": env["PBOS_MODEL_ORIGIN"], "sandboxProject": env["PBOS_VERCEL_SANDBOX_PROJECT_ID"],
-            "sandboxTeam": env["PBOS_VERCEL_SANDBOX_TEAM_ID"], "jobUid": job["metadata"]["uid"], "jobGeneration": str(job["metadata"]["generation"]),
+    return {**pins, "storageBindings": mounted, "playbookSource": reviewed_playbook_source(container),
+            "controllerEntrypoint": entrypoint, "rehearsalControllerEntrypoint": rehearsal_entrypoint,
+            "controllerImage": container["image"], "controllerIdentity": task["serviceAccountName"],
+            "brokerIdentity": broker["serviceAccountName"], "upstreamVersion": upstream_version,
+            "jobUid": job["metadata"]["uid"], "jobGeneration": str(job["metadata"]["generation"]),
             "jobSpecSha256": digest(job["spec"]), "brokerUid": service["metadata"]["uid"],
             "brokerRevision": name, "brokerImage": revision["status"]["imageDigest"],
             "brokerSpecSha256": digest(revision["spec"]), "brokerTrafficSha256": digest(traffic)}
@@ -214,7 +231,11 @@ def check(packet, review, current, now):
     planned, observed = receipt["missionContract"], receipt["observedContract"]
     require(set(planned) == set(observed) == PATH_PINS | set(SUBSTITUTIONS),
             "Rehearsal comparison has missing or unknown fields")
-    require("controllerEntrypoint" in current, "Missing deployed controllerEntrypoint")
+    require("controllerEntrypoint" in current and "rehearsalControllerEntrypoint" in current,
+            "Missing deployed controllerEntrypoint or derived rehearsal entrypoint")
+    require(planned["controllerEntrypoint"] == current["controllerEntrypoint"] and
+            observed["controllerEntrypoint"] == current["rehearsalControllerEntrypoint"],
+            "Rehearsal controllerEntrypoint differs beyond the authorization mode")
     for field in PATH_PINS:
         require(isinstance(planned[field], str) and planned[field] and observed[field] == planned[field],
                 f"Rehearsal path mismatch: {field}")
@@ -269,6 +290,8 @@ def verify_execution(receipt, read=describe_execution):
             and [c["status"] for c in status["conditions"] if c["type"] == "Completed"] == ["True"]
             and timestamp(status["startTime"]) <= timestamp(status["completionTime"]) <= timestamp(receipt["verifiedAt"]),
             "Disposable execution did not complete once before attestation")
+    require(timestamp(status["startTime"]) <= timestamp(receipt["executionStartedAt"]) <= timestamp(status["completionTime"]),
+            "Recorded controller start is outside the provider execution window")
     contract = receipt["observedContract"]
     task = spec["template"]["spec"]
     container, = task["containers"]
@@ -283,7 +306,9 @@ def verify_execution(receipt, read=describe_execution):
                 f"Rehearsal receipt differs from Cloud Run mount: {key}")
     require(receipt["executionStorageBindings"] == observed_storage, "Attested disposable storage bindings differ")
     require(task["serviceAccountName"] == contract["controllerIdentity"], "Executed controller identity changed")
-    require(digest({"command": container["command"], "args": container["args"]}) == contract["controllerEntrypoint"],
+    args = container["args"]
+    require(isinstance(args, list) and args and args[-1] == REHEARSAL_CONTROLLER_MODE and
+            digest({"command": container["command"], "args": args}) == contract["controllerEntrypoint"],
             "Executed controller command or arguments changed")
     expected = contract["controllerImage"]
     require(re.fullmatch(r"us-west1-docker\.pkg\.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:[0-9a-f]{64}", expected),
@@ -300,12 +325,17 @@ def verify_execution(receipt, read=describe_execution):
         require(container["image"] == child, "Executed controller image differs from verified Linux image")
     nonce = receipt.get("attemptNonce")
     require(isinstance(nonce, str) and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", nonce)
-            and [v.get("value") for v in container["env"] if v["name"] == "PBOS_SUCCESSOR_OWNER_NONCE"] == [nonce],
+            and literal_env(container, "PBOS_REHEARSAL_STORAGE_ID") == nonce,
             "Executed rehearsal nonce differs from the attested attempt")
-    for env, field in (("PBOS_PLAYBOOK_IMAGE", "workerImage"), ("PBOS_CODEX_BINARY_SHA256", "codexBinary"),
-                       ("PBOS_WORKER_MODEL", "model"), ("PBOS_MODEL_ORIGIN", "modelOrigin"),
-                       ("PBOS_VERCEL_SANDBOX_TEAM_ID", "sandboxTeam"), ("PBOS_VERCEL_SANDBOX_PROJECT_ID", "sandboxProject")):
-        require([v.get("value") for v in container["env"] if v["name"] == env] == [contract[field]],
+    require(literal_env(container, "PBOS_REHEARSAL_EXECUTION_APPROVED") == "true",
+            "Disposable execution lacks explicit rehearsal authorization")
+    mission_authority = {"PBOS_SUCCESSOR_OWNER_NONCE", "PBOS_RECOVERY_APPROVAL_JSON",
+                         "PBOS_GITHUB_APP_WRITER_GRANT_JSON", "PBOS_GITHUB_APP_INSTALLATION_TOKEN"}
+    require(literal_env(container, "PBOS_MISSION_EXECUTION_APPROVED") == "false" and
+            all(entry["name"] not in mission_authority for entry in container["env"]),
+            "Disposable execution carries Mission 001 execution authority")
+    for field, name in CONTROLLER_ENV_PINS.items():
+        require(literal_env(container, name) == contract[field],
                 f"Executed rehearsal configuration differs: {field}")
 
 
@@ -315,12 +345,22 @@ FIXTURE_BRANCH = "pbos/mission-MB03-MISSION-001"
 CI_WORKFLOW_ID = 439358392
 
 
+def verify_fixture_ref(root, branch, expected, api):
+    ref = api(f"{root}/git/ref/heads/{branch}")
+    target = ref.get("object") if isinstance(ref, dict) else None
+    require(isinstance(target, dict) and ref.get("ref") == f"refs/heads/{branch}"
+            and target.get("type") == "commit" and target.get("sha") == expected,
+            f"Disposable Git ref changed or is malformed: {branch}")
+
+
 def read_fixture_draft(execution, worker_digest, bot_id, api):
     require_disposable_execution(execution)
     require(type(bot_id) is int and bot_id > 0 and isinstance(worker_digest, str)
             and re.fullmatch(HASH, worker_digest), "Invalid disposable publication identity")
     root = f"repos/{FIXTURE_REPO}"
-    require(api(root)["id"] == FIXTURE_ID, "Disposable GitHub repository identity changed")
+    repository = api(root)
+    require(isinstance(repository, dict) and repository.get("id") == FIXTURE_ID and repository.get("default_branch") == "main",
+            "Disposable GitHub repository or default branch changed")
     drafts = api(root + "/pulls?" + urlencode({"state": "all", "head": "sgwalton87:" + FIXTURE_BRANCH, "per_page": 2}))
     require(isinstance(drafts, list) and len(drafts) == 1, "Expected exactly one disposable proposal")
     pr, = drafts
@@ -337,12 +377,25 @@ def read_fixture_draft(execution, worker_digest, bot_id, api):
     commit = api(f"{root}/git/commits/{head}")
     require(commit["sha"] == head and [parent["sha"] for parent in commit["parents"]] == [FIXTURE_BASE]
             and commit["tree"]["sha"] == FIXTURE_OUTPUT_TREE, "Disposable head tree or parent differs from reviewed edit")
+    verify_fixture_ref(root, "main", FIXTURE_BASE, api)
+    verify_fixture_ref(root, FIXTURE_BRANCH, head, api)
     return pr["number"], head
 
 
-def inspect_fixture_ci(execution, worker_digest, bot_id, api=gh_json):
-    """Recover a candidate run ID by reading GitHub when a dispatch acknowledgment is unavailable."""
-    number, head = read_fixture_draft(execution, worker_digest, bot_id, api)
+def verify_fixture_workflow(head, api):
+    root = f"repos/{FIXTURE_REPO}"
+    workflow = api(f"{root}/actions/workflows/{CI_WORKFLOW_ID}")
+    require(isinstance(workflow, dict) and workflow.get("id") == CI_WORKFLOW_ID
+            and workflow.get("path") == CI_FILE and workflow.get("state") == "active",
+            "Pinned disposable workflow is missing, changed or inactive")
+    for commit in (FIXTURE_BASE, head):
+        file = api(f"{root}/contents/{CI_FILE}?ref={commit}")
+        require(isinstance(file, dict) and file.get("type") == "file"
+                and file.get("path") == CI_FILE and file.get("sha") == CI_BLOB,
+                "Disposable checkout workflow changed")
+
+
+def find_fixture_ci(head, api):
     root = f"repos/{FIXTURE_REPO}"
     query = urlencode({"head_sha": head, "branch": FIXTURE_BRANCH, "event": "workflow_dispatch", "per_page": 2})
     listing = api(f"{root}/actions/workflows/{CI_WORKFLOW_ID}/runs?{query}")
@@ -350,13 +403,25 @@ def inspect_fixture_ci(execution, worker_digest, bot_id, api=gh_json):
     require(type(listing["total_count"]) is int and isinstance(runs, list)
             and listing["total_count"] == len(runs) <= 1, "No unique CI candidate in exact-head inventory")
     if not runs:
-        return {"status": "NO_CI_RUN_VISIBLE", "draftNumber": number, "draftHead": head}
+        return None
     run, = runs
     require(type(run["id"]) is int and run["id"] > 0 and run["repository"]["id"] == FIXTURE_ID
             and run["head_sha"] == head and run["head_branch"] == FIXTURE_BRANCH and run["workflow_id"] == CI_WORKFLOW_ID
             and run["event"] == "workflow_dispatch" and run["path"] == CI_FILE, "Unrelated CI candidate")
+    return run
+
+
+def inspect_fixture_ci(execution, worker_digest, bot_id, api=gh_json):
+    """Recover a candidate run ID by reading GitHub when a dispatch acknowledgment is unavailable."""
+    number, head = read_fixture_draft(execution, worker_digest, bot_id, api)
+    verify_fixture_workflow(head, api)
+    run = find_fixture_ci(head, api)
     require(read_fixture_draft(execution, worker_digest, bot_id, api) == (number, head),
             "Disposable draft changed during CI discovery")
+    if run is None:
+        return {"status": "NO_CI_RUN_VISIBLE", "draftNumber": number, "draftHead": head,
+                "workflow": {"repository": FIXTURE_REPO, "id": CI_WORKFLOW_ID, "ref": FIXTURE_BRANCH,
+                             "inputs": {"expected_head": head, "expected_base": FIXTURE_BASE}}}
     return {"status": "CI_RUN_LOCATED", "draftNumber": number, "draftHead": head, "ciRunId": run["id"],
             "runStatus": run["status"], "conclusion": run["conclusion"]}
 
@@ -368,6 +433,7 @@ def verify_github(receipt, api=gh_json):
     identity = (receipt["execution"], receipt["checks"]["workerEdit"]["evidenceSha256"], receipt["writerBotId"])
     published = read_fixture_draft(*identity, api)
     require(published == (receipt["draftNumber"], head), "Disposable draft lineage changed")
+    verify_fixture_workflow(head, api)
     root = f"repos/{FIXTURE_REPO}"
     endpoint = f"{root}/actions/runs/{run_id}"
     run = api(endpoint)
@@ -375,16 +441,23 @@ def verify_github(receipt, api=gh_json):
             and run["workflow_id"] == CI_WORKFLOW_ID and run["path"] == CI_FILE and run["head_sha"] == head
             and run["head_branch"] == FIXTURE_BRANCH and run["status"] == "completed" and run["conclusion"] == "success"
             and type(receipt["ciRunAttempt"]) is int and receipt["ciRunAttempt"] == run["run_attempt"] > 0, "Disposable exact-head CI mismatch")
-    require(api(f"{root}/contents/{CI_FILE}?ref={head}")["sha"] == CI_BLOB, "Disposable checkout workflow changed")
     jobs = api(f"{root}/actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs")
     require(jobs["total_count"] == len(jobs["jobs"]) == 1 and jobs["jobs"][0]["name"] == "Verify exact disposable proposal"
             and jobs["jobs"][0]["conclusion"] == "success" and jobs["jobs"][0]["status"] == "completed"
             and jobs["jobs"][0]["run_id"] == run_id and jobs["jobs"][0]["run_attempt"] == run["run_attempt"]
             and jobs["jobs"][0]["head_sha"] == head, "Missing exact checkout verification job")
-    require(read_fixture_draft(*identity, api) == published, "Disposable draft changed during CI verification")
+    created, completed = run.get("created_at"), jobs["jobs"][0].get("completed_at")
+    require(isinstance(created, str) and isinstance(completed, str)
+            and timestamp(receipt["executionStartedAt"]) <= timestamp(created) <= timestamp(completed) <= timestamp(receipt["verifiedAt"]),
+            "Disposable exact-head CI is outside the rehearsal receipt window")
+    fields = ("id", "head_sha", "run_attempt", "status", "conclusion", "created_at")
+    discovered = find_fixture_ci(head, api)
+    require(discovered is not None and all(discovered.get(k) == run[k] for k in fields),
+            "Reviewed CI attempt differs from exact-head inventory")
     latest = api(endpoint)
-    require(all(latest.get(k) == run[k] for k in ("id", "head_sha", "run_attempt", "status", "conclusion")),
+    require(all(latest.get(k) == run[k] for k in fields),
             "Disposable CI attempt changed during verification")
+    require(read_fixture_draft(*identity, api) == published, "Disposable draft changed during CI verification")
 
 
 def require_passing_rehearsal(controller_mode):

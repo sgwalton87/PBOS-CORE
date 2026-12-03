@@ -5,20 +5,23 @@
  * signed file scope, and before/after target contents.  This module joins those
  * values without signing, uploading, or changing any authority.
  */
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { originalPlanReadyPublicKey } from "../production-runtime/hosted-plan-ready-inspection";
+import { dirname, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { interruptedPlan, originalPlanReadyPublicKey } from "../production-runtime/hosted-plan-ready-inspection";
 import type { PlanReadyHandoff } from "../production-runtime/plan-ready-lease-handoff";
 import type { ProductionRun } from "../production-runtime/contracts";
 import type { GitHubAppPlaybookPrApi } from "../production-runtime/github-app-playbook-pr-api";
 import type { ProductionMissionRequest } from "../production-runtime/production-mission-runner";
-import type { HostedMissionLineage, HostedMissionScope, SignedHostedMissionApproval } from "../production-runtime/hosted-signed-mission-approval";
-import { hostedMissionScopeDigest, verifyHostedMissionApproval } from "../production-runtime/hosted-signed-mission-approval";
-import { createRemotePlaybookMission, assertPlaybookRemoteTarget, isApprovedPlaybookMissionBranch, type PlaybookRemoteTarget } from "../master-builder/playbook-remote-mission";
+import type { HostedMissionLineage, HostedMissionScope, SignedHostedMissionApproval, SignedHostedRehearsalApproval } from "../production-runtime/hosted-signed-mission-approval";
+import { hostedMissionScopeDigest, verifyHostedMissionApproval, verifyHostedRehearsalApproval } from "../production-runtime/hosted-signed-mission-approval";
+import { createRemotePlaybookMission, assertPlaybookRemoteTarget, isApprovedPlaybookMissionBranch, isPlaybookRehearsalScope, type PlaybookRemoteTarget } from "../master-builder/playbook-remote-mission";
+import { rehearsalWorker } from "../master-builder/vercel-remote-provider";
+import { remoteKeyFingerprint } from "../master-builder/remote-attestation";
 import type { Mb03Mission } from "../master-builder/mb03-disposable-mission";
-import { recoveryPreview, MB03_MISSION_SCOPES, MB03_PLAYBOOK_REPOSITORY, MB03_PLAYBOOK_SOURCE_SHA } from "./mb03-sign-mission";
+import { recoveryKeyFingerprint, recoveryPreview, MB03_MISSION_SCOPES, MB03_PLAYBOOK_REPOSITORY, MB03_PLAYBOOK_SOURCE_SHA } from "./mb03-sign-mission";
 
 export interface ProtectedPlaybookMissionFile {
     readonly request: ProductionMissionRequest;
@@ -26,6 +29,14 @@ export interface ProtectedPlaybookMissionFile {
     readonly mission: Mb03Mission;
     readonly scope: HostedMissionScope;
     readonly target: PlaybookRemoteTarget;
+}
+
+export type ProtectedRehearsalFile = Omit<ProtectedPlaybookMissionFile, "approval"> & { readonly approval: SignedHostedRehearsalApproval };
+
+export interface RehearsalPackageBindings {
+    readonly storageId: string;
+    readonly writerBotId: number;
+    readonly publicKeyPem: string;
 }
 
 export const MB03_PROTECTED_PACKAGE_BINDINGS = Object.freeze({
@@ -41,6 +52,10 @@ export const MB03_PROTECTED_PACKAGE_BINDINGS = Object.freeze({
 function digest(content: string): string {
     return createHash("sha256").update(content, "utf8").digest("hex");
 }
+
+const REHEARSAL_MISSION = "MB03-MISSION-001";
+const REHEARSAL_OUTPUT = "# Disposable MB-03 worker edit verified\n";
+const REHEARSAL_SCOPE = Object.freeze({ ...MB03_MISSION_SCOPES[REHEARSAL_MISSION], contentSha256: digest(REHEARSAL_OUTPUT) });
 
 function boundedRegularFile(path: string, maximumBytes: number): string {
     const full = resolve(path);
@@ -175,13 +190,20 @@ export function buildProtectedPlaybookMissionFile(
         MB03_PLAYBOOK_SOURCE_SHA, MB03_PROTECTED_PACKAGE_BINDINGS.workerId,
         MB03_PROTECTED_PACKAGE_BINDINGS.stateNamespace, approval.payload.nonce, target
     );
-    const request: ProductionMissionRequest = {
+    const request = buildPackageRequest(missionId, scope.branch, MB03_PLAYBOOK_SOURCE_SHA, approval.payload.operatorId, approval.payload.nonce);
+    const result: ProtectedPlaybookMissionFile = { request, approval, mission, scope, target };
+    validateProtectedPlaybookMissionFile(result);
+    return result;
+}
+
+function buildPackageRequest(missionId: string, branch: string, commit: string, actorId: string, nonce: string): ProductionMissionRequest {
+    return {
         systemId: MB03_PROTECTED_PACKAGE_BINDINGS.systemId,
-        actorId: approval.payload.operatorId,
-        authorizationArtifactId: `hosted-approval:${approval.payload.nonce}`,
+        actorId,
+        authorizationArtifactId: `hosted-approval:${nonce}`,
         repository: MB03_PLAYBOOK_REPOSITORY,
-        branch: scope.branch,
-        commit: MB03_PLAYBOOK_SOURCE_SHA,
+        branch,
+        commit,
         approvedMissionIds: [missionId],
         autonomousContinuation: false,
         maximumMissions: 1,
@@ -195,14 +217,67 @@ export function buildProtectedPlaybookMissionFile(
             domainRegistrationIds: [MB03_PROTECTED_PACKAGE_BINDINGS.domainRegistrationId]
         }
     };
-    const result: ProtectedPlaybookMissionFile = { request, approval, mission, scope, target };
-    validateProtectedPlaybookMissionFile(result);
+}
+
+export function validateProtectedRehearsalFile(file: ProtectedRehearsalFile, bindings: RehearsalPackageBindings, now = new Date()): void {
+    const { approval, request, mission, scope, target } = file;
+    const { storageId, writerBotId, publicKeyPem } = bindings;
+    const namespace = `mb03-rehearsal-${storageId}`;
+    const { operatorId, nonce } = approval.payload;
+    if (!Number.isSafeInteger(writerBotId) || writerBotId < 1 || nonce !== storageId ||
+        !isPlaybookRehearsalScope(mission) || target.missionId !== REHEARSAL_MISSION ||
+        target.after !== REHEARSAL_OUTPUT || digest(target.before) !== rehearsalWorker.beforeSha256 ||
+        !isDeepStrictEqual(scope, REHEARSAL_SCOPE) ||
+        !isDeepStrictEqual(mission, createRemotePlaybookMission(rehearsalWorker.source, MB03_PROTECTED_PACKAGE_BINDINGS.workerId,
+            namespace, nonce, target)) ||
+        !isDeepStrictEqual(request, buildPackageRequest(REHEARSAL_MISSION, REHEARSAL_SCOPE.branch, rehearsalWorker.source, operatorId, nonce))) {
+        throw new Error("Protected rehearsal package does not match its reviewed scope.");
+    }
+    if (!publicKeyPem.trimStart().startsWith("-----BEGIN PUBLIC KEY-----")) {
+        throw new Error("Protected rehearsal package requires a distinct test public key.");
+    }
+    const key = createPublicKey(publicKeyPem);
+    const historicalKey = createPublicKey(originalPlanReadyPublicKey(interruptedPlan, ""));
+    if (key.asymmetricKeyType !== "ed25519" || publicKeyPem.trim().replace(/\r\n/g, "\n") !== key.export({ type: "spki", format: "pem" }).toString().trim() ||
+        [recoveryKeyFingerprint, remoteKeyFingerprint(historicalKey)].includes(remoteKeyFingerprint(key))) {
+        throw new Error("Protected rehearsal package requires a distinct test public key.");
+    }
+    if (!verifyHostedRehearsalApproval(approval, { missionId: REHEARSAL_MISSION, repository: MB03_PLAYBOOK_REPOSITORY,
+        commit: rehearsalWorker.source, operatorId, scope: REHEARSAL_SCOPE }, namespace, writerBotId, publicKeyPem, now)) {
+        throw new Error("Protected rehearsal approval signature or lineage is invalid.");
+    }
+}
+
+/** Join an already signed test approval with the exact reviewed fixture bytes. */
+export function buildProtectedRehearsalFile(approval: SignedHostedRehearsalApproval, before: string,
+    bindings: RehearsalPackageBindings, now = new Date()): ProtectedRehearsalFile {
+    const target = { missionId: REHEARSAL_MISSION, before, after: REHEARSAL_OUTPUT } as const;
+    const { operatorId, nonce } = approval.payload;
+    const result = { approval, target, scope: REHEARSAL_SCOPE,
+        request: buildPackageRequest(REHEARSAL_MISSION, REHEARSAL_SCOPE.branch, rehearsalWorker.source, operatorId, nonce),
+        mission: createRemotePlaybookMission(rehearsalWorker.source, MB03_PROTECTED_PACKAGE_BINDINGS.workerId,
+            `mb03-rehearsal-${bindings.storageId}`, nonce, target) };
+    validateProtectedRehearsalFile(result, bindings, now);
     return result;
 }
 
-/** Local-only CLI. It writes a package with mode 0600 and never handles a private key. */
-if (require.main === module) {
-    const [approvalPath, sourceCheckout, proposedContentPath, outputPath, publicKeyPath] = process.argv.slice(2);
+function writeRehearsalPackage(args: string[]): void {
+    const [approvalPath, preimagePath, outputPath, publicKeyPath, storageId, bot] = args;
+    if (args.length !== 6 || !approvalPath || !preimagePath || !outputPath || !publicKeyPath || !storageId || !/^[1-9][0-9]*$/.test(bot)) {
+        throw new Error("Usage: mb03-mission-package --disposable-rehearsal <test-approval.json> <reviewed-preimage> <output.json> <test-public.pem> <storage-uuid> <writer-bot-id>");
+    }
+    const approval = JSON.parse(boundedRegularFile(approvalPath, 64 * 1024)) as SignedHostedRehearsalApproval;
+    const packageFile = buildProtectedRehearsalFile(approval, boundedRegularFile(preimagePath, 256 * 1024),
+        { storageId, writerBotId: Number(bot), publicKeyPem: boundedRegularFile(publicKeyPath, 16 * 1024) });
+    const destination = resolve(outputPath);
+    const directory = dirname(destination);
+    if (realpathSync(directory) !== directory) throw new Error("Rehearsal package output directory must be canonical.");
+    writeFileSync(destination, JSON.stringify(packageFile), { encoding: "utf8", mode: 0o600, flag: "wx" });
+    process.stdout.write(JSON.stringify({ status: "REHEARSAL_PACKAGED", missionId: REHEARSAL_MISSION, output: destination }) + "\n");
+}
+
+function writeMissionPackage(args: string[]): void {
+    const [approvalPath, sourceCheckout, proposedContentPath, outputPath, publicKeyPath] = args;
     if (!approvalPath || !sourceCheckout || !proposedContentPath || !outputPath) {
         throw new Error("Usage: mb03-mission-package <approval.json> <source-checkout> <proposed-content> <output.json> [operator-public.pem]");
     }
@@ -213,4 +288,13 @@ if (require.main === module) {
     writeFileSync(destination, JSON.stringify(packageFile), { encoding: "utf8", mode: 0o600, flag: "wx" });
     chmodSync(destination, 0o600);
     process.stdout.write(JSON.stringify({ status: "PACKAGED", missionId: approval.payload.missionId, output: destination }) + "\n");
+}
+
+/** Local-only CLI. It writes a package with mode 0600 and never handles a private key. */
+if (require.main === module) {
+    if (process.argv[2] === "--disposable-rehearsal") {
+        writeRehearsalPackage(process.argv.slice(3));
+    } else {
+        writeMissionPackage(process.argv.slice(2));
+    }
 }

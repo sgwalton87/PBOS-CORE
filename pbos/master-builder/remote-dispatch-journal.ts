@@ -1,5 +1,7 @@
 import { evidenceDigest, evidenceJson } from "./remote-attestation";
 import type { RemoteWorkerBinding } from "./trusted-remote-worker";
+import { isPlaybookRehearsalScope } from "./playbook-remote-mission";
+import storagePolicy from "../genesis-state/mb03-storage-routes.json";
 
 type AccessToken = (signal: AbortSignal) => Promise<string>;
 
@@ -90,14 +92,29 @@ export class GcsRemoteDispatchJournal {
     }
 
     async reserve(binding: RemoteWorkerBinding, signal: AbortSignal): Promise<void> {
+        if (this.bucket === storagePolicy.rehearsalJournalBucket) throw Error("REHEARSAL_JOURNAL_BINDING_REQUIRED");
         const { mission } = binding;
-        const name = this.reservationName(mission.repository, mission.missionId);
+        await this.reserveObject(this.reservationName(mission.repository, mission.missionId), binding, signal);
+    }
+
+    private async reserveObject(name: string, binding: RemoteWorkerBinding, signal: AbortSignal): Promise<void> {
+        const { mission } = binding;
         const response = await this.createOnly(name, {
             bindingDigest: evidenceDigest(evidenceJson(binding)), sourceSha: mission.sourceSha
         }, signal);
         await response.body?.cancel();
         if (response.status === 412) throw new Error("Remote mission is already reserved in the independent dispatch journal.");
         if (response.status !== 200) throw new Error("Independent dispatch journal is unavailable or refused admission.");
+    }
+
+    forRehearsal(): Pick<GcsRemoteDispatchJournal, "reserve"> {
+        if (this.bucket !== storagePolicy.rehearsalJournalBucket) throw Error("REHEARSAL_JOURNAL_BUCKET");
+        return { reserve: async (binding, signal) => {
+            const { mission } = binding;
+            if (mission.environment !== "DISPOSABLE" || !isPlaybookRehearsalScope(mission)) throw Error("REHEARSAL_JOURNAL_BINDING");
+            const name = "pbos-dispatch/rehearsals/" + mission.attemptId;
+            await this.reserveObject(name, binding, signal);
+        } };
     }
 
     /** Separate, fixed staging slot. Its identity never depends on a nonce, image or decision revision. */

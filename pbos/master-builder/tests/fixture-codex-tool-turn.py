@@ -22,10 +22,11 @@ class Fixture(BaseHTTPRequestHandler):
         if self.path != "/v1/responses" or not 0 < size <= 1048576:
             return self.send_error(400)
 
-        body = json.loads(self.rfile.read(size))
+        request_bytes = self.rfile.read(size)
+        body = json.loads(request_bytes)
         capture = Path("/tmp/mb03-request-body")
         if not capture.exists():
-            capture.write_text(json.dumps(body))
+            capture.write_bytes(request_bytes)
             tools = {tool.get("name") for tool in body["tools"] if tool["type"] == "function"}
             custom = any(tool.get("name") == "apply_patch" and tool["type"] == "custom" for tool in body["tools"])
             if custom:
@@ -48,6 +49,7 @@ class Fixture(BaseHTTPRequestHandler):
                        and entry.get("type") in ("function_call_output", "custom_tool_call_output") and entry.get("call_id") == call_id]
             if len(results) != 1 or "Success" not in str(results[0]["output"]) or target not in str(results[0]["output"]):
                 return self.send_error(400, "CLI did not return the edit receipt")
+            Path("/tmp/mb03-tool-output-request-body").write_bytes(request_bytes)
             Path("/tmp/mb03-tool-receipt").write_text(call_id)
             item = {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
                     "content": [{"type": "output_text", "text": "Fixture edit complete.", "annotations": []}]}

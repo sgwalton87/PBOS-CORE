@@ -1,4 +1,4 @@
-import type { GitHubAppPlaybookPrApi } from "./github-app-playbook-pr-api";
+import { GitHubAppPlaybookPrApi } from "./github-app-playbook-pr-api";
 /**
  * Governed MB-03 hosted REMOTE-WORKER boundary (not the documentation compiler).
  *
@@ -9,8 +9,10 @@ import type { GitHubAppPlaybookPrApi } from "./github-app-playbook-pr-api";
  */
 import { createHash } from "node:crypto";
 import type { ProductionMissionRunner, ProductionMissionRequest, ProductionMissionExecutor } from "./production-mission-runner";
-import { runHostedApprovedMission, type HostedExecutionDependencies, type HostedExecutionLease } from "./hosted-approved-mission";
-import type { SignedHostedMissionApproval, HostedMissionScope, SignedTerminalSuccessorApproval, PlanReadyRecoveryAuthorization } from "./hosted-signed-mission-approval";
+import { rehearsalCheckpointMissionId, runHostedApprovedMission, runHostedApprovedRehearsal,
+    type HostedExecutionDependencies, type HostedExecutionLease } from "./hosted-approved-mission";
+import type { SignedHostedMissionApproval, SignedHostedRehearsalApproval, HostedMissionScope, SignedTerminalSuccessorApproval, PlanReadyRecoveryAuthorization } from "./hosted-signed-mission-approval";
+import type { FencedPrResult } from "./fenced-playbook-pr-executor";
 import type { NeonFencedMissionCheckpoint } from "./neon-fenced-mission-checkpoint";
 import { evidenceDigest, evidenceJson, evidenceSha256 } from "../master-builder/remote-attestation";
 import type { Mb03Mission } from "../master-builder/mb03-disposable-mission";
@@ -21,11 +23,12 @@ import {
 import type {
     RemoteWorkerBinding, TrustedRemoteWorkerProvider, RemoteWorkerTrust
 } from "../master-builder/trusted-remote-worker";
-import { isApprovedPlaybookMissionBranch } from "../master-builder/playbook-remote-mission";
+import { isApprovedPlaybookMissionBranch, playbookRemotePath } from "../master-builder/playbook-remote-mission";
+import reviewed from "../../infra/mb03/mission-001-continuation-review.json";
 
-export interface HostedRemoteWorkerInput {
+export interface HostedRemoteWorkerInput<Approval = SignedHostedMissionApproval> {
     readonly request: ProductionMissionRequest;
-    readonly approval: SignedHostedMissionApproval;
+    readonly approval: Approval;
     readonly mission: Mb03Mission;
     readonly scope: HostedMissionScope;
 }
@@ -42,7 +45,9 @@ export interface HostedRemoteWorkerAdapters {
     readonly sealCheckpoint: (plaintext: Uint8Array) => Promise<Uint8Array>;
 }
 
-function assertBoundedInput(input: HostedRemoteWorkerInput, adapters: HostedRemoteWorkerAdapters): void {
+type WorkerInput = HostedRemoteWorkerInput<SignedHostedMissionApproval | SignedHostedRehearsalApproval>;
+
+function assertBoundedInput(input: WorkerInput, adapters: HostedRemoteWorkerAdapters): void {
     const { request, approval, mission, scope } = input;
     const { provider, trust, admission, trustedWorkerId } = adapters;
     if (provider.mode !== "isolated-remote" || trust.allowFixture ||
@@ -87,6 +92,59 @@ export async function executeHostedRemoteWorkerMission(
     );
 }
 
+export interface HostedRehearsalPublication {
+    readonly execution: string;
+    readonly executionStartedAt: number;
+    readonly writerBotId: number;
+    readonly writerGrant: string;
+    readonly readEvidence: (digest: string) => Promise<Buffer>;
+}
+
+export async function executeHostedRemoteWorkerRehearsal(
+    input: HostedRemoteWorkerInput<SignedHostedRehearsalApproval>, adapters: HostedRemoteWorkerAdapters,
+    publication: HostedRehearsalPublication, request?: typeof fetch
+) {
+    assertBoundedInput(input, adapters);
+    const { approval, mission, scope } = input;
+    const { execution, executionStartedAt, writerBotId, writerGrant, readEvidence } = publication;
+    if (!/^projects\/(?:pbos-genesis-staging|211508256780)\/locations\/us-west1\/jobs\/pbos-mb03-playbook-rehearsal\/executions\/pbos-mb03-playbook-rehearsal-[a-z0-9]+$/.test(execution) ||
+        !Number.isSafeInteger(executionStartedAt) || executionStartedAt < Date.parse(approval.payload.issuedAt) ||
+        executionStartedAt > Date.now() || !writerGrant || !adapters.admission.durableStateVerified ||
+        mission.sourceSha !== reviewed.decision.originalSource || mission.missionId !== "MB03-MISSION-001" ||
+        scope.path !== playbookRemotePath("MB03-MISSION-001") ||
+        scope.contentSha256 !== evidenceDigest("# Disposable MB-03 worker edit verified\n")) {
+        throw new Error("Disposable rehearsal execution, scope or publication binding invalid.");
+    }
+    let output: { checkpoint: Buffer; binding: RemoteWorkerBinding; evidenceId: string } | undefined;
+    let draft: FencedPrResult | undefined;
+    const sequence = await runHostedApprovedRehearsal(adapters.runner, input.request, approval, adapters.admission,
+        scope, writerBotId, (candidate, lease, current) => candidate.missionId !== mission.missionId ? undefined :
+            remoteExecutor(input, { ...adapters, admission: { ...adapters.admission, assertFencedLease: current } }, lease,
+                undefined, (checkpoint, binding, evidenceId, version) => {
+                    if (version !== 1n || !evidenceSha256(evidenceId)) throw new Error("Disposable checkpoint version or archive identity invalid.");
+                    output = { checkpoint: Buffer.from(checkpoint), binding, evidenceId };
+                }),
+        {
+            verifyPublication: () => GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(writerGrant, approval.payload.expiresAt, request),
+            async finish(result, lease, current) {
+                if (result.stopReason !== "INDEPENDENT_VERIFICATION_REQUIRED" || result.runs.length !== 1 || !output ||
+                    !result.runs[0].evidenceIds.includes(output.evidenceId) ||
+                    !result.runs[0].evidenceIds.includes("hosted-remote-checkpoint:v1")) {
+                    throw new Error("Disposable rehearsal did not retain the verified worker output.");
+                }
+                const { checkpoint, binding, evidenceId } = output;
+                const archive = await readEvidence(evidenceId);
+                draft = await GitHubAppPlaybookPrApi.publishRehearsalOutput(writerGrant, approval.payload.expiresAt,
+                    { workerLease: lease, publisherLeases: adapters.admission }, current, {
+                        execution, executionStartedAt, executionAttemptNonce: approval.payload.nonce,
+                        writerBotId, checkpointSha256: evidenceDigest(checkpoint), binding, trust: adapters.trust
+                    }, checkpoint, archive, "publish", request);
+            }
+        });
+    if (!draft || !output) throw new Error("Disposable rehearsal did not publish a draft.");
+    return { sequence, draft, workerEvidenceSha256: output.evidenceId, checkpointSha256: evidenceDigest(output.checkpoint) };
+}
+
 /** Explicit backend interface only. The caller owns the already-acquired fence
  * through handoff, execution and any later publication. */
 export async function continueHostedRemoteWorkerMission(input: HostedRemoteWorkerInput, adapters: HostedRemoteWorkerAdapters,
@@ -106,9 +164,12 @@ export function terminalWorkerExecutor(input: HostedRemoteWorkerInput, adapters:
     return remoteExecutor(input, adapters, lease, undefined, committed, successor);
 }
 
-function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWorkerAdapters, lease: HostedExecutionLease,
-    recovery?: PlanReadyRecoveryAuthorization, committed?: (plaintext: Uint8Array) => void, successor?: SignedTerminalSuccessorApproval): ProductionMissionExecutor {
+function remoteExecutor(input: WorkerInput, adapters: HostedRemoteWorkerAdapters, lease: HostedExecutionLease,
+    recovery?: PlanReadyRecoveryAuthorization, committed?: (plaintext: Uint8Array, binding: RemoteWorkerBinding,
+        evidenceId: string, version: bigint) => void, successor?: SignedTerminalSuccessorApproval): ProductionMissionExecutor {
     const authority = successor ?? recovery?.approval ?? input.approval;
+    const rehearsal = authority.payload.schema === "pbos.hosted-disposable-rehearsal.v1";
+    const checkpointMissionId = rehearsal ? rehearsalCheckpointMissionId(authority.payload.nonce) : input.mission.missionId;
     return async ({ mission: candidate }) => {
         const startedAt = Date.now();
         const deadlineMs = Math.min(startedAt + adapters.trust.timeoutMs, Date.parse(authority.payload.expiresAt));
@@ -122,7 +183,12 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
             mission: successor ? { ...input.mission, attemptId: successor.payload.nonce } : input.mission,
             deadline: new Date(deadlineMs).toISOString()
         });
-        let provisionVerified = false;
+        let cleanupProof: {
+            provision: ReturnType<typeof verifyProvision>;
+            envelope: Awaited<ReturnType<TrustedRemoteWorkerProvider["provision"]>>;
+            earliestDisposal: number;
+        } | undefined;
+        let returnArchived = false;
         let disposed: ReturnType<TrustedRemoteWorkerProvider["dispose"]> | undefined;
         const dispose = () => disposed ??= Promise.resolve().then(() => adapters.provider.dispose(binding));
         const onAbort = () => { void dispose().catch(() => undefined); };
@@ -132,7 +198,8 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
             controller.signal.throwIfAborted();
             const provisionEnvelope = structuredClone(await adapters.provider.provision(binding, controller.signal));
             const provision = verifyProvision(binding, provisionEnvelope, adapters.trust, Date.now());
-            provisionVerified = true;
+            cleanupProof = { provision, envelope: provisionEnvelope,
+                earliestDisposal: Math.max(startedAt, Date.parse(provision.issuedAt)) };
             controller.signal.throwIfAborted();
             if (!(await adapters.admission.assertFencedLease(lease))) throw new Error("Remote worker lease lost.");
             const delivered = structuredClone(await adapters.provider.execute(binding, {
@@ -140,6 +207,7 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
             }, controller.signal));
             controller.signal.throwIfAborted();
             const remote = verifyRemoteReturn(binding, provision, delivered.receipt, adapters.trust.publicKey, Date.now());
+            cleanupProof.earliestDisposal = Date.parse(remote.completedAt);
             if (!Array.isArray(delivered.files) || delivered.files.length !== 1 ||
                 delivered.files[0].path !== input.scope.path ||
                 typeof delivered.files[0].contentBase64 !== "string") {
@@ -169,6 +237,7 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
                 binding, provision: provisionEnvelope, receipt: delivered.receipt,
                 disposal: disposalEnvelope, manifest, ...(recovery ? { recovery } : {}), ...(successor ? { successor } : {})
             });
+            returnArchived = true;
             controller.signal.throwIfAborted();
             if (!(await adapters.admission.assertFencedLease(lease))) throw new Error("Remote worker lease lost.");
             const plaintext = Buffer.from(JSON.stringify({
@@ -182,12 +251,12 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
             }), "utf8");
             const sealed = await adapters.sealCheckpoint(plaintext);
             const version = await adapters.checkpoints.commit(
-                lease, input.mission.missionId, input.mission.repository, 0n, sealed
+                lease, checkpointMissionId, input.mission.repository, 0n, sealed
             );
             controller.signal.throwIfAborted();
             if (!(await adapters.admission.assertFencedLease(lease))) throw new Error("Remote worker lease lost.");
             if ((recovery || successor) && version !== 1n) throw Error("RECOVERY_CHECKPOINT_VERSION");
-            committed?.(plaintext);
+            committed?.(plaintext, binding, evidenceId, version);
             return {
                 outputs: { revision: input.mission.sourceSha, providerEvidenceDigest: evidenceId },
                 evidenceIds: [evidenceId, "hosted-remote-checkpoint:v" + version.toString(),
@@ -202,21 +271,40 @@ function remoteExecutor(input: HostedRemoteWorkerInput, adapters: HostedRemoteWo
             try {
                 disposal = await dispose();
             } catch (cleanupError) {
-                if (cleanupError !== error) {
-                    throw new Error(`${reason} Remote worker cleanup also failed; reconcile the existing attempt.`,
-                        { cause: error });
-                }
+                if (cleanupError === error) throw error;
+                throw new Error(`${reason} Remote worker cleanup also failed; reconcile the existing attempt.`,
+                    { cause: error });
             }
-            if (successor && !provisionVerified && disposal) {
+            if (cleanupProof && !returnArchived) {
+                let evidenceId;
                 try {
-                    verifyBoundRemoteDisposal(binding, adapters.trust.providerId, disposal,
-                        adapters.trust.publicKey, startedAt, Date.now());
-                    await adapters.trust.archive.preserve({
-                        schema: "pbos.mb03.failed-provision-disposal.v1", binding, disposal,
+                    const observed = structuredClone(disposal);
+                    if (!observed) throw new Error("Signed remote disposal evidence is mandatory.");
+                    verifyRemoteDisposal(binding, cleanupProof.provision, observed,
+                        adapters.trust.publicKey, cleanupProof.earliestDisposal, Date.now());
+                    evidenceId = await adapters.trust.archive.preserve({
+                        schema: "pbos.mb03.failed-worker-disposal.v1", binding,
+                        provision: cleanupProof.envelope, disposal: observed,
                     });
+                    if (!evidenceSha256(evidenceId)) throw new Error("Invalid disposal evidence digest.");
                 } catch {
                     throw new Error(`${reason} Signed disposal evidence could not be verified or retained.`, { cause: error });
                 }
+                throw new Error(`${reason} Verified worker disposal ${evidenceId}.`, { cause: error });
+            }
+            if ((successor || rehearsal) && !cleanupProof && disposal) {
+                let evidenceId;
+                try {
+                    verifyBoundRemoteDisposal(binding, adapters.trust.providerId, disposal,
+                        adapters.trust.publicKey, startedAt, Date.now());
+                    evidenceId = await adapters.trust.archive.preserve({
+                        schema: "pbos.mb03.failed-provision-disposal.v1", binding, disposal,
+                    });
+                    if (rehearsal && !evidenceSha256(evidenceId)) throw new Error("Invalid disposal evidence digest.");
+                } catch {
+                    throw new Error(`${reason} Signed disposal evidence could not be verified or retained.`, { cause: error });
+                }
+                if (rehearsal) throw new Error(`${reason} Verified worker disposal ${evidenceId}.`, { cause: error });
             }
             throw error;
         } finally {

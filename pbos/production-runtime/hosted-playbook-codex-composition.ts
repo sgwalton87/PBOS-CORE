@@ -15,17 +15,20 @@ import {
     VercelPlaybookProvider, type VercelPlaybookPolicy
 } from "../master-builder/vercel-remote-provider";
 import { remoteKeyFingerprint } from "../master-builder/remote-attestation";
+import type { GcsRemoteDispatchJournal } from "../master-builder/remote-dispatch-journal";
+import type { HttpsModelLeaseIssuer } from "../master-builder/remote-model-credential";
 import {
-    continueHostedRemoteWorkerMission, executeHostedRemoteWorkerMission,
-    type HostedRemoteWorkerInput, type HostedRemoteWorkerAdapters
+    continueHostedRemoteWorkerMission, executeHostedRemoteWorkerMission, executeHostedRemoteWorkerRehearsal,
+    type HostedRemoteWorkerInput, type HostedRemoteWorkerAdapters, type HostedRehearsalPublication
 } from "./hosted-remote-worker-mission";
 import { withHostedFence, type HostedExecutionLease } from "./hosted-approved-mission";
 import type { GitHubAppPlaybookPrApi } from "./github-app-playbook-pr-api";
 import { publishPlanReadyOutput } from "./hosted-plan-ready-publication";
-import { hostedMissionScopeDigest, verifyPlanReadyRecoveryApproval, type PlanReadyRecoveryAuthorization } from "./hosted-signed-mission-approval";
+import { hostedMissionScopeDigest, hostedRehearsalScopeDigest, verifyPlanReadyRecoveryApproval,
+    type PlanReadyRecoveryAuthorization, type SignedHostedMissionApproval, type SignedHostedRehearsalApproval } from "./hosted-signed-mission-approval";
 
-export interface HostedPlaybookCodexComposition {
-    readonly input: HostedRemoteWorkerInput;
+export interface HostedPlaybookCodexComposition<Approval = SignedHostedMissionApproval> {
+    readonly input: HostedRemoteWorkerInput<Approval>;
     readonly policy: VercelPlaybookPolicy;
     readonly adapters: Omit<HostedRemoteWorkerAdapters, "provider" | "trustedWorkerId">;
 }
@@ -38,6 +41,11 @@ export function prepareHostedPlaybookCodexMission(
     input: HostedPlaybookCodexComposition,
     sandbox?: ConstructorParameters<typeof VercelPlaybookProvider>[1]
 ): HostedRemoteWorkerAdapters {
+    return prepareHostedWorker(input, hostedMissionScopeDigest(input.input.scope), sandbox);
+}
+
+function prepareHostedWorker(input: HostedPlaybookCodexComposition<SignedHostedMissionApproval | SignedHostedRehearsalApproval>,
+    scopeDigest: string, sandbox?: ConstructorParameters<typeof VercelPlaybookProvider>[1]): HostedRemoteWorkerAdapters {
     const { request, approval, mission, scope } = input.input;
     const { policy, adapters } = input;
     const target = assertPlaybookRemoteTarget(policy.playbook);
@@ -55,7 +63,7 @@ export function prepareHostedPlaybookCodexMission(
         scope.path !== target.path ||
         scope.contentSha256 !== target.afterSha256 ||
         scope.branch !== request.branch ||
-        hostedMissionScopeDigest(scope) !== approval.payload.scopeDigest ||
+        scopeDigest !== approval.payload.scopeDigest ||
         request.autonomousContinuation !== false || request.maximumMissions !== 1 ||
         request.approvedMissionIds?.length !== 1 ||
         request.approvedMissionIds[0] !== expected.missionId ||
@@ -89,6 +97,19 @@ export async function executeHostedPlaybookCodexMission(
 ) {
     const adapters = prepareHostedPlaybookCodexMission(composition, sandbox);
     return executeHostedRemoteWorkerMission(composition.input, adapters);
+}
+
+/** A disposable rehearsal keeps the source fence through exact-output publication. */
+export async function executeHostedPlaybookCodexRehearsal(
+    composition: HostedPlaybookCodexComposition<SignedHostedRehearsalApproval>,
+    publication: HostedRehearsalPublication & { journal: GcsRemoteDispatchJournal; modelLeases: HttpsModelLeaseIssuer },
+    sandbox?: ConstructorParameters<typeof VercelPlaybookProvider>[1], request?: typeof fetch
+) {
+    const digest = hostedRehearsalScopeDigest(composition.input.scope, composition.adapters.admission.disposableNamespace,
+        publication.writerBotId);
+    const adapters = prepareHostedWorker({ ...composition, policy: { ...composition.policy,
+        dispatch: publication.journal.forRehearsal(), modelLeases: publication.modelLeases.forRehearsal() } }, digest, sandbox);
+    return executeHostedRemoteWorkerRehearsal(composition.input, adapters, publication, request);
 }
 
 /** Continue one reviewed interruption under the same live fence through draft publication.

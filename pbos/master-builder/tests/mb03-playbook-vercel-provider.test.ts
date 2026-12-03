@@ -8,7 +8,8 @@ import {
 } from "../playbook-remote-mission";
 import type { PlaybookMb03MissionId, PlaybookRemoteTarget } from "../playbook-remote-mission";
 import { CodexModelLeaseBroker } from "../codex-model-lease-broker";
-import { VercelPlaybookProvider, probeWorkerEdit, rehearsalWorker } from "../vercel-remote-provider";
+import { HttpsModelLeaseIssuer } from "../remote-model-credential";
+import { SandboxCreateError, VercelPlaybookProvider, probeWorkerEdit, rehearsalWorker } from "../vercel-remote-provider";
 import { fixtureDispatchBucket } from "./fixture-dispatch-journal";
 import { evidenceDigest, evidenceJson, requireRemoteSignature } from "../remote-attestation";
 import { REMOTE_DISPOSAL_DOMAIN, verifyProvision, verifyRemoteReturn, verifyRemoteDisposal } from "../trusted-remote-worker";
@@ -20,9 +21,11 @@ const after = "# MB-03 output verified by Codex\n";
 
 function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001", imageTest?: {
     sourceSha: string; before: string; codexBinaryDigest: string; modelOrigin: string;
-}) {
+}, rehearsal = imageTest !== undefined) {
     const target: PlaybookRemoteTarget = { missionId, before: imageTest?.before ?? before, after };
-    const mission = createRemotePlaybookMission(imageTest?.sourceSha ?? sourceSha, "playbook-worker", "staging-fixture", "attempt-fixture", target);
+    const attemptId = rehearsal ? randomUUID() : "attempt-fixture";
+    const stateNamespace = rehearsal ? "mb03-rehearsal-" + attemptId : "staging-fixture";
+    const mission = createRemotePlaybookMission(imageTest?.sourceSha ?? sourceSha, "playbook-worker", stateNamespace, attemptId, target);
     const binding: RemoteWorkerBinding = {
         authorityId: randomUUID(), fence: randomUUID(), approvalDigest: "b".repeat(64),
         deadline: new Date(Date.now() + 60_000).toISOString(), mission
@@ -101,6 +104,29 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
             await expect(f.provider.provision(f.binding, f.signal)).rejects.toThrow("repeated");
         }
     );
+
+    it("uses one exact patch for rehearsal without changing the signed worker invocation", async () => {
+        const workerArgs = async (rehearsal: boolean) => {
+            const f = setup("MB03-MISSION-001", undefined, rehearsal);
+            await f.provider.provision(f.binding, f.signal);
+            await f.provider.execute(f.binding, { title: "review", rationale: "one file" }, f.signal);
+            const invocation = f.vm.runCommand.mock.calls.find(([command]) => command.cmd === "runuser" && command.args?.includes("exec"))?.[0];
+            expect(invocation?.args).toBeDefined();
+            return invocation!.args!;
+        };
+        const mission = await workerArgs(false);
+        const rehearsal = await workerArgs(true);
+        expect(rehearsal.slice(0, -1)).toEqual(mission.slice(0, -1));
+        expect(mission.at(-1)).toContain("Read applicable repository instructions.");
+        expect(mission.at(-1)).not.toContain("*** Begin Patch");
+        expect(rehearsal.at(-1)).not.toContain("Read applicable repository instructions.");
+        expect(rehearsal.at(-1)).toContain("Make apply_patch your first and only tool call.");
+        expect(rehearsal.at(-1)).toContain("After apply_patch returns, finish");
+        expect(rehearsal.at(-1)).toContain([
+            "*** Begin Patch", `*** Update File: ${playbookRemotePath("MB03-MISSION-001")}`, "@@",
+            "-# MB-03 placeholder — not completed", "+# MB-03 output verified by Codex", "*** End Patch"
+        ].join("\n"));
+    });
 
     it("rejects a different Sandbox before provisioning or stopping it", async () => {
         const f = setup();
@@ -322,6 +348,62 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
 
 describe("disposable live-probe routing (simulated Vercel transport)", () => {
     const before = readFileSync("pbos/production-runtime/tests/fixtures/mission-001-reviewed-input.md", "utf8");
+    it("looks up and tears down a rehearsal sandbox when its create acknowledgment was lost", async () => {
+        const f = setup();
+        const sessionId = f.vm.currentSession().sessionId;
+        f.vm.image = rehearsalWorker.image;
+        f.api.create.mockRejectedValueOnce(new Error("lost create acknowledgment"));
+        const get = vi.fn()
+            .mockImplementationOnce(async ({ name }: { name: string }) => ({ ...f.vm, name }))
+            .mockImplementationOnce(async ({ name }: { name: string }) => ({
+                name, image: rehearsalWorker.image, persistent: false,
+                currentSession: () => ({ sessionId, status: "stopped", requestedStopAt: new Date(1000), stoppedAt: new Date(2000) })
+            }));
+        const api = { create: f.api.create, get } as unknown as Pick<typeof Sandbox, "create" | "get">;
+
+        await expect(probeWorkerEdit("fixture-token", before, "fixture", f.signal, api))
+            .rejects.toThrow(/create outcome unknown.*teardown=stopped/);
+        const name = f.api.create.mock.calls[0][0].name;
+        expect(f.api.create).toHaveBeenCalledOnce();
+        expect(get.mock.calls.map(([request]) => [request.name, request.resume])).toEqual([[name, false], [name, false]]);
+        expect(f.vm.stop).toHaveBeenCalledOnce();
+        expect(f.vm.runCommand).not.toHaveBeenCalled();
+    });
+
+    it.each(["wrong identity", "wrong image", "persistent", "snapshot", "missing"])(
+        "fails closed on ambiguous create with %s read-back", async outcome => {
+            const f = setup();
+            f.api.create.mockRejectedValueOnce(new Error("lost create acknowledgment"));
+            const get = vi.fn(async ({ name }: { name: string }) => {
+                if (outcome === "missing") throw Error("unavailable");
+                return { ...f.vm, name: outcome === "wrong identity" ? "other" : name,
+                    image: outcome === "wrong image" ? "unrelated" : rehearsalWorker.image,
+                    persistent: outcome === "persistent", currentSnapshotId: outcome === "snapshot" ? "snapshot" : undefined };
+            });
+
+            await expect(probeWorkerEdit("fixture-token", before, "fixture", f.signal,
+                { create: f.api.create, get } as unknown as Pick<typeof Sandbox, "create" | "get">))
+                .rejects.toThrow(/create outcome unknown.*teardown=unconfirmed/);
+            expect(f.api.create).toHaveBeenCalledOnce();
+            expect(get).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ resume: false }));
+            expect(f.vm.stop).not.toHaveBeenCalled();
+            expect(f.vm.runCommand).not.toHaveBeenCalled();
+        }
+    );
+
+    it("does not look up or retry an explicitly rejected sandbox create", async () => {
+        const f = setup();
+        const get = vi.fn();
+        f.api.create.mockRejectedValueOnce(new SandboxCreateError("Sandbox create returned HTTP 403.", 403));
+
+        await expect(probeWorkerEdit("fixture-token", before, "fixture", f.signal,
+            { create: f.api.create, get } as unknown as Pick<typeof Sandbox, "create" | "get">))
+            .rejects.toThrow("Sandbox create returned HTTP 403.");
+        expect(f.api.create).toHaveBeenCalledOnce();
+        expect(get).not.toHaveBeenCalled();
+        expect(f.vm.stop).not.toHaveBeenCalled();
+    });
+
     it("rejects a different Sandbox before rehearsing or stopping it", async () => {
         const f = setup();
         f.vm.image = rehearsalWorker.image;
@@ -405,34 +487,42 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
         }
         expect(result.status, result.stderr + result.stdout).toBe(0);
         expect(run("cat", "/tmp/mb03-tool-receipt")).toBe("call_mb03_fixture");
-        // Vercel injects the lease header outside the VM. Exercise that boundary
-        // using an in-memory broker and the unmodified body from the actual CLI.
+        // Replay both actual CLI requests with one two-response rehearsal lease.
+        // Vercel normally injects the lease header outside the VM.
         const origin = "https://broker.example.invalid";
         const admin = "synthetic-admin-credential".repeat(2);
         const upstream = vi.fn<typeof fetch>(async () => new Response("data: fixture\n\n", { headers: { "content-type": "text/event-stream" } }));
         const broker = new CodexModelLeaseBroker({adminCredential: admin, openAiCredential: "synthetic-upstream-only",
             modelOrigin: origin, model: f.policy.model}, upstream);
-        const grant = await broker.administer(new Request("https://admin.example.invalid/v1/codex/leases", {
-            method: "POST", headers: {authorization: `Bearer ${admin}`},
-            body: JSON.stringify({fence: f.binding.fence, bindingDigest: evidenceDigest(evidenceJson(f.binding)),
-                deadline: f.binding.deadline, audience: origin, permission: "responses:create"})
+        const issuer = new HttpsModelLeaseIssuer("https://admin.example.invalid", origin, async () => admin,
+            async (input, init) => broker.administer(new Request(input, init))).forRehearsal();
+        const lease = await issuer.issue(f.binding, f.signal);
+        const respond = (body: string) => broker.respond(new Request(origin + "/v1/responses", {
+            method: "POST", headers: {authorization: `Bearer ${lease.token}`}, body
         }));
-        expect(grant.status).toBe(201);
-        const issued: unknown = await grant.json();
-        if (!issued || typeof issued !== "object" || !("token" in issued) || typeof issued.token !== "string") {
-            throw new Error("Offline broker did not issue a lease token");
-        }
         const body = run("cat", "/tmp/mb03-request-body");
-        const admitted = await broker.respond(new Request(origin + "/v1/responses", {
-            method: "POST", headers: {authorization: `Bearer ${issued.token}`}, body
-        }));
+        const initial = JSON.parse(body);
+        const prompt = args.at(-1)!;
+        expect(prompt).toContain("Make apply_patch your first and only tool call.");
+        expect(initial.input).toContainEqual(expect.objectContaining({ role: "user", content: expect.arrayContaining([
+            expect.objectContaining({ type: "input_text", text: expect.stringContaining(prompt) })
+        ]) }));
+        const admitted = await respond(body);
         expect(admitted.status, "tool types supplied by CLI: " +
-            JSON.stringify(JSON.parse(body).tools?.map((tool: {type: string}) => tool.type))).toBe(200);
-        expect(upstream).toHaveBeenCalledOnce();
-        const forwarded = JSON.parse(String(upstream.mock.calls[0][1]?.body));
-        expect(forwarded).toMatchObject({model: "gpt-4.1-mini", stream: true, store: false});
-        expect(forwarded).not.toHaveProperty("reasoning");
-        expect(forwarded.include ?? []).not.toContain("reasoning.encrypted_content");
+            JSON.stringify(initial.tools?.map((tool: {type: string}) => tool.type))).toBe(200);
+        const toolOutput = run("cat", "/tmp/mb03-tool-output-request-body");
+        expect(JSON.parse(toolOutput).input).toContainEqual(expect.objectContaining({call_id: "call_mb03_fixture",
+            type: expect.stringMatching(/^(custom_tool_call_output|function_call_output)$/)}));
+        expect((await respond(toolOutput)).status).toBe(200);
+        expect((await respond(toolOutput)).status).toBe(403);
+        expect(upstream).toHaveBeenCalledTimes(2);
+        for (const [, init] of upstream.mock.calls) {
+            const forwarded = JSON.parse(String(init?.body));
+            expect(forwarded).toMatchObject({model: "gpt-4.1-mini", stream: true, store: false});
+            expect(forwarded).not.toHaveProperty("reasoning");
+            expect(forwarded.include ?? []).not.toContain("reasoning.encrypted_content");
+        }
+        await issuer.revoke(f.binding, f.signal);
         const binary = args.indexOf("/usr/local/bin/codex");
         expect(binary).toBeGreaterThan(0);
         const worker = [...prefix, command.cmd, ...args.slice(0, binary)];

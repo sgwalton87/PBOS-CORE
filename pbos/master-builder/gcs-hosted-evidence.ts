@@ -35,6 +35,30 @@ export class GcsHostedEvidence {
         this.mounted = new RemoteEvidenceArchive(directory, 90);
     }
 
+    private async authorization(signal: AbortSignal): Promise<string> {
+        const bearer = await this.token(signal);
+        if (!bearer || /\s/.test(bearer)) throw new Error("Evidence storage identity unavailable.");
+        return "Bearer " + bearer;
+    }
+
+    private async verifyStoredBytes(bucket: string, name: string, authorization: string, bytes: Buffer, signal: AbortSignal) {
+        const url = new URL("https://storage.googleapis.com/storage/v1/b/" + bucket + "/o/" + encodeURIComponent(name));
+        url.searchParams.set("alt", "media");
+        const existing = await this.http(url, { method: "GET", headers: { authorization }, signal,
+            redirect: "error" }).catch(() => { throw Error("Existing evidence read-back unavailable."); });
+        await verifyExisting(existing, bytes);
+    }
+
+    /** Verify the retained archive against the routed provider object before using its bytes. */
+    async readBytes(digest: string): Promise<Buffer> {
+        const { bucket, evidencePrefix } = storageRoutes();
+        const bytes = this.mounted.readBytes(digest);
+        const signal = AbortSignal.timeout(10_000);
+        const authorization = await this.authorization(signal);
+        await this.verifyStoredBytes(bucket, evidencePrefix + "/" + digest, authorization, bytes, signal);
+        return bytes;
+    }
+
     async preserve(value: unknown): Promise<string> {
         const bytes = encodeRetainedEvidence(value, 90);
         const digest = evidenceDigest(bytes);
@@ -44,27 +68,24 @@ export class GcsHostedEvidence {
         endpoint.search = new URLSearchParams({ uploadType: "media", name, ifGenerationMatch: "0",
             fields: "bucket,name,generation,size,md5Hash" }).toString();
         const signal = AbortSignal.timeout(10_000);
-        const bearer = await this.token(signal);
-        if (!bearer || /\s/.test(bearer)) throw new Error("Evidence storage identity unavailable.");
-        const authorization = "Bearer " + bearer;
+        const authorization = await this.authorization(signal);
         const md5 = createHash("md5").update(bytes).digest("base64");
-        // A lost POST acknowledgment leaves the result unknown. Reconcile the same object without a second POST.
+        // A lost POST acknowledgment or unreadable 200 body leaves the result unknown.
+        // Reconcile the same object without a second POST.
         const response = await this.http(endpoint, { method: "POST", signal, redirect: "error",
             headers: { authorization, "content-type": "application/json", "content-md5": md5 }, body: bytes.toString("utf8") }).catch(() => undefined);
-        if (response?.status === 200) {
-            const receipt = await response.json().catch(() => null) as Record<string, unknown> | null;
+        const receipt = response?.status === 200
+            ? await response.json().catch(() => undefined) as Record<string, unknown> | null | undefined
+            : undefined;
+        if (receipt !== undefined) {
             if (receipt?.bucket !== bucket || receipt.name !== name || typeof receipt.generation !== "string" ||
                 !/^[1-9][0-9]*$/.test(receipt.generation) || receipt.size !== String(bytes.length) ||
                 (receipt.md5Hash !== undefined && receipt.md5Hash !== md5)) throw Error("Invalid evidence storage receipt.");
         } else {
-            await response?.body?.cancel();
-            if (response && response.status !== 412 && response.status !== 408 && response.status < 500)
+            if (response && !response.bodyUsed) await response.body?.cancel();
+            if (response && ![200, 408, 412].includes(response.status) && response.status < 500)
                 throw Error("Evidence object creation refused.");
-            const url = new URL("https://storage.googleapis.com/storage/v1/b/" + bucket + "/o/" + encodeURIComponent(name));
-            url.searchParams.set("alt", "media");
-            const existing = await this.http(url, { method: "GET", headers: { authorization },
-                signal: AbortSignal.timeout(10_000), redirect: "error" }).catch(() => { throw Error("Existing evidence read-back unavailable."); });
-            await verifyExisting(existing, bytes);
+            await this.verifyStoredBytes(bucket, name, authorization, bytes, AbortSignal.timeout(10_000));
         }
         this.mounted.read(digest);
         return digest;

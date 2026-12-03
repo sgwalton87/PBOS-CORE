@@ -7,6 +7,7 @@ on:
       - "pbos/master-builder/playbook-remote-mission.ts"
       - "pbos/master-builder/vercel-remote-provider.ts"
       - "pbos/master-builder/codex-model-lease-broker.ts"
+      - "pbos/master-builder/remote-model-credential.ts"
       - "pbos/tools/mb03-staging-model-broker-http.ts"
       - "pbos/master-builder/tests/mb03-model-broker-http-stream.test.ts"
       - "pbos/master-builder/tests/fixture-codex-tool-turn.py"
@@ -28,7 +29,8 @@ jobs:
           - '1c313d5f1ce98569a2db940ee7a64e311459c1bf'
     env:
       PLAYBOOK_SOURCE_SHA: ${{ matrix.source }}
-    runs-on: ubuntu-latest
+    # Keep the disposable guest kernel on the Ubuntu LTS runner image.
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -51,12 +53,16 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Rehearse bootstrap, unprivileged Codex transport and exact-file collection offline
+      - name: Install Ubuntu packages and prepare KVM
+        timeout-minutes: 8
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 linux-image-virtual initramfs-tools
+          apt_network=(-o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25)
+          sudo apt-get "${apt_network[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_network[@]}" install -y --no-install-recommends qemu-system-x86 linux-image-virtual initramfs-tools
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-          bash pbos/master-builder/tests/offline-worker/rehearse.sh
+      - name: Rehearse bootstrap, unprivileged Codex transport and exact-file collection offline
+        timeout-minutes: 5
+        run: bash pbos/master-builder/tests/offline-worker/rehearse.sh
       - name: Assert no publication or execution
         run: |
           echo "Image was built only on the ephemeral GitHub runner."

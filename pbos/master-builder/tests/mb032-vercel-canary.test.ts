@@ -8,11 +8,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodexModelLeaseBroker } from "../codex-model-lease-broker";
 import { createRemoteCanaryMission, CANARY_AFTER, CANARY_PATH } from "../remote-canary";
 import { GcsRemoteDispatchJournal } from "../remote-dispatch-journal";
+import { createRemotePlaybookMission } from "../playbook-remote-mission";
 import { RemoteEvidenceArchive } from "../remote-evidence-archive";
 import { HttpsModelLeaseIssuer } from "../remote-model-credential";
 import { verifyProvision, verifyRemoteDisposal, verifyRemoteReturn } from "../trusted-remote-worker";
 import type { RemoteWorkerBinding } from "../trusted-remote-worker";
 import { probeVercelWorkerBoot, probeVercelCanary, VercelCanaryProvider } from "../vercel-remote-provider";
+import storagePolicy from "../../genesis-state/mb03-storage-routes.json";
 
 const sha = "a".repeat(40);
 const modelOrigin = "https://model.example.test";
@@ -378,6 +380,24 @@ describe("independent replay anchor and narrow model leases", () => {
         expect(bucket.objects.size).toBe(1);
     });
 
+    it("reserves each rehearsal nonce once across controllers", async () => {
+        const bucket = fixtureDispatchBucket(undefined, storagePolicy.rehearsalJournalBucket);
+        const original = makeBinding();
+        const withAttempt = (attemptId: string): RemoteWorkerBinding => ({ ...original, fence: randomUUID(),
+            mission: createRemotePlaybookMission(sha, "fixture-worker", "mb03-rehearsal-" + attemptId, attemptId,
+                { missionId: "MB03-MISSION-001", before: "reviewed input", after: "fixture output" }) });
+        const first = withAttempt(randomUUID());
+        const second = withAttempt(randomUUID());
+        const signal = new AbortController().signal;
+        await expect(bucket.open().reserve(first, signal)).rejects.toThrow("REHEARSAL_JOURNAL_BINDING_REQUIRED");
+        expect(() => fixtureDispatchBucket().open().forRehearsal()).toThrow("REHEARSAL_JOURNAL_BUCKET");
+        await expect(bucket.open().forRehearsal().reserve(original, signal)).rejects.toThrow("REHEARSAL_JOURNAL_BINDING");
+        await bucket.open().forRehearsal().reserve(first, signal);
+        await expect(bucket.open().forRehearsal().reserve(withAttempt(first.mission.attemptId), signal)).rejects.toThrow(/already reserved/);
+        await bucket.open().forRehearsal().reserve(second, signal);
+        expect([...bucket.objects.keys()]).toEqual([first, second].map(input => "pbos-dispatch/rehearsals/" + input.mission.attemptId));
+    });
+
     it("issues bounded fence credentials, rejects wrong routes and model and aborts a request on revocation", async () => {
         const upstream = vi.fn<typeof fetch>(async (input, init) => {
             expect(input).toBe("https://api.openai.com/v1/responses");
@@ -410,7 +430,10 @@ describe("independent replay anchor and narrow model leases", () => {
     });
 
     it("grants the disposable target at most one upstream call even under concurrent worker requests", async () => {
-        const upstream = vi.fn<typeof fetch>(async () => new Response("synthetic response"));
+        const upstream = vi.fn<typeof fetch>(async (_url, init) => {
+            init?.signal?.throwIfAborted();
+            return new Response("synthetic response");
+        });
         const broker = new CodexModelLeaseBroker({ adminCredential, openAiCredential: "synthetic-upstream-credential",
             modelOrigin, model: "reviewed-model" }, upstream);
         const route: typeof fetch = async (url, init) => broker.administer(new Request(url, init));
@@ -419,8 +442,13 @@ describe("independent replay anchor and narrow model leases", () => {
         const binding = { ...original, mission: { ...original.mission, repository: "sgwalton87/mb03-staging-rehearsal" } };
         const signal = new AbortController().signal;
         const grant = await issuer.issue(binding, signal);
-        const respond = () => broker.respond(new Request(modelOrigin + "/v1/responses", { method: "POST",
-            headers: { authorization: "Bearer " + grant.token }, body: JSON.stringify({model: "reviewed-model"}) }));
+        const respond = (workerSignal?: AbortSignal) => broker.respond(new Request(modelOrigin + "/v1/responses", { method: "POST",
+            headers: { authorization: "Bearer " + grant.token }, body: JSON.stringify({model: "reviewed-model"}), signal: workerSignal }));
+        const disconnectedWorker = new AbortController();
+        const canceled = respond(disconnectedWorker.signal);
+        disconnectedWorker.abort();
+        expect((await canceled).status).toBe(403);
+        expect(upstream).not.toHaveBeenCalled();
         const replies = await Promise.all([respond(), respond()]);
         expect(replies.map(r => r.status).sort()).toEqual([200, 403]);
         expect(upstream).toHaveBeenCalledOnce();
@@ -432,6 +460,41 @@ describe("independent replay anchor and narrow model leases", () => {
             return Response.json(body, { status: reply.status });
         });
         await expect(older.issue({ ...binding, fence: randomUUID() }, signal)).rejects.toThrow("does not match");
+    });
+
+    it("enforces the two-response limit for the explicit Playbook rehearsal", async () => {
+        const upstream = vi.fn<typeof fetch>(async () => new Response("synthetic response"));
+        const broker = new CodexModelLeaseBroker({ adminCredential, openAiCredential: "synthetic-upstream-credential",
+            modelOrigin, model: "reviewed-model" }, upstream);
+        const route = vi.fn<typeof fetch>(async (url, init) => broker.administer(new Request(url, init)));
+        const issuer = new HttpsModelLeaseIssuer(adminOrigin, modelOrigin, async () => adminCredential, route).forRehearsal();
+        const attemptId = randomUUID();
+        const mission = createRemotePlaybookMission(sha, "fixture-worker", "mb03-rehearsal-" + attemptId,
+            attemptId, { missionId: "MB03-MISSION-001", before: "initial", after: "edited" });
+        const binding = { ...makeBinding(), mission };
+        const signal = new AbortController().signal;
+        for (const unapproved of [makeBinding().mission, { ...mission, environment: "STAGING" } as const,
+            { ...mission, repository: "sgwalton87/mb03-staging-rehearsal" }, { ...mission, stateNamespace: "mission-state" }]) {
+            await expect(issuer.issue({ ...binding, mission: unapproved }, signal)).rejects.toThrow("REHEARSAL_MODEL_BINDING");
+        }
+        expect(route).not.toHaveBeenCalled();
+        const grant = await issuer.issue(binding, signal);
+        expect(JSON.parse(String(route.mock.calls[0][1]?.body))).toHaveProperty("maxResponses", 2);
+        const respond = () => broker.respond(new Request(modelOrigin + "/v1/responses", { method: "POST",
+            headers: { authorization: "Bearer " + grant.token }, body: JSON.stringify({ model: "reviewed-model" }) }));
+        const replies = await Promise.all([respond(), respond(), respond()]);
+        expect(replies.map(reply => reply.status).sort()).toEqual([200, 200, 403]);
+        expect(upstream).toHaveBeenCalledTimes(2);
+        await issuer.revoke(binding, signal);
+
+        for (const maxResponses of [undefined, 1, 3]) {
+            const unconfirmed = new HttpsModelLeaseIssuer(adminOrigin, modelOrigin, async () => adminCredential, async (url, init) => {
+                const reply = await route(url, init);
+                const body = await reply.json() as Record<string, unknown>;
+                return Response.json({ ...body, maxResponses }, { status: reply.status });
+            }).forRehearsal();
+            await expect(unconfirmed.issue({ ...binding, fence: randomUUID() }, signal)).rejects.toThrow("does not match");
+        }
     });
 
     it("restores encrypted evidence identically and refuses tampered backups", () => {

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { MODEL_LEASE_DEADLINE_MARGIN_MS } from "./remote-model-credential";
+import { MODEL_LEASE_DEADLINE_MARGIN_MS, PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT } from "./remote-model-credential";
 import { evidenceSha256 } from "./remote-attestation";
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
@@ -86,7 +86,10 @@ export class CodexModelLeaseBroker {
             return new Response(null, { status: 204 });
         }
         const deadline = typeof body.deadline === "string" ? Date.parse(body.deadline) : NaN;
-        if (body.maxResponses !== undefined && body.maxResponses !== 1) return new Response(null, { status: 400 });
+        const { maxResponses } = body;
+        if (maxResponses !== undefined && maxResponses !== 1 && maxResponses !== PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT) {
+            return new Response(null, { status: 400 });
+        }
         if (prior || body.audience !== this.#modelOrigin || body.permission !== "responses:create" ||
             !(deadline > now && deadline - now <= 15 * 60_000)) return new Response(null, { status: 409 });
         const token = randomBytes(32).toString("base64url");
@@ -94,10 +97,10 @@ export class CodexModelLeaseBroker {
         // Keep a lease strictly shorter than the sandbox lifetime.
         const expires = Math.min(now + MAX_LEASE_MS, deadline - MODEL_LEASE_DEADLINE_MARGIN_MS);
         if (expires <= now) return new Response(null, { status: 409 });
-        this.#leases.set(fence, { bindingDigest, expires, digest, abort: new AbortController(), remaining: body.maxResponses === 1 ? 1 : 24 });
+        this.#leases.set(fence, { bindingDigest, expires, digest, abort: new AbortController(), remaining: maxResponses ?? 24 });
         this.#tokens.set(digest, fence);
         return Response.json({ id: fence, bindingDigest, token, expiresAt: new Date(expires).toISOString(),
-            ...(body.maxResponses === 1 ? { maxResponses: 1 } : {}),
+            ...(maxResponses === undefined ? {} : { maxResponses }),
             audience: this.#modelOrigin, permission: "responses:create" }, { status: 201, headers: { "cache-control": "no-store" } });
     }
 
@@ -122,7 +125,11 @@ export class CodexModelLeaseBroker {
             if (Array.isArray(body.include)) body.include = body.include.filter(field => field !== "reasoning.encrypted_content");
         }
         const remaining = lease.expires - Date.now();
-        if (remaining <= 0 || lease.abort.signal.aborted || lease.remaining <= 0) return new Response(null, { status: 403 });
+        // A worker can disconnect while its request body is being read. Only
+        // charge its response budget once an upstream attempt is about to start.
+        if (request.signal.aborted || remaining <= 0 || lease.abort.signal.aborted || lease.remaining <= 0) {
+            return new Response(null, { status: 403 });
+        }
         lease.remaining--;
         try {
             const response = await this.#upstream("https://api.openai.com/v1/responses", {

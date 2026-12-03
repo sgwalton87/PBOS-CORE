@@ -26,7 +26,8 @@ export const DISPOSABLE_CODEX_SANDBOX_CONFIG = [
 
 export interface CanonPhaseImplementationRequest { readonly missionId: string; readonly title: string; readonly rationale: string;
     readonly repository: string; readonly revision: string; readonly workingDirectory: string; readonly manifestPath: string;
-    readonly disposableCore?: Readonly<{ allowedPaths: readonly string[]; home: string; codexHome: string; temporaryDirectory: string }>;
+    readonly disposableCore?: Readonly<{ allowedPaths: readonly string[]; home: string; codexHome: string; temporaryDirectory: string;
+        rehearsalEdit?: Readonly<{ before: string; after: string }> }>;
     readonly report?: (message: string) => void; readonly signal?: AbortSignal; }
 export interface CanonPhaseImplementationAgent { execute(request: CanonPhaseImplementationRequest): Promise<Readonly<{ summary: string }>>; }
 
@@ -92,7 +93,23 @@ export class CodexCanonPhaseImplementationAgent implements CanonPhaseImplementat
     constructor(private readonly process?: CodexWorkerProcess) {}
     async execute(request: CanonPhaseImplementationRequest): Promise<Readonly<{ summary: string }>> {
         if (request.disposableCore) {
-            const { allowedPaths } = request.disposableCore;
+            const { allowedPaths, rehearsalEdit } = request.disposableCore;
+            if (rehearsalEdit) {
+                const { before, after } = rehearsalEdit;
+                if (allowedPaths.length !== 1 || !before.endsWith("\n") || !after.endsWith("\n")) {
+                    throw Error("The disposable rehearsal requires one exact tracked file with newline-terminated contents.");
+                }
+                const patch = ["*** Begin Patch", `*** Update File: ${allowedPaths[0]}`, "@@",
+                    ...before.slice(0, -1).split("\n").map(line => "-" + line),
+                    ...after.slice(0, -1).split("\n").map(line => "+" + line), "*** End Patch"].join("\n");
+                const prompt = `You are the bounded PBOS disposable rehearsal worker for ${request.repository}@${request.revision}.
+The controller already verified the exact tracked preimage for ${request.missionId}. Apply the supplied patch verbatim.
+Make apply_patch your first and only tool call. If apply_patch is available as a command, use one shell tool call to run it with the supplied patch.
+Do not inspect files, plan, run tests, or modify any other path. After apply_patch returns, finish with a brief summary of its result. The controller checks the exact file contents.
+
+${patch}`;
+                return this.runWorker(request, prompt, this.process ?? new SpawnCodexWorkerProcess(request.disposableCore));
+            }
             const prompt = `You are the bounded PBOS implementation worker for ${request.repository}@${request.revision}.
 Execute only mission ${request.missionId}: ${request.title}.
 Reason: ${request.rationale}
