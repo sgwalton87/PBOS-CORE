@@ -1,0 +1,104 @@
+name: MB-03 Staging Broker Image
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/mb03-model-broker-image.yml
+      - .dockerignore
+      - Dockerfile.mb03-model-broker
+      - package.json
+      - package-lock.json
+      - packages/**
+      - pbos/master-builder/codex-model-lease-broker.ts
+      - pbos/master-builder/tests/mb03-model-broker-http-stream.test.ts
+      - pbos/tools/mb03-staging-model-broker-http.ts
+  workflow_dispatch:
+    inputs:
+      reviewed_core:
+        description: Exact approved Core main commit for staging image publication
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  BROKER_REPOSITORY: us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-staging/mb03-model-broker
+
+jobs:
+  verify:
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.repository == 'sgwalton87/PBOS-CORE' && github.ref == 'refs/heads/main' &&
+      github.actor_id == '294628948' && github.run_attempt == '1' && inputs.reviewed_core == github.sha)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Test the broker HTTP contract without staging credentials
+        run: npm run test:run -- pbos/master-builder/tests/mb03-model-broker-http-stream.test.ts
+      - name: Build broker image locally
+        run: docker build --platform linux/amd64 --file Dockerfile.mb03-model-broker --tag mb03-broker:ci .
+      - name: Load the broker as an unprivileged process without network
+        run: |
+          docker run --rm --read-only --network none --entrypoint node mb03-broker:ci --import tsx -e '
+            if (process.getuid() === 0) throw Error("Broker runs as root");
+            const broker = require("./pbos/tools/mb03-staging-model-broker-http.ts");
+            if (typeof broker.createStagingModelBrokerHandler !== "function") throw Error("Missing broker entrypoint");
+          '
+
+  publish:
+    name: Publish broker image only
+    needs: verify
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'sgwalton87/PBOS-CORE' &&
+      github.ref == 'refs/heads/main' && github.actor_id == '294628948' && github.run_attempt == '1' &&
+      inputs.reviewed_core == github.sha
+    environment: pbos-genesis-staging
+    concurrency:
+      group: mb03-staging-broker-image
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build the exact reviewed broker before authenticating
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          docker build --platform linux/amd64 --file Dockerfile.mb03-model-broker \
+            --tag "$BROKER_REPOSITORY:$GITHUB_SHA" .
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Publish and read back the immutable staging image
+        shell: bash
+        run: |
+          gcloud artifacts repositories describe pbos-staging --project=pbos-genesis-staging --location=us-west1 --quiet >/dev/null
+          gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
+          image="$BROKER_REPOSITORY:$GITHUB_SHA"
+          docker push "$image" | tee "$RUNNER_TEMP/mb03-broker-push.log"
+          pushed_digest=$(awk '/digest: sha256:/ {print $3}' "$RUNNER_TEMP/mb03-broker-push.log")
+          digest=$(gcloud artifacts docker images describe "$image" --project=pbos-genesis-staging --format='value(image_summary.digest)')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$digest" = "$pushed_digest"
+          {
+            echo "## MB-03 staging broker image"
+            echo "- Core commit: $GITHUB_SHA"
+            echo "- Immutable image: $BROKER_REPOSITORY@$digest"
+            echo "- Image publication only. Cloud Run rollout requires separate authorization."
+          } >> "$GITHUB_STEP_SUMMARY"
