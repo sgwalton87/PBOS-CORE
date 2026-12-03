@@ -9,7 +9,7 @@ import { CodexCanonPhaseImplementationAgent, DISPOSABLE_CODEX_SANDBOX_CONFIG } f
 import { evidenceDigest, evidenceGitSha, evidenceJson, evidenceSha256, evidenceSignatureInput, remoteKeyFingerprint } from "./remote-attestation";
 import type { SignedRemoteEvidence } from "./remote-attestation";
 import { CANARY_AFTER, CANARY_BEFORE, CANARY_PATH, CANARY_REPOSITORY, createRemoteCanaryMission } from "./remote-canary";
-import { assertPlaybookRemoteTarget, createRemotePlaybookMission, PLAYBOOK_REMOTE_REPOSITORY, type PlaybookRemoteTarget } from "./playbook-remote-mission";
+import { assertPlaybookRemoteTarget, createRemotePlaybookMission, isPlaybookRehearsalScope, PLAYBOOK_REMOTE_REPOSITORY, type PlaybookRemoteTarget } from "./playbook-remote-mission";
 import type { GcsRemoteDispatchJournal } from "./remote-dispatch-journal";
 import { MODEL_LEASE_DEADLINE_MARGIN_MS, type HttpsModelLeaseIssuer, type ScopedModelLease } from "./remote-model-credential";
 import { MAX_REMOTE_TTL_MS, REMOTE_DISPOSAL_DOMAIN, REMOTE_PROVISION_DOMAIN, REMOTE_RETURN_DOMAIN, runTrustedRemoteMission } from "./trusted-remote-worker";
@@ -178,7 +178,8 @@ async function bootstrap(vm: Vm, sha: string, codexBinaryDigest: string, signal:
 }
 
 async function editAndCollect(vm: Vm, target: RemoteSandboxTarget, missionId: string, sourceSha: string,
-    model: string, modelOrigin: string, playbook: boolean, time: () => number, signal: AbortSignal, diagnostic = false) {
+    model: string, modelOrigin: string, playbook: boolean, time: () => number, signal: AbortSignal,
+    options: Readonly<{ diagnostic?: boolean; rehearsal?: boolean }> = {}) {
     const providerConfig = ["--config", 'model_provider="pbos_broker"', "--config", `model=${JSON.stringify(model)}`,
         "--config", 'model_providers.pbos_broker.name="PBOS scoped broker"',
         "--config", `model_providers.pbos_broker.base_url=${JSON.stringify(modelOrigin + "/v1")}`,
@@ -192,14 +193,15 @@ async function editAndCollect(vm: Vm, target: RemoteSandboxTarget, missionId: st
         run: async (args) => {
             const result = await vm.runCommand({ cmd: "runuser", args: [...workerCommand, args[0], ...providerConfig, ...args.slice(1)], cwd: WORKTREE, sudo: true, timeoutMs: Math.max(1, time()), signal });
             if (result.exitCode !== 0) throw new Error("The Vercel Codex canary exited unsuccessfully." +
-                (diagnostic ? await probeDiagnostic(result) : ""));
+                (options.diagnostic ? await probeDiagnostic(result) : ""));
             return { stdout: "", stderr: "" };
         },
     });
     await agent.execute({ missionId: missionId, title: `Update ${target.path} under an exact signed worker scope`,
         rationale: `Replace the file contents with exactly ${JSON.stringify(target.after)}. Do not change other files.`,
         repository: target.repository, revision: sourceSha, workingDirectory: WORKTREE, manifestPath: "",
-        disposableCore: { allowedPaths: [target.path], home: HOME, codexHome: CODEX_HOME, temporaryDirectory: SCRATCH }, signal });
+        disposableCore: { allowedPaths: [target.path], home: HOME, codexHome: CODEX_HOME, temporaryDirectory: SCRATCH,
+            ...(options.rehearsal ? { rehearsalEdit: { before: target.before, after: target.after } } : {}) }, signal });
     signal.throwIfAborted();
     const collected = await vm.runCommand({ cmd: "python3", sudo: true, signal, args: ["-I", "-c", playbook ? PLAYBOOK_COLLECT : COLLECT,
         WORKTREE, target.path, sourceSha, target.after] });
@@ -452,7 +454,7 @@ export async function probeWorkerEdit(token: string, before: string, fixture: st
         if (ready.exitCode !== 0) throw new Error("Loopback fixture did not start");
         const time = () => (vm.expiresAt?.getTime() ?? 0) - Date.now();
         await editAndCollect(vm, target, "MB03-MISSION-001", rehearsalWorker.source, "gpt-4.1-mini",
-            "http://127.0.0.1:18883", true, time, signal, true);
+            "http://127.0.0.1:18883", true, time, signal, { diagnostic: true, rehearsal: true });
         const proof = await vm.runCommand({ cmd: "cat", args: ["/tmp/mb03-tool-receipt"], signal });
         if (proof.exitCode !== 0 || (await proof.stdout()) !== "call_mb03_fixture") {
             throw new Error("Missing completed Codex fixture tool turn");
@@ -624,8 +626,9 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
         const time = () => Math.min(Date.parse(binding.deadline), Date.parse(lease.expiresAt), vm.expiresAt?.getTime() ?? 0) - Date.now();
         if (time() < 1000) throw new Error("Vercel Sandbox execution credential is expired.");
         const target = this.target();
+        const rehearsal = binding.mission.environment === "DISPOSABLE" && isPlaybookRehearsalScope(binding.mission);
         const contentBase64 = await editAndCollect(vm, target, binding.mission.missionId, binding.mission.sourceSha,
-            this.policy.model, this.policy.modelLeases.modelOrigin, !!this.policy.playbook, time, signal);
+            this.policy.model, this.policy.modelLeases.modelOrigin, !!this.policy.playbook, time, signal, { rehearsal });
         const receipt = this.signed<RemoteReturn>(REMOTE_RETURN_DOMAIN, {
             providerId: this.policy.providerId, bindingDigest, sandboxId: vm.currentSession().sessionId,
             completedAt: new Date().toISOString(), status: "SUCCEEDED",

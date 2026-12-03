@@ -21,10 +21,10 @@ const after = "# MB-03 output verified by Codex\n";
 
 function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001", imageTest?: {
     sourceSha: string; before: string; codexBinaryDigest: string; modelOrigin: string;
-}) {
+}, rehearsal = imageTest !== undefined) {
     const target: PlaybookRemoteTarget = { missionId, before: imageTest?.before ?? before, after };
-    const attemptId = imageTest ? randomUUID() : "attempt-fixture";
-    const stateNamespace = imageTest ? "mb03-rehearsal-" + attemptId : "staging-fixture";
+    const attemptId = rehearsal ? randomUUID() : "attempt-fixture";
+    const stateNamespace = rehearsal ? "mb03-rehearsal-" + attemptId : "staging-fixture";
     const mission = createRemotePlaybookMission(imageTest?.sourceSha ?? sourceSha, "playbook-worker", stateNamespace, attemptId, target);
     const binding: RemoteWorkerBinding = {
         authorityId: randomUUID(), fence: randomUUID(), approvalDigest: "b".repeat(64),
@@ -104,6 +104,29 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
             await expect(f.provider.provision(f.binding, f.signal)).rejects.toThrow("repeated");
         }
     );
+
+    it("uses one exact patch for rehearsal without changing the signed worker invocation", async () => {
+        const workerArgs = async (rehearsal: boolean) => {
+            const f = setup("MB03-MISSION-001", undefined, rehearsal);
+            await f.provider.provision(f.binding, f.signal);
+            await f.provider.execute(f.binding, { title: "review", rationale: "one file" }, f.signal);
+            const invocation = f.vm.runCommand.mock.calls.find(([command]) => command.cmd === "runuser" && command.args?.includes("exec"))?.[0];
+            expect(invocation?.args).toBeDefined();
+            return invocation!.args!;
+        };
+        const mission = await workerArgs(false);
+        const rehearsal = await workerArgs(true);
+        expect(rehearsal.slice(0, -1)).toEqual(mission.slice(0, -1));
+        expect(mission.at(-1)).toContain("Read applicable repository instructions.");
+        expect(mission.at(-1)).not.toContain("*** Begin Patch");
+        expect(rehearsal.at(-1)).not.toContain("Read applicable repository instructions.");
+        expect(rehearsal.at(-1)).toContain("Make apply_patch your first and only tool call.");
+        expect(rehearsal.at(-1)).toContain("After apply_patch returns, finish");
+        expect(rehearsal.at(-1)).toContain([
+            "*** Begin Patch", `*** Update File: ${playbookRemotePath("MB03-MISSION-001")}`, "@@",
+            "-# MB-03 placeholder — not completed", "+# MB-03 output verified by Codex", "*** End Patch"
+        ].join("\n"));
+    });
 
     it("rejects a different Sandbox before provisioning or stopping it", async () => {
         const f = setup();
@@ -478,9 +501,15 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
             method: "POST", headers: {authorization: `Bearer ${lease.token}`}, body
         }));
         const body = run("cat", "/tmp/mb03-request-body");
+        const initial = JSON.parse(body);
+        const prompt = args.at(-1)!;
+        expect(prompt).toContain("Make apply_patch your first and only tool call.");
+        expect(initial.input).toContainEqual(expect.objectContaining({ role: "user", content: expect.arrayContaining([
+            expect.objectContaining({ type: "input_text", text: expect.stringContaining(prompt) })
+        ]) }));
         const admitted = await respond(body);
         expect(admitted.status, "tool types supplied by CLI: " +
-            JSON.stringify(JSON.parse(body).tools?.map((tool: {type: string}) => tool.type))).toBe(200);
+            JSON.stringify(initial.tools?.map((tool: {type: string}) => tool.type))).toBe(200);
         const toolOutput = run("cat", "/tmp/mb03-tool-output-request-body");
         expect(JSON.parse(toolOutput).input).toContainEqual(expect.objectContaining({call_id: "call_mb03_fixture",
             type: expect.stringMatching(/^(custom_tool_call_output|function_call_output)$/)}));

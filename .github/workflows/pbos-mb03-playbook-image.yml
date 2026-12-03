@@ -7,6 +7,7 @@ on:
       - "pbos/master-builder/playbook-remote-mission.ts"
       - "pbos/master-builder/vercel-remote-provider.ts"
       - "pbos/master-builder/codex-model-lease-broker.ts"
+      - "pbos/master-builder/remote-model-credential.ts"
       - "pbos/tools/mb03-staging-model-broker-http.ts"
       - "pbos/master-builder/tests/mb03-model-broker-http-stream.test.ts"
       - "pbos/master-builder/tests/fixture-codex-tool-turn.py"
