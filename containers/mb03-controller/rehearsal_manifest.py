@@ -1,15 +1,16 @@
 """Check a proposed read-only rehearsal job against a reviewed signed job export."""
 import argparse
 import copy
+import hashlib
 import json
 import re
 import subprocess
 from pathlib import Path
 
 from rehearsal_gate import (ATTEMPT_ID, CONTROLLER_ENV_PINS, HASH, JOB, PROJECT, REGION, REHEARSAL_JOB, digest,
-                            literal_env, read_review_export, reviewed_playbook_source, storage_bindings,
+                            literal_env, read_evidence_export, read_review_export, reviewed_playbook_source, storage_bindings,
                             verify_isolated_storage, verify_write_routes)
-from successor_handoff import REHEARSAL_WORKER_IMAGE, h
+from successor_handoff import REHEARSAL_WORKER_IMAGE, h, reviewed_transition
 from writer_handoff import HandoffError, require
 
 COMMAND = ["/usr/local/bin/mb03-stage-secrets"]
@@ -21,6 +22,7 @@ PPS_MOUNT = "/var/run/pbos-canon"
 SHARED_MOUNTS = (OBSERVATION_MOUNT, PPS_MOUNT, "/var/run/secrets/mb03/observation", "/var/run/secrets/mb03/provider-public")
 OPERATOR_MOUNT = "/var/run/secrets/mb03/operator"
 REHEARSAL_ROLE = "pbos_mb03_rehearsal_executor"
+MAX_STATE_BYTES = 32 * 1024 * 1024
 REHEARSAL_PINS = {
     "PBOS_CODEX_BINARY_SHA256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
     "PBOS_VERCEL_SANDBOX_TEAM_ID": "team_uEIqx3HHy04a9D2ePf3NwRdl",
@@ -71,7 +73,21 @@ def job_template(job, expected_name):
     return job["spec"]["template"]["spec"]
 
 
-def verify_rehearsal_job_manifest(signed, proposed):
+def verify_state_seed(receipt, state_bytes, attempt, authority, expected_sha):
+    namespace = f"mb03-rehearsal-{attempt}"
+    require(isinstance(state_bytes, bytes) and 0 < len(state_bytes) <= MAX_STATE_BYTES and
+            re.fullmatch(HASH, expected_sha) and hashlib.sha256(state_bytes).hexdigest() == expected_sha,
+            "Rehearsal state seed SHA-256 differs from the proposed pin")
+    require(receipt["status"] == "REHEARSAL_STATE_SEEDED" and receipt["namespace"] == namespace
+            and receipt["authorityId"] == authority and receipt["stateSha256"] == expected_sha
+            and receipt["rehearsalExecutionAuthorized"] is False and receipt["missionExecutionAuthorized"] is False,
+            "Rehearsal state seed receipt differs from the proposed namespace, authority or digest")
+    state = json.loads(state_bytes)
+    require(state["disposableNamespace"] == namespace and state["disposableAuthorityId"] == authority,
+            "Rehearsal state seed bytes differ from the proposed namespace or authority")
+
+
+def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
     """Validate a local manifest without accessing credentials or preparing an execution."""
     signed_template, rehearsal_template = job_template(signed, JOB), job_template(proposed, REHEARSAL_JOB)
     require(set(proposed) == {"apiVersion", "kind", "metadata", "spec"}
@@ -100,12 +116,14 @@ def verify_rehearsal_job_manifest(signed, proposed):
     signed_env = indexed(signed_container["env"], "name", "signed environment name")
     attempt = literal_env(container, "PBOS_REHEARSAL_STORAGE_ID")
     authority = literal_env(container, "PBOS_DISPOSABLE_AUTHORITY_ID")
+    state_sha = literal_env(container, "PBOS_REHEARSAL_STATE_SHA256")
     operator = literal_env(container, "PBOS_APPROVAL_PUBLIC_KEY_SHA256")
     host = literal_env(container, "PBOS_EXPECTED_NEON_HOST")
     production_host = literal_env(signed_container, "PBOS_EXPECTED_NEON_HOST")
-    require(re.fullmatch(ATTEMPT_ID, attempt) and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", authority)
+    require(re.fullmatch(ATTEMPT_ID, attempt) and re.fullmatch(ATTEMPT_ID, authority)
             and authority != literal_env(signed_container, "PBOS_DISPOSABLE_AUTHORITY_ID"),
             "Rehearsal readiness requires its own UUID and disposable authority")
+    verify_state_seed(seed_receipt, seed_state, attempt, authority, state_sha)
     require(re.fullmatch(HASH, operator) and operator not in {
         literal_env(signed_container, "PBOS_APPROVAL_PUBLIC_KEY_SHA256"),
         literal_env(signed_container, "PBOS_PROVIDER_PUBLIC_KEY_SHA256"),
@@ -121,6 +139,7 @@ def verify_rehearsal_job_manifest(signed, proposed):
     expected_env.update({name: {"name": name, "value": value} for name, value in {
         "PBOS_MISSION_EXECUTION_APPROVED": "false", "PBOS_REHEARSAL_EXECUTION_APPROVED": "false",
         "PBOS_REHEARSAL_STORAGE_ID": attempt, "PBOS_STATE_NAMESPACE": f"mb03-rehearsal-{attempt}",
+        "PBOS_REHEARSAL_STATE_SHA256": state_sha,
         "PBOS_DISPOSABLE_AUTHORITY_ID": authority, "PBOS_APPROVAL_PUBLIC_KEY_SHA256": operator,
         "PBOS_EXPECTED_NEON_HOST": host, "PBOS_EXPECTED_NEON_ROLE": REHEARSAL_ROLE,
         "PBOS_DISPATCH_JOURNAL_BUCKET": literal_env(container, "PBOS_DISPATCH_JOURNAL_BUCKET"),
@@ -197,17 +216,45 @@ def verify_rehearsal_job_manifest(signed, proposed):
             "Unexpected readiness workload, networking, or container settings")
     return {"status": "REHEARSAL_READINESS_MANIFEST_VERIFIED", "job": REHEARSAL_JOB, "attemptNonce": attempt,
             "controllerImage": image, "workerImage": REHEARSAL_WORKER_IMAGE, "bindings": observed_storage,
-            "signedSpecSha256": digest(signed["spec"]), "manifestSha256": digest(proposed),
+            "signedSpecSha256": digest(signed["spec"]), "manifestSha256": digest(proposed), "seedStateSha256": state_sha,
             "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False}
+
+
+def verify_manifest_for_transition(proposed, seed_receipt, seed_state, preview, reviewed_sha, before, execution, index_bytes):
+    candidate_spec, amd64_image = reviewed_transition(preview, reviewed_sha, before, execution, index_bytes)
+    signed_candidate = {**before, "spec": candidate_spec}
+    report = verify_rehearsal_job_manifest(signed_candidate, proposed, seed_receipt, seed_state)
+    return {**report, "planSha256": reviewed_sha, "controllerAmd64Image": amd64_image}
 
 
 def main():
     parser = argparse.ArgumentParser(description="Verify a local read-only rehearsal job manifest")
-    parser.add_argument("--signed-job", type=Path, required=True, help="Reviewed signed candidate job JSON")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--signed-job", type=Path, help="Reviewed signed candidate job JSON")
+    source.add_argument("--transition-plan", type=Path, help="Offline signed-job transition preview JSON")
+    parser.add_argument("--reviewed-plan-sha", help="Independently reviewed transition plan SHA-256")
+    parser.add_argument("--before-job", type=Path, help="Signed job export used for the transition preview")
+    parser.add_argument("--latest-execution", type=Path, help="Latest signed execution export used for the transition preview")
+    parser.add_argument("--controller-index", type=Path, help="Published candidate controller OCI index bytes")
     parser.add_argument("--rehearsal-job", type=Path, required=True, help="Proposed readiness-only job JSON")
+    parser.add_argument("--state-seed-receipt", type=Path, required=True, help="Local offline state-seed receipt JSON")
+    parser.add_argument("--state-seed", type=Path, required=True, help="Exact local rehearsal Genesis state bytes")
     args = parser.parse_args()
+    transition_context = (args.reviewed_plan_sha, args.before_job, args.latest_execution, args.controller_index)
+    if args.transition_plan and not all(transition_context):
+        parser.error("--transition-plan requires --reviewed-plan-sha, --before-job, --latest-execution, and --controller-index")
+    if args.signed_job and any(value is not None for value in transition_context):
+        parser.error("Transition evidence requires --transition-plan")
     try:
-        report = verify_rehearsal_job_manifest(read_review_export(args.signed_job), read_review_export(args.rehearsal_job))
+        proposed = read_review_export(args.rehearsal_job)
+        seed_receipt = read_review_export(args.state_seed_receipt)
+        seed_state = read_evidence_export(args.state_seed, MAX_STATE_BYTES)
+        if args.transition_plan:
+            report = verify_manifest_for_transition(proposed, seed_receipt, seed_state, read_review_export(args.transition_plan),
+                args.reviewed_plan_sha, read_review_export(args.before_job), read_review_export(args.latest_execution),
+                read_evidence_export(args.controller_index, 1024 * 1024))
+        else:
+            report = verify_rehearsal_job_manifest(read_review_export(args.signed_job), proposed, seed_receipt, seed_state)
         print(json.dumps(report, sort_keys=True))
     except HandoffError as error:
         parser.exit(1, f"Manifest verification held: {error}\n")

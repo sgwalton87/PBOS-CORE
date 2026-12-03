@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +8,8 @@ import { GenesisStateRepository } from "../../genesis-state";
 import { rehearsalWorker } from "../../master-builder/vercel-remote-provider";
 import { ProductionRuntimeService } from "../../production-runtime/production-runtime-service";
 import type { MissionQueueItem } from "../../production-runtime/contracts";
-import { allowsManagedSecretAlias, assertRehearsalQueueAdmission, googleRuntimeIdentity, protectedMb03FileBoundaryCode, readProtectedMb03File, runProtectedMb03PlaybookCodex, requireProtectedMb03Environment } from "../mb03-protected-playbook-codex";
+import { allowsManagedSecretAlias, assertRehearsalQueueAdmission, googleRuntimeIdentity, pinRehearsalStateSeed,
+    protectedMb03FileBoundaryCode, readProtectedMb03File, runProtectedMb03PlaybookCodex, requireProtectedMb03Environment } from "../mb03-protected-playbook-codex";
 
 const SHA = "a".repeat(64);
 function fixture(): NodeJS.ProcessEnv {
@@ -253,6 +254,7 @@ describe("MB-03 disposable Cloud Run rehearsal entrypoint", () => {
             PBOS_MISSION_EXECUTION_APPROVED: "false",
             PBOS_REHEARSAL_EXECUTION_APPROVED: "true",
             PBOS_REHEARSAL_STORAGE_ID: nonce,
+            PBOS_REHEARSAL_STATE_SHA256: SHA,
             PBOS_REHEARSAL_WRITER_GRANT_JSON: "{}",
             PBOS_REHEARSAL_WRITER_BOT_ID: "123",
             PBOS_STATE_NAMESPACE: "mb03-rehearsal-" + nonce,
@@ -361,10 +363,63 @@ describe("MB-03 disposable Cloud Run rehearsal entrypoint", () => {
         }
     });
 
+    it("checks the reviewed state bytes before a routed read and rejects matching but unreviewed copies", () => {
+        const bytes = Buffer.from('{"fixtureState":"reviewed"}\n');
+        const pin = createHash("sha256").update(bytes).digest("hex");
+        const readReviewed = vi.fn(() => ({ bytes: bytes.toString("utf8"), generation: "1" }));
+        const replace = vi.fn();
+        expect(() => pinRehearsalStateSeed(pin, bytes, { read: readReviewed, replace })).not.toThrow();
+        expect(readReviewed).toHaveBeenCalledOnce();
+        const altered = Buffer.from('{"fixtureState":"different"}\n');
+        const readAltered = vi.fn(() => ({ bytes: altered.toString("utf8"), generation: "1" }));
+        expect(() => pinRehearsalStateSeed(pin, altered, { read: readAltered, replace })).toThrow("REHEARSAL_STATE_SEED_MISMATCH");
+        expect(readAltered).not.toHaveBeenCalled();
+        expect(() => pinRehearsalStateSeed(pin, bytes, { read: readAltered, replace })).toThrow("REHEARSAL_STATE_MOUNT_MISMATCH");
+        expect(readAltered).toHaveBeenCalledOnce();
+        expect(replace).not.toHaveBeenCalled();
+    });
+
+    it("keeps the reviewed generation pinned until the first successful fenced state write", () => {
+        const bytes = Buffer.from('{"fixtureState":"reviewed"}\n');
+        const pin = createHash("sha256").update(bytes).digest("hex");
+        const initial = { bytes: bytes.toString("utf8"), generation: "1" };
+        let current = initial;
+        const replace = vi.fn((generation: string, contents: string) => {
+            expect(generation).toBe(current.generation);
+            current = { bytes: contents, generation: String(Number(generation) + 1) };
+        });
+        const backend = { read: () => current, replace };
+        const pinned = pinRehearsalStateSeed(pin, bytes, backend);
+        current = { ...initial, generation: "2" };
+        expect(() => pinned.read()).toThrow("REHEARSAL_STATE_SEED_CHANGED");
+        expect(() => pinned.replace(current.generation, '{"unreviewed":true}')).toThrow("REHEARSAL_STATE_SEED_CHANGED");
+        expect(replace).not.toHaveBeenCalled();
+
+        current = initial;
+        replace.mockImplementationOnce(() => { throw Error("fixture CAS rejected"); });
+        expect(() => pinned.replace(initial.generation, '{"claimed":true}')).toThrow("fixture CAS rejected");
+        expect(pinned.read()).toEqual(initial);
+        pinned.replace(initial.generation, '{"claimed":true}');
+        expect(pinned.read()).toEqual({ bytes: '{"claimed":true}', generation: "2" });
+        pinned.replace(pinned.read().generation, '{"finished":true}');
+        expect(pinned.read()).toEqual({ bytes: '{"finished":true}', generation: "3" });
+
+        current = initial;
+        const interrupted = pinRehearsalStateSeed(pin, bytes, backend);
+        replace.mockImplementationOnce((generation, contents) => {
+            current = { bytes: contents, generation: String(Number(generation) + 1) };
+            throw Error("fixture acknowledgment lost");
+        });
+        expect(() => interrupted.replace(initial.generation, '{"claimed":true}')).toThrow("fixture acknowledgment lost");
+        expect(() => interrupted.read()).toThrow("REHEARSAL_STATE_SEED_CHANGED");
+    });
+
     it.each([
         [{ CLOUD_RUN_JOB: "pbos-mb03-playbook-codex" }, /distinct/],
         [{ PBOS_MISSION_EXECUTION_APPROVED: "true" }, /distinct/],
         [{ PBOS_REHEARSAL_EXECUTION_APPROVED: undefined }, /REHEARSAL_EXECUTION_SCOPE/],
+        [{ PBOS_REHEARSAL_STATE_SHA256: undefined }, /REHEARSAL_STATE_SEED_PIN/],
+        [{ PBOS_REHEARSAL_STATE_SHA256: "A".repeat(64) }, /REHEARSAL_STATE_SEED_PIN/],
         [{ CLOUD_RUN_TASK_ATTEMPT: "1" }, /REHEARSAL_EXECUTION_SCOPE/],
         [{ CLOUD_RUN_TASK_COUNT: "2" }, /REHEARSAL_EXECUTION_SCOPE/],
         [{ PBOS_STATE_NAMESPACE: "mb03-private-staging" }, /REHEARSAL_EXECUTION_SCOPE/],
@@ -395,6 +450,9 @@ describe("MB-03 disposable Cloud Run rehearsal entrypoint", () => {
     it("will not use rehearsal routing for a signed Mission 001 execution", () => {
         expect(() => requireProtectedMb03Environment({
             ...fixture(), PBOS_REHEARSAL_STORAGE_ID: nonce
+        })).toThrow("distinct");
+        expect(() => requireProtectedMb03Environment({
+            ...fixture(), PBOS_REHEARSAL_STATE_SHA256: SHA
         })).toThrow("distinct");
     });
 });

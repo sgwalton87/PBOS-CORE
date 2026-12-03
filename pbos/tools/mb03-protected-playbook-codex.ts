@@ -15,6 +15,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { neon } from "@neondatabase/serverless";
 import { disposableStateObject, probeDisposableWriter } from "../genesis-state/gcs-disposable-state";
+import type { GenerationObject } from "../genesis-state/generation-state-store";
 import { GenesisStateRepository } from "../genesis-state";
 import { ProductionRuntimeService } from "../production-runtime/production-runtime-service";
 import { ProductionMissionRunner } from "../production-runtime/production-mission-runner";
@@ -99,7 +100,7 @@ export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOn
     const job = rehearsal ? rehearsalJob : verifyOnly ? CANONICAL_READINESS_JOB : CANONICAL_WORKER_JOB;
     if (env.CLOUD_RUN_JOB !== job || env.PBOS_MISSION_EXECUTION_APPROVED !== (verifyOnly || rehearsal ? "false" : "true") ||
         (!rehearsal && ["PBOS_REHEARSAL_EXECUTION_APPROVED", "PBOS_REHEARSAL_STORAGE_ID",
-            "PBOS_REHEARSAL_WRITER_GRANT_JSON", "PBOS_REHEARSAL_WRITER_BOT_ID"].some(name => env[name] !== undefined))) {
+            "PBOS_REHEARSAL_STATE_SHA256", "PBOS_REHEARSAL_WRITER_GRANT_JSON", "PBOS_REHEARSAL_WRITER_BOT_ID"].some(name => env[name] !== undefined))) {
         throw new Error("MB-03 requires its distinct, explicitly approved Cloud Run mission job.");
     }
     const config = Object.assign({}, env) as ProtectedMb03Environment;
@@ -145,7 +146,7 @@ export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOn
 }
 
 function requireRehearsalSettings(config: ProtectedMb03Environment, verifyOnly: boolean) {
-    const { CLOUD_RUN_EXECUTION: execution, PBOS_REHEARSAL_STORAGE_ID: nonce } = config;
+    const { CLOUD_RUN_EXECUTION: execution, PBOS_REHEARSAL_STORAGE_ID: nonce, PBOS_REHEARSAL_STATE_SHA256: seedStateSha256 } = config;
     storageRoutes(config);
     if (config.PBOS_REHEARSAL_EXECUTION_APPROVED !== (verifyOnly ? "false" : "true") ||
         ["PBOS_RECOVERY_APPROVAL_JSON", "PBOS_SUCCESSOR_OWNER_NONCE", "PBOS_GITHUB_APP_WRITER_GRANT_JSON",
@@ -155,6 +156,7 @@ function requireRehearsalSettings(config: ProtectedMb03Environment, verifyOnly: 
         config.CLOUD_RUN_TASK_COUNT !== "1" || config.CLOUD_RUN_TASK_INDEX !== "0" || config.CLOUD_RUN_TASK_ATTEMPT !== "0" ||
         !nonce || !execution || execution.length > 63 || !execution.startsWith(rehearsalJob + "-") ||
         !/^[a-z0-9]+$/.test(execution.slice(rehearsalJob.length + 1))) throw Error("REHEARSAL_EXECUTION_SCOPE");
+    if (!seedStateSha256 || !SHA256.test(seedStateSha256)) throw Error("REHEARSAL_STATE_SEED_PIN");
     if (config.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT !== CONTROLLER_IDENTITY ||
         config.PBOS_EXPECTED_NEON_ROLE !== REHEARSAL_WRITER_ROLE ||
         config.PBOS_EXPECTED_NEON_HOST.split(".")[0].replace(/-pooler$/, "") === MISSION_NEON_ENDPOINT ||
@@ -170,7 +172,7 @@ function requireRehearsalSettings(config: ProtectedMb03Environment, verifyOnly: 
         config.PBOS_MODEL_ADMIN_ORIGIN !== "https://mb03-model-admin.playbookseriesinc.org" ||
         config.PBOS_VERCEL_SANDBOX_TEAM_ID !== rehearsalWorker.teamId ||
         config.PBOS_VERCEL_SANDBOX_PROJECT_ID !== rehearsalWorker.projectId) throw Error("REHEARSAL_RUNTIME_PINS");
-    return { nonce,
+    return { nonce, seedStateSha256,
         execution: `projects/${STAGING_PROJECT}/locations/us-west1/jobs/${rehearsalJob}/executions/${execution}` };
 }
 
@@ -187,6 +189,27 @@ export function assertRehearsalQueueAdmission(state: GenesisStateRepository, nam
         repository: PLAYBOOK_REMOTE_REPOSITORY,
         authorizationArtifactId: `hosted-approval:${attemptId}`
     }, { namespace, attemptId, missionId: REHEARSAL_MISSION });
+}
+
+export function pinRehearsalStateSeed(seedStateSha256: string, mounted: Buffer, routed: GenerationObject): GenerationObject {
+    if (createHash("sha256").update(mounted).digest("hex") !== seedStateSha256) throw Error("REHEARSAL_STATE_SEED_MISMATCH");
+    const { generation: initialGeneration, bytes: initialBytes } = routed.read();
+    if (!Buffer.from(initialBytes, "utf8").equals(mounted)) throw Error("REHEARSAL_STATE_MOUNT_MISMATCH");
+    let committed = false;
+    return {
+        read() {
+            const observed = routed.read();
+            if (!committed && (observed.generation !== initialGeneration || observed.bytes !== initialBytes)) {
+                throw Error("REHEARSAL_STATE_SEED_CHANGED");
+            }
+            return observed;
+        },
+        replace(generation, bytes) {
+            if (!committed && generation !== initialGeneration) throw Error("REHEARSAL_STATE_SEED_CHANGED");
+            routed.replace(generation, bytes);
+            committed = true;
+        }
+    };
 }
 
 export type ProtectedMb03FileCategory =
@@ -444,9 +467,10 @@ export async function runProtectedMb03PlaybookCodex(
     // entrypoint is allowed to initialize or silently recover Genesis.
     const mountedState = readProtectedMb03File(config.PBOS_DISPOSABLE_STATE_FILE, 32 * 1024 * 1024, "disposable-state");
     const readOnlyState = verifyOnly || mode === "terminal-successor";
-    const routedState = rehearsal || !readOnlyState ? disposableStateObject(config.PBOS_DISPOSABLE_STATE_FILE) : undefined;
-    if (rehearsal && (!routedState || !Buffer.from(routedState.read().bytes, "utf8").equals(mountedState))) {
-        throw Error("REHEARSAL_STATE_MOUNT_MISMATCH");
+    let routedState = rehearsal || !readOnlyState ? disposableStateObject(config.PBOS_DISPOSABLE_STATE_FILE) : undefined;
+    if (rehearsal) {
+        if (!routedState) throw Error("REHEARSAL_STATE_MOUNT_MISMATCH");
+        routedState = pinRehearsalStateSeed(rehearsal.seedStateSha256, mountedState, routedState);
     }
     const state = new GenesisStateRepository(config.PBOS_DISPOSABLE_STATE_FILE, config.PBOS_STATE_NAMESPACE,
         // Readiness inspects the mount. The mission writer fences the same staging
@@ -494,7 +518,7 @@ export async function runProtectedMb03PlaybookCodex(
         return {
             schema: "pbos.mb03.rehearsal-bindings.v1", status: "REHEARSAL_BINDINGS_VERIFIED",
             execution: rehearsal.execution, attemptNonce: rehearsal.nonce, stateNamespace: config.PBOS_STATE_NAMESPACE,
-            sourceSha: config.PBOS_PLAYBOOK_SOURCE_SHA, workerImage: config.PBOS_PLAYBOOK_IMAGE,
+            sourceSha: config.PBOS_PLAYBOOK_SOURCE_SHA, workerImage: config.PBOS_PLAYBOOK_IMAGE, seedStateSha256: rehearsal.seedStateSha256,
             neonRole: config.PBOS_EXPECTED_NEON_ROLE, journalProtectionVerified: true, rehearsalQueueHeadVerified: true,
             rehearsalExecutionAuthorized: false, missionExecutionAuthorized: false
         };
@@ -614,7 +638,8 @@ export async function runProtectedMb03PlaybookCodex(
             });
         return { schema: "pbos.mb03.disposable-rehearsal-result.v1", status: "REHEARSAL_DRAFT_PUBLISHED",
             execution: rehearsal.execution, executionStartedAt: new Date(startedAt).toISOString(),
-            attemptNonce: rehearsal.nonce, writerBotId: rehearsalWriter.writerBotId, draft, workerEvidenceSha256,
+            attemptNonce: rehearsal.nonce, seedStateSha256: rehearsal.seedStateSha256,
+            writerBotId: rehearsalWriter.writerBotId, draft, workerEvidenceSha256,
             checkpointSha256, modelBindingSha256,
             stopReason: sequence.stopReason, missionExecutionAuthorized: false, certificationGranted: false };
     }

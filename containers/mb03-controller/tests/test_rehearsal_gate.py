@@ -17,12 +17,13 @@ import recovery_custodian as custody
 class RehearsalGateTest(unittest.TestCase):
     def setUp(self):
         run = "projects/pbos-genesis-staging/locations/us-west1/jobs/pbos-mb03-playbook-rehearsal/executions/pbos-mb03-playbook-rehearsal-abc"
-        self.pins = {"jobGeneration": "41", "jobSpecSha256": "a" * 64,
+        self.pins = {"jobGeneration": "41", "jobSpecSha256": "a" * 64, "brokerAdminVersion": "1",
                      "controllerEntrypoint": "a" * 64, "rehearsalControllerEntrypoint": "b" * 64}
         self.receipt = {"schema": "pbos.mb03.disposable-rehearsal.v1", "missionId": "MB03-MISSION-001",
             "status": "PASS", "execution": run, "verifiedAt": "2026-12-03T00:00:00Z",
             "executionUid": "exec-uid", "attemptNonce": "964d9946-79c8-4185-bbdf-3594d0a735b5",
             "executionStartedAt": "2026-12-02T23:58:40Z",
+            "seedStateSha256": "a" * 64,
             "expiresAt": "2026-12-04T00:00:00Z", "checks": {
                 name: {"execution": run, "evidenceSha256": "b" * 64} for name in gate.CHECKS},
             "draftHead": "a" * 40, "checkoutSha": "a" * 40, "draftCount": 1, "changedFileCount": 1,
@@ -41,11 +42,26 @@ class RehearsalGateTest(unittest.TestCase):
         self.receipt["checks"]["workerEdit"]["evidenceSha256"] = result["workerEvidenceSha256"]
         self.receipt["brokerStreamProof"] = gate.prepare_broker_stream_proof(result, execution, archive, logs, revision)
         self.receipt["checks"]["brokerStream"]["evidenceSha256"] = gate.digest(self.receipt["brokerStreamProof"])
+        retirement = gate.prepare_secret_version_retirement(run, result["attemptNonce"], execution, self.secret_exports())
+        self.receipt["secretVersionRetirementProof"] = retirement
+        self.receipt["secretVersionRetirementProofSha256"] = gate.digest(retirement)
         self.now = gate.timestamp("2026-12-03T01:00:00Z")
+
+    def ephemeral_env(self):
+        return [
+            {"name": "PBOS_REHEARSAL_WRITER_GRANT_JSON", "valueFrom": {
+                "secretKeyRef": {"name": "fixture-rehearsal-writer", "key": "4"}}},
+            {"name": "PBOS_VERCEL_SANDBOX_TOKEN", "valueFrom": {
+                "secretKeyRef": {"name": "fixture-rehearsal-vercel", "key": "2"}}},
+        ]
+
+    def secret_exports(self):
+        return [{"name": f"projects/{gate.PROJECT}/secrets/fixture-rehearsal-vercel/versions/2", "state": "DESTROYED"},
+                {"name": "projects/211508256780/secrets/fixture-rehearsal-writer/versions/4", "state": "DISABLED"}]
 
     def broker_exports(self):
         receipt = self.receipt
-        result = {key: receipt[key] for key in ("execution", "attemptNonce", "executionStartedAt")}
+        result = {key: receipt[key] for key in ("execution", "attemptNonce", "executionStartedAt", "seedStateSha256")}
         source = "b2c2259d67f30ca068f32cd1889542991f294e42"
         worker_id = "vercel-pbos-canary-01"
         binding = {"authorityId": "reviewed-authority", "fence": "97c62fe1-0b6f-4bf4-9a76-d508d1d8c5fb",
@@ -64,7 +80,9 @@ class RehearsalGateTest(unittest.TestCase):
         env = [{"name": key, "value": value} for key, value in (
             ("PBOS_MISSION_EXECUTION_APPROVED", "false"), ("PBOS_REHEARSAL_EXECUTION_APPROVED", "true"),
             ("PBOS_REHEARSAL_STORAGE_ID", result["attemptNonce"]), ("PBOS_PLAYBOOK_SOURCE_SHA", source),
+            ("PBOS_REHEARSAL_STATE_SHA256", receipt["seedStateSha256"]),
             ("PBOS_WORKER_ID", worker_id))]
+        env.extend(self.ephemeral_env())
         task = {"maxRetries": 0, "containers": [{"args": [gate.REHEARSAL_CONTROLLER_MODE], "env": env}]}
         execution = {"kind": "Execution",
                      "metadata": {"name": receipt["execution"].split("/")[-1], "namespace": "211508256780",
@@ -76,6 +94,7 @@ class RehearsalGateTest(unittest.TestCase):
         revision = receipt["observedContract"]["brokerRevision"]
         logs = [{"timestamp": f"2026-12-02T23:58:5{ordinal}Z", "insertId": f"fixture-log-{ordinal}",
                  "logName": f"projects/{gate.PROJECT}/logs/run.googleapis.com%2Fstdout",
+                 "labels": {"instanceId": "same-broker-instance"},
                  "resource": {"type": "cloud_run_revision", "labels": {"project_id": gate.PROJECT, "location": gate.REGION,
                              "service_name": gate.BROKER, "revision_name": revision, "configuration_name": gate.BROKER}},
                  "jsonPayload": {"event": gate.BROKER_STREAM_EVENT, "bindingSha256": result["modelBindingSha256"],
@@ -134,6 +153,8 @@ class RehearsalGateTest(unittest.TestCase):
             ({"timestamp": "2026-12-02T23:58:50Z"}, "out of order"),
             ({"timestamp": "invalid"}, "Malformed rehearsal evidence timestamp"),
             ({"insertId": logs[0]["insertId"]}, "Duplicate"),
+            ({"labels": {}}, "same Cloud Run instance"),
+            ({"labels": {"instanceId": "other-broker-instance"}}, "same Cloud Run instance"),
             ({"logName": f"projects/{gate.PROJECT}/logs/custom"}, "provider identity"),
             ({"jsonPayload": dict(logs[1]["jsonPayload"], responseOrdinal=True)}, "provider identity"),
             ({"jsonPayload": dict(logs[1]["jsonPayload"], responseOrdinal=1)}, "Duplicate"),
@@ -177,7 +198,8 @@ class RehearsalGateTest(unittest.TestCase):
     def test_broker_stream_proof_is_part_of_the_independently_reviewed_receipt(self):
         self.verify(self.receipt)
         for key, value in (("executionUid", "different-uid"), ("brokerRevision", gate.BROKER + "-00004-fixture"),
-                           ("attemptNonce", "5ee562e8-d436-42ea-a442-093240c21971"), ("workerEvidenceSha256", "e" * 64)):
+                           ("attemptNonce", "5ee562e8-d436-42ea-a442-093240c21971"),
+                           ("workerEvidenceSha256", "e" * 64), ("seedStateSha256", "f" * 64)):
             other = copy.deepcopy(self.receipt)
             other["brokerStreamProof"][key] = value
             other["checks"]["brokerStream"]["evidenceSha256"] = gate.digest(other["brokerStreamProof"])
@@ -189,6 +211,79 @@ class RehearsalGateTest(unittest.TestCase):
         changed["brokerStreamProof"]["events"][1]["insertId"] = "different-log"
         with self.assertRaisesRegex(gate.HandoffError, "broker stream proof"):
             self.verify(changed)
+        changed["brokerStreamProof"]["events"][1]["instanceId"] = "different-instance"
+        changed["checks"]["brokerStream"]["evidenceSha256"] = gate.digest(changed["brokerStreamProof"])
+        with self.assertRaisesRegex(gate.HandoffError, "same Cloud Run instance"):
+            self.verify(changed)
+
+    def test_secret_version_retirement_requires_exact_consumed_numbered_refs(self):
+        result, execution, _, _, _ = self.broker_exports()
+        exports = self.secret_exports()
+        normalize = lambda items: gate.prepare_secret_version_retirement(
+            result["execution"], result["attemptNonce"], execution, items)
+        proof = normalize(exports)
+        self.assertEqual(proof, self.receipt["secretVersionRetirementProof"])
+        self.assertEqual([version["state"] for version in proof["versions"]], ["DISABLED", "DESTROYED"])
+        for changed, reason in (
+            (exports[:1], "one export"),
+            ([exports[0], exports[0]], "duplicated"),
+            ([exports[0], dict(exports[1], name=exports[1]["name"].replace("versions/4", "versions/5"))], "differs"),
+            ([exports[0], dict(exports[1], state="ENABLED")], "remains available"),
+            ([exports[0], dict(exports[1], name=exports[1]["name"].replace("211508256780", "other-project"))], "numbered staging"),
+        ):
+            with self.subTest(changed=changed), self.assertRaisesRegex(gate.HandoffError, reason):
+                normalize(changed)
+        container, = execution["spec"]["template"]["spec"]["containers"]
+        vercel, writer = container["env"][-1], container["env"][-2]
+        for override in (
+            {"name": vercel["name"], "value": "fixture-only"},
+            dict(vercel, valueFrom={"secretKeyRef": {"name": "fixture-rehearsal-vercel", "key": "latest"}}),
+        ):
+            with (self.subTest(override=override),
+                  patch.dict(container, env=container["env"][:-1] + [override]),
+                  self.assertRaisesRegex(gate.HandoffError, vercel["name"])):
+                normalize(exports)
+        with patch.dict(container, env=container["env"] + [writer]), self.assertRaisesRegex(gate.HandoffError, writer["name"]):
+            normalize(exports)
+        reference = vercel["valueFrom"]["secretKeyRef"]
+        with patch.dict(reference, name="vercel-alias"):
+            for project in ("211508256780", gate.PROJECT, "other-project"):
+                annotations = {"run.googleapis.com/secrets": f"vercel-alias:projects/{project}/secrets/fixture-rehearsal-vercel"}
+                with self.subTest(project=project), patch.dict(execution["metadata"], annotations=annotations):
+                    if project == "other-project":
+                        with self.assertRaisesRegex(gate.HandoffError, "numbered staging"):
+                            normalize(exports)
+                    else:
+                        self.assertEqual(normalize(exports), proof)
+
+    def test_secret_version_retirement_proof_is_bound_to_the_reviewed_execution(self):
+        self.verify(self.receipt)
+        missing = {key: value for key, value in self.receipt.items() if key != "secretVersionRetirementProof"}
+        with self.assertRaisesRegex(gate.HandoffError, "retirement proof"):
+            self.verify(missing)
+        altered = copy.deepcopy(self.receipt)
+        proof = altered["secretVersionRetirementProof"]
+        proof["versions"][0]["state"] = "DESTROYED"
+        with self.assertRaisesRegex(gate.HandoffError, "retirement proof"):
+            self.verify(altered)
+        proof["executionUid"] = "unrelated-execution"
+        altered["secretVersionRetirementProofSha256"] = gate.digest(proof)
+        with self.assertRaisesRegex(gate.HandoffError, "retirement proof"):
+            self.verify(altered)
+
+    def test_secret_version_retirement_cli_prepares_proof_without_claiming_token_revocation(self):
+        result, execution, _, _, _ = self.broker_exports()
+        with tempfile.TemporaryDirectory() as temp:
+            args = [sys.executable, str(Path(gate.__file__)), "verify-secret-version-retirement",
+                    "--execution", result["execution"], "--attempt-nonce", result["attemptNonce"]]
+            for name, content in (("execution-export", execution), ("secret-version-exports", self.secret_exports())):
+                path = Path(temp) / (name + ".json")
+                path.write_text(json.dumps(content), encoding="utf-8")
+                args.extend(("--" + name, str(path)))
+            completed = subprocess.run(args, check=True, capture_output=True, text=True, timeout=5)
+        self.assertEqual(json.loads(completed.stdout), {"status": "SECRET_VERSION_RETIREMENT_EVIDENCE_PREPARED",
+            "proof": self.receipt["secretVersionRetirementProof"], "proofSha256": self.receipt["secretVersionRetirementProofSha256"],
+            "independentReviewRequired": True, "missionExecutionAuthorized": False})
 
     def test_broker_stream_cli_prepares_local_evidence_without_approval(self):
         result, execution, archive, logs, revision = self.broker_exports()
@@ -210,28 +305,41 @@ class RehearsalGateTest(unittest.TestCase):
 
     def test_deployment_requires_unambiguous_literal_controller_and_broker_pins(self):
         pins = {"PBOS_PLAYBOOK_IMAGE": "worker-image", "PBOS_CODEX_BINARY_SHA256": "a" * 64,
-                "PBOS_WORKER_MODEL": "gpt-4.1-mini", "PBOS_MODEL_ORIGIN": "https://broker.example.test",
+                "PBOS_WORKER_MODEL": "gpt-4.1-mini",
+                **{gate.CONTROLLER_ENV_PINS[field]: origin for field, origin in gate.BROKER_ORIGINS.items()},
                 "PBOS_VERCEL_SANDBOX_PROJECT_ID": "prj_fixture", "PBOS_VERCEL_SANDBOX_TEAM_ID": "team_fixture"}
         controller = {"command": ["/entry"], "args": ["controller", "--recover-plan-ready"], "image": "controller-image",
                       "env": [{"name": k, "value": v} for k, v in pins.items()] + [{"name": "PBOS_PLAYBOOK_SOURCE_SHA",
                                "value": "b2c2259d67f30ca068f32cd1889542991f294e42"}]}
+        admin_secret = "mb03-model-broker-admin-credential"
+        admin_key = {"name": admin_secret, "key": "1"}
+        controller["env"].append({"name": "PBOS_MODEL_ADMIN_CREDENTIAL", "valueFrom": {"secretKeyRef": admin_key}})
         upstream = {"name": "PBOS_MODEL_UPSTREAM_KEY_FILE", "value": "/keys/upstream"}
+        admin = {"name": "PBOS_MODEL_BROKER_ADMIN_FILE", "value": "/admin/key"}
         model = {"name": "PBOS_WORKER_MODEL", "value": pins["PBOS_WORKER_MODEL"]}
-        broker = {"env": [upstream, model], "volumeMounts": [{"name": "keys", "mountPath": "/keys"}]}
+        origin_names = [gate.CONTROLLER_ENV_PINS[field] for field in gate.BROKER_ORIGINS]
+        broker = {"env": [upstream, admin, model, *({"name": name, "value": pins[name]} for name in origin_names)],
+                  "volumeMounts": [{"name": "keys", "mountPath": "/keys"}, {"name": "admin", "mountPath": "/admin"}]}
         ready = [{"type": "Ready", "status": "True"}]
         running = {"observedGeneration": 1, "conditions": ready}
-        revision = "broker-00001"
+        revision = gate.BROKER + "-00001-fixture"
         task = {"containers": [controller], "serviceAccountName": "controller-account"}
         resources = {
             ("jobs", gate.JOB): {"metadata": {"uid": "controller-uid", "generation": 1}, "status": running,
                                  "spec": {"template": {"spec": {"template": {"spec": task}}}}},
             ("services", gate.BROKER): {"metadata": {"uid": "broker-uid", "generation": 1},
                                         "status": {**running, "traffic": [{"percent": 100, "revisionName": revision}]}},
-            ("revisions", revision): {"metadata": {"name": revision}, "status": {"imageDigest": "broker-image", "conditions": ready},
+            ("revisions", revision): {"metadata": {"name": revision, "annotations": {"autoscaling.knative.dev/maxScale": "1"}},
+                                      "status": {"imageDigest": "broker-image", "conditions": ready},
                                       "spec": {"serviceAccountName": "broker-account", "containers": [broker], "volumes": [
                                           {"name": "keys", "secret": {"secretName": "mb03-model-upstream-api-key",
-                                                                     "items": [{"key": "3", "path": "upstream"}]}}]}},
+                                                                     "items": [{"key": "3", "path": "upstream"}]}},
+                                          {"name": "admin", "secret": {"secretName": admin_secret,
+                                                                      "items": [{"key": "1", "path": "key"}]}}]}},
         }
+        for (key, name), resource in resources.items():
+            resource["kind"] = {"jobs": "Job", "services": "Service", "revisions": "Revision"}[key]
+            resource["metadata"].update(name=name, namespace="211508256780", labels={"cloud.googleapis.com/location": gate.REGION})
         read = lambda kind, name: resources[kind, name]
         with patch.object(gate, "storage_bindings", return_value={}), patch.object(gate, "verify_write_routes"):
             deployed = gate.deployment("--terminal-successor", read)
@@ -241,8 +349,12 @@ class RehearsalGateTest(unittest.TestCase):
             self.assertEqual(deployed["workerImage"], pins["PBOS_PLAYBOOK_IMAGE"])
             self.assertEqual(deployed["model"], model["value"])
             self.assertEqual(deployed["upstreamVersion"], "3")
+            self.assertEqual(deployed["brokerAdminVersion"], "1")
+            self.assertEqual(deployed["modelAdminOrigin"], gate.BROKER_ORIGINS["modelAdminOrigin"])
+            self.assertEqual(deployed["brokerScalingSha256"], gate.broker_scaling_pin(read("services", gate.BROKER), read("revisions", revision)))
             controller_names = [*pins, "PBOS_PLAYBOOK_SOURCE_SHA"]
-            for container, name in [(controller, name) for name in controller_names] + [(broker, upstream["name"]), (broker, model["name"])]:
+            broker_names = [upstream["name"], admin["name"], model["name"], *origin_names]
+            for container, name in [(controller, name) for name in controller_names] + [(broker, name) for name in broker_names]:
                 original = next(entry for entry in container["env"] if entry["name"] == name)
                 remaining = [entry for entry in container["env"] if entry["name"] != name]
                 for invalid in ([], [dict(original, value="different"), original], [original, original],
@@ -251,6 +363,54 @@ class RehearsalGateTest(unittest.TestCase):
                     with self.subTest(name=name, invalid=invalid), patch.dict(container, env=remaining + invalid), \
                             self.assertRaisesRegex(gate.HandoffError, name):
                         gate.deployment("--terminal-successor", read)
+            for name in origin_names:
+                other = [dict(entry, value="https://other.example.test") if entry["name"] == name else entry for entry in broker["env"]]
+                with self.subTest(origin=name), patch.dict(broker, env=other), self.assertRaisesRegex(gate.HandoffError, "reviewed .*Origin"):
+                    gate.deployment("--terminal-successor", read)
+            for wrong_version in ("2", "latest"):
+                with patch.dict(admin_key, key=wrong_version), self.assertRaisesRegex(gate.HandoffError, "different numbered secret"):
+                    gate.deployment("--terminal-successor", read)
+
+        controller["env"].append({"name": "PBOS_DISPATCH_JOURNAL_BUCKET", "value": "pbos-genesis-staging-mb03-dispatch-journal"})
+        controller["volumeMounts"] = [{"name": "state", "mountPath": "/var/lib/pbos-missions"},
+                                      {"name": "evidence", "mountPath": "/var/lib/pbos-evidence"}]
+        task["volumes"] = [{"name": name, "csi": {"driver": "gcsfuse.run.googleapis.com", "volumeAttributes": {
+            "bucketName": "pbos-genesis-staging-mb03-execution-state", "mountOptions": "only-dir=" + prefix}}}
+            for name, prefix in (("state", "synthetic"), ("evidence", "synthetic/evidence"))]
+        exports = (read("jobs", gate.JOB), read("services", gate.BROKER), read("revisions", revision))
+        with tempfile.TemporaryDirectory() as temp:
+            args = [sys.executable, str(Path(gate.__file__)), "verify-deployment-exports", "--controller-mode", "terminal-successor"]
+            for name, resource in zip(("controller-job", "broker-service", "broker-revision-export"), exports):
+                path = Path(temp) / (name + ".json")
+                path.write_text(json.dumps(resource), encoding="utf-8")
+                args.extend(("--" + name, str(path)))
+            result = subprocess.run(args, check=True, capture_output=True, timeout=10, text=True)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["status"], "REHEARSAL_DEPLOYMENT_EXPORTS_VERIFIED")
+        self.assertFalse(report["missionExecutionAuthorized"])
+        self.assertEqual(report["plannedDeployment"]["brokerScalingSha256"], deployed["brokerScalingSha256"])
+        with patch.dict(exports[2]["spec"]["volumes"][0]["secret"]["items"][0], key="2"), \
+                self.assertRaisesRegex(gate.HandoffError, "Unreviewed upstream secret version"):
+            gate.verify_deployment_exports("--terminal-successor", *exports)
+
+    def test_model_broker_scaling_checks_active_revision_and_mutable_service_settings(self):
+        def pin(service, active):
+            return gate.broker_scaling_pin({"metadata": {"annotations": service}, "spec": {"template": {
+                "metadata": {"annotations": {"autoscaling.knative.dev/maxScale": "1"}}}}},
+                {"metadata": {"annotations": active}})
+
+        revision_limit = {"autoscaling.knative.dev/maxScale": "1"}
+        service_limit = {"run.googleapis.com/maxScale": "1"}
+        manual = {"run.googleapis.com/scalingMode": "manual", "run.googleapis.com/manualInstanceCount": "1"}
+        pins = [pin({}, revision_limit), pin(service_limit, {}), pin(manual, {})]
+        self.assertEqual(len(set(pins)), 3)
+        for service, active in (({}, {}), ({"run.googleapis.com/maxScale": "3"}, {}),
+                                (dict(manual, **{"run.googleapis.com/manualInstanceCount": "2"}), revision_limit),
+                                (dict(manual, **{"run.googleapis.com/manualInstanceCount": "0"}), revision_limit)):
+            with self.subTest(service=service, active=active), self.assertRaisesRegex(gate.HandoffError, "one configured serving instance"):
+                pin(service, active)
+        with self.assertRaisesRegex(gate.HandoffError, "Malformed"):
+            pin(service_limit, {"autoscaling.knative.dev/maxScale": "invalid"})
 
     def test_transcript_cannot_relabel_an_unexercised_path(self):
         for field in gate.PATH_PINS:
@@ -446,13 +606,16 @@ class RehearsalGateTest(unittest.TestCase):
             "mediaType": "application/vnd.oci.image.manifest.v1+json"}]}).encode()
         repository = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:"
         container = {"command": ["/entry"], "args": ["controller", "--disposable-rehearsal"], "image": repository + "f" * 64,
-                     "env": [{"name": e, "value": "fixture"} for e in ("PBOS_PLAYBOOK_IMAGE", "PBOS_CODEX_BINARY_SHA256",
-                         "PBOS_WORKER_MODEL", "PBOS_MODEL_ORIGIN", "PBOS_VERCEL_SANDBOX_TEAM_ID", "PBOS_VERCEL_SANDBOX_PROJECT_ID")]}
+                     "env": [{"name": name, "value": self.receipt["observedContract"][field]}
+                             for field, name in gate.CONTROLLER_ENV_PINS.items()]}
         receipt = copy.deepcopy(self.receipt)
         nonce = "964d9946-79c8-4185-bbdf-3594d0a735b5"
         execution_disabled = {"name":"PBOS_MISSION_EXECUTION_APPROVED", "value":"false"}
         rehearsal_enabled = {"name":"PBOS_REHEARSAL_EXECUTION_APPROVED", "value":"true"}
-        container["env"].extend((execution_disabled, rehearsal_enabled))
+        seed_state = {"name": "PBOS_REHEARSAL_STATE_SHA256", "value": receipt["seedStateSha256"]}
+        broker_admin_key = {"name": gate.BROKER_ADMIN_SECRET, "key": "1"}
+        broker_admin = {"name": "PBOS_MODEL_ADMIN_CREDENTIAL", "valueFrom": {"secretKeyRef": broker_admin_key}}
+        container["env"].extend((execution_disabled, rehearsal_enabled, seed_state, broker_admin, *self.ephemeral_env()))
         receipt.update(attemptNonce=nonce, executionUid="exec-uid", executionJobUid="rehearsal-uid", executionJobGeneration="2",
                        executionStartedAt="2026-12-02T23:58:40Z", controllerIndexBase64=base64.b64encode(index).decode())
         receipt["plannedDeployment"]["jobUid"] = "mission-uid"
@@ -505,6 +668,13 @@ class RehearsalGateTest(unittest.TestCase):
         container["env"].append(source_env)
         gate.verify_execution(receipt, lookup)
         lookup.assert_called_once_with("pbos-mb03-playbook-rehearsal-abc")
+        with patch.dict(broker_admin_key, key="2"), self.assertRaisesRegex(gate.HandoffError, "different numbered secret"):
+            gate.verify_execution(receipt, lookup)
+        with patch.dict(seed_state, value="f" * 64), self.assertRaisesRegex(gate.HandoffError, "seed state digest"):
+            gate.verify_execution(receipt, lookup)
+        writer = next(e["valueFrom"]["secretKeyRef"] for e in container["env"] if e["name"] == "PBOS_REHEARSAL_WRITER_GRANT_JSON")
+        with patch.dict(writer, key="5"), self.assertRaisesRegex(gate.HandoffError, "does not match the executed credential versions"):
+            gate.verify_execution(receipt, lookup)
         with patch.dict(receipt["brokerStreamProof"], executionCompletedAt="2026-12-02T23:59:01Z"), \
                 self.assertRaisesRegex(gate.HandoffError, "provider execution completion"):
             gate.verify_execution(receipt, lookup)
