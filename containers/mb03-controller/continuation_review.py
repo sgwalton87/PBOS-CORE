@@ -79,11 +79,15 @@ def inspect(read=old.gh, storage=old.pinned, gcp=old.cloud, logs=old.boot_logs, 
     job = json.loads(gcp("run", "jobs", "describe", old.JOB, "--region=us-west1", "--format=json"))
     meta, status = job["metadata"], job["status"]
     old.check(meta["uid"] == h.promotion["UID"] and meta["name"] == old.JOB and meta["namespace"] == "211508256780"
-              and status["executionCount"] == 33 and status["latestCreatedExecution"]["name"] == EXECUTION
-              and status["latestCreatedExecution"]["completionStatus"] == "EXECUTION_FAILED"
               and int(meta["generation"]) == int(status["observedGeneration"])
               and [v["status"] for v in status["conditions"] if v["type"] == "Ready"] == ["True"],
               "controller and latest execution")
+    count = status["executionCount"]
+    latest = status["latestCreatedExecution"]["name"]
+    old.check(count == 33 and latest == EXECUTION,
+              f"controller history: expected 33 executions, latest {EXECUTION}; observed {count}, latest {latest}")
+    old.check(status["latestCreatedExecution"].get("completionStatus") == "EXECUTION_FAILED",
+              "controller latest execution completion status")
     if deployed_job_check is None:
         old.check(int(meta["generation"]) == 39 and h.promotion["container"](job["spec"])["image"] == IMAGE,
                   "pre-rollout image and generation")

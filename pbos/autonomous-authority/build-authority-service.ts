@@ -29,7 +29,10 @@ export class BuildAuthorityService {
         if (!request.issuanceApprovalId || !request.issuedBy) {
             throw new Error("Build authority requires explicit Genesis issuance approval.");
         }
-        if (request.durationMinutes <= 0) throw new Error("Build grant duration must be positive.");
+        const expiresAt = new Date(now.getTime() + request.durationMinutes * 60_000);
+        if (!Number.isFinite(expiresAt.getTime()) || !(expiresAt > now)) {
+            throw new Error("Build grant duration must yield a valid future expiry.");
+        }
         if (request.allowedActions.length === 0) throw new Error("Build grant requires at least one allowed action.");
         const grant: AutonomousBuildGrant = {
             grantId: randomUUID(),
@@ -43,7 +46,7 @@ export class BuildAuthorityService {
             issuedBy: request.issuedBy,
             issuanceApprovalId: request.issuanceApprovalId,
             issuedAt: now,
-            expiresAt: new Date(now.getTime() + request.durationMinutes * 60_000)
+            expiresAt
         };
         this.grants.register(grant);
         return grant;
@@ -70,18 +73,22 @@ export class BuildAuthorityService {
     }
 
     private evaluate(grant: AutonomousBuildGrant | undefined, request: BuildAuthorityRequest): BuildAuthorityDecision {
+        const decidedAt = new Date();
         const deny = (reason: string): BuildAuthorityDecision => ({
             decisionId: randomUUID(), grantId: request.grantId, action: request.action,
-            allowed: false, reason, explicitApprovalId: request.explicitApprovalId, decidedAt: new Date()
+            allowed: false, reason, explicitApprovalId: request.explicitApprovalId, decidedAt
         });
         const allow = (reason: string): BuildAuthorityDecision => ({
             decisionId: randomUUID(), grantId: request.grantId, action: request.action,
-            allowed: true, reason, explicitApprovalId: request.explicitApprovalId, decidedAt: new Date()
+            allowed: true, reason, explicitApprovalId: request.explicitApprovalId, decidedAt
         });
 
         if (!grant) return deny("Build grant not found.");
         if (grant.revokedAt) return deny("Build grant has been revoked.");
-        if (grant.expiresAt <= request.requestedAt) return deny("Build grant has expired.");
+        if (!(grant.expiresAt > decidedAt && grant.expiresAt > request.requestedAt)) return deny("Build grant has expired or has an invalid time window.");
+        if (!(grant.issuedAt <= request.requestedAt && request.requestedAt <= decidedAt)) {
+            return deny("Build request falls outside the active grant window.");
+        }
         if (grant.systemId !== request.systemId || grant.repository !== request.repository) return deny("Build request exceeds its system or repository boundary.");
         if (!this.matchesBranch(grant.branchPattern, request.branch)) return deny("Build request exceeds its branch boundary.");
         if (grant.deniedActions.includes(request.action) || !grant.allowedActions.includes(request.action)) return deny("Build action is outside the delegated scope.");

@@ -8,8 +8,9 @@ import { ApplicationAcceptanceEvidence, FunctionalAcceptancePlan, GovernedMissio
 
 const runtime = (clock = new Date("2026-08-05T00:00:00.000Z")) => {
     let now = clock;
-    const state = new GenesisStateRepository(join(mkdtempSync(join(tmpdir(), "pbos-production-")), "state.json"));
-    return { state, runtime: new ProductionRuntimeService(state, 30_000, () => now), advance: (milliseconds: number) => {
+    const path = join(mkdtempSync(join(tmpdir(), "pbos-production-")), "state.json");
+    const state = new GenesisStateRepository(path);
+    return { path, state, runtime: new ProductionRuntimeService(state, 30_000, () => now), advance: (milliseconds: number) => {
         now = new Date(now.getTime() + milliseconds);
     } };
 };
@@ -41,6 +42,21 @@ describe("canonical PBOS production runtime", () => {
         expect(fixture.state.productionEvents(run.runId).map(event => event.sequence)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
         expect(fixture.state.executionLeases().at(-1)?.status).toBe("RELEASED");
         expect(fixture.runtime.snapshot().status).toBe("IDLE");
+    });
+
+    it("reports queue holds by exact system and run on a fresh runtime", () => {
+        const fixture = runtime();
+        const run = fixture.runtime.begin(input);
+        const item = { missionId: "fixture-1", systemId: input.systemId, title: input.mission, dependencies: [],
+            status: "BLOCKED" as const, rationale: "waiting", approvalRequired: true, evidenceIds: [],
+            blockedRunId: run.runId, executionBlocker: "Missing checkpoint" };
+        fixture.state.saveMissionQueue([item, { ...item, missionId: "fixture-2", blockedRunId: "missing" }], input.systemId);
+        const snapshot = new ProductionRuntimeService(new GenesisStateRepository(fixture.path)).snapshot();
+        expect(snapshot.nextMission).toBeUndefined();
+        expect(snapshot.queueHolds).toEqual([
+            { missionId: item.missionId, systemId: item.systemId, runId: run.runId, operatorId: input.actorId, reason: "Missing checkpoint" },
+            { missionId: "fixture-2", systemId: item.systemId, runId: "missing", operatorId: undefined, reason: "Missing checkpoint" }
+        ]);
     });
 
     it("rejects duplicate execution and classifies expired leases for recovery", () => {
@@ -181,6 +197,11 @@ describe("canonical PBOS production runtime", () => {
         expect(() => fixture.runtime.recoverBlockedValidation(run.runId, "validation-1", input.commit))
             .toThrow("verified operator approval");
 
+        const reopened = new ProductionRuntimeService(new GenesisStateRepository(fixture.path));
+        expect(reopened.repairBudget(run.runId)).toEqual({ attempts: 5, limit: 5, remaining: 0 });
+        expect(() => reopened.recoverBlockedValidation(run.runId, "validation-1", input.commit))
+            .toThrow("verified operator approval");
+        expect(reopened.run(run.runId)).toMatchObject({ status: "BLOCKED", actorId: input.actorId });
         const authority = new ProductionRecoveryAuthority(fixture.state, fixture.runtime);
         const epoch = authority.request(run.runId);
         expect(epoch).toMatchObject({ epochNumber: 1, runId: run.runId, missionId: "scholar-journey",
