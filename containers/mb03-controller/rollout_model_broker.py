@@ -17,6 +17,8 @@ PREVIOUS = NAME + "-00001-xxc"
 PACKAGE = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-staging/mb03-model-broker"
 OLD = PACKAGE + "@sha256:f3d4813822d729e2915f773b35e80d17879c87883e71e3f6b91b4b50d34dd7d1"
 IMAGE = PACKAGE + "@sha256:5c4e8b2092cf7cc26e431a0311bd213c0629c78bd5b6cf03d82420822275f6f2"
+INDEX = HERE.parents[1] / "infra/mb03/model-broker-c5cb905.index.json"
+readiness = runpy.run_path(str(HERE / "verify-existing-readiness.py"))
 BASE_SPEC = "9a23064b9224578dea9d6eb65d66a041a8272a0c26b8c325a634954b04ea361b"
 
 
@@ -71,6 +73,8 @@ def check_settings(service, expected):
 
 
 def rollout(request, apply=False, pause=time.sleep):
+    # Verify the index bytes and unique runtime child before any write.
+    runtime_image = readiness["execution_image"](IMAGE, INDEX)
     original = request("GET", SERVICE)
     candidate = manifest(original)
     prior = request("GET", BASE + "/revisions/" + PREVIOUS)
@@ -97,7 +101,7 @@ def rollout(request, apply=False, pause=time.sleep):
                 require(name != PREVIOUS, "Old revision is still serving")
                 check_settings(current, candidate)
                 revision = request("GET", BASE + "/revisions/" + name)
-                require(revision["metadata"]["name"] == name and revision["status"]["imageDigest"] == IMAGE
+                require(revision["metadata"]["name"] == name and revision["status"]["imageDigest"] == runtime_image
                         and [c["status"] for c in revision["status"]["conditions"] if c["type"] == "Ready"] == ["True"],
                         "Serving revision readiness or digest mismatch")
                 # Cloud Run may normalize image names and add container defaults on revisions.
@@ -108,7 +112,8 @@ def rollout(request, apply=False, pause=time.sleep):
                         and len(actual["containers"]) == 1 and all(
                             actual["containers"][0].get(k) == expected["containers"][0][k]
                             for k in ("env", "volumeMounts")), "Serving revision identity, environment or mounts differ")
-                return {"generation": 2, "servingRevision": name, "percent": 100, "image": IMAGE, "upstreamVersion": 3}
+                return {"generation": 2, "servingRevision": name, "percent": 100, "image": IMAGE,
+                        "servingImage": runtime_image, "upstreamVersion": 3}
         pause(4)
     raise ValueError("Rollout unconfirmed. Reconcile the existing service before further action.")
 
@@ -117,5 +122,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
-    cloud = runpy.run_path(str(HERE / "verify-existing-readiness.py"))["cloud_request"]
+    cloud = readiness["cloud_request"]
     print(json.dumps(rollout(cloud, args.apply), indent=2))
