@@ -63,8 +63,17 @@ export async function verifyHostedNeonRehearsalReadiness(
         OR NOT has_table_privilege(current_user, to_regclass('pbos_runner.' || p.name), p.privilege)
         OR has_table_privilege(current_user, to_regclass('pbos_runner.' || p.name), p.privilege || ' WITH GRANT OPTION')
         OR has_table_privilege(current_user, to_regclass('pbos_runner.' || p.name), 'DELETE,TRUNCATE,TRIGGER'))
+    AND NOT EXISTS (SELECT 1 FROM (SELECT DISTINCT name FROM runtime_permissions) AS t
+      WHERE has_any_column_privilege(current_user, to_regclass('pbos_runner.' || t.name),
+        'REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
+    -- ON CONFLICT needs SELECT on nonce alone. Check effective privileges on every other column,
+    -- including grants inherited from table ACLs or role membership.
+    AND NOT EXISTS (SELECT 1 FROM pg_attribute AS a
+      WHERE a.attrelid = to_regclass('pbos_runner.mission_approval_nonce') AND a.attnum > 0
+        AND NOT a.attisdropped AND a.attname <> 'nonce'
+        AND has_column_privilege(current_user, a.attrelid, a.attnum, 'SELECT'))
     AND has_column_privilege(current_user, to_regclass('pbos_runner.mission_approval_nonce'), 'nonce', 'SELECT')
-    AND NOT has_any_column_privilege(current_user, to_regclass('pbos_runner.mission_approval_nonce'), 'UPDATE,SELECT WITH GRANT OPTION')
+    AND NOT has_any_column_privilege(current_user, to_regclass('pbos_runner.mission_approval_nonce'), 'UPDATE')
     AND NOT EXISTS (SELECT 1 FROM protected_tables AS t
       WHERE has_any_column_privilege(current_user, to_regclass('pbos_runner.' || t.name), 'SELECT,INSERT,UPDATE,REFERENCES')
          OR has_table_privilege(current_user, to_regclass('pbos_runner.' || t.name), 'DELETE,TRUNCATE,TRIGGER'))

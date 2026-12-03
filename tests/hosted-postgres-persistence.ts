@@ -66,6 +66,22 @@ async function main() {
         assert.equal(await verifyHostedNeonRehearsalReadiness(db, database, role), false);
         assert.equal(await verifyHostedNeonRehearsalReadiness(readOnlyDb, database, "pbos_mb03_staging_executor"), false);
 
+        // Extra table or column grants must stop admission even if the reviewed grants still exist.
+        for (const permission of ["SELECT ON pbos_runner.mission_approval_nonce",
+            "SELECT (mission_id) ON pbos_runner.mission_approval_nonce",
+            "REFERENCES (nonce) ON pbos_runner.mission_approval_nonce"]) {
+            await admin(`GRANT ${permission} TO ${role};`);
+            assert.equal(await ready(), false, permission);
+            await admin(`REVOKE ${permission} FROM ${role};`);
+            // PostgreSQL can revoke matching column ACLs together with a table grant.
+            await admin(`GRANT SELECT (nonce) ON pbos_runner.mission_approval_nonce TO ${role};`);
+            assert.equal(await ready(), true);
+        }
+        await admin(`GRANT UPDATE (state_version) ON pbos_runner.mission_checkpoint TO ${role} WITH GRANT OPTION;`);
+        assert.equal(await ready(), false, "column grant option on checkpoint");
+        await admin(`REVOKE GRANT OPTION FOR UPDATE (state_version) ON pbos_runner.mission_checkpoint FROM ${role};`);
+        assert.equal(await ready(), true);
+
         const routeId = randomUUID();
         const namespace = "mb03-rehearsal-" + routeId;
         const statePin = "a".repeat(64);
