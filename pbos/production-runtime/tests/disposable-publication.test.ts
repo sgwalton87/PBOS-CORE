@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { HostedExecutionLease } from "../hosted-approved-mission";
 import { GitHubAppPlaybookPrApi } from "../github-app-playbook-pr-api";
@@ -9,19 +9,8 @@ import { encodeRetainedEvidence } from "../../master-builder/remote-evidence-arc
 import { createRemotePlaybookMission } from "../../master-builder/playbook-remote-mission";
 import { REMOTE_PROVISION_DOMAIN, REMOTE_RETURN_DOMAIN, REMOTE_DISPOSAL_DOMAIN } from "../../master-builder/trusted-remote-worker";
 
-const repo = { full_name: rehearsalRepository, id: 1481857849 };
-const branch = "pbos/mission-MB03-MISSION-001";
-const path = "docs/pbos-missions/MB03-MISSION-001.md";
-const head = "c".repeat(40);
-const until = () => new Date(Date.now() + 60_000).toISOString();
-const output = {
-    content: "# Disposable MB-03 worker edit verified\n",
-    execution: "projects/pbos-genesis-staging/locations/us-west1/jobs/pbos-mb03-playbook-rehearsal/executions/pbos-mb03-playbook-rehearsal-fixture",
-    writerBotId: 123
-};
-const blob = createHash("sha1").update(`blob ${Buffer.byteLength(output.content)}\0${output.content}`).digest("hex");
-const grant = () => JSON.stringify({ token: "fixture", expires_at: new Date(Date.now() + 120_000).toISOString(),
-    repositories: [repo], permissions: { contents: "write", pull_requests: "write", metadata: "read" } });
+import { branch, grant, head, output, path, provider, repo, until } from "./fixtures/disposable-publication-provider";
+
 const lease = { resource: `pbos:mission:${rehearsalRepository}:MB03-MISSION-001`, ownerId: "fixture", fencingToken: 1n };
 
 // Synthetic provider signatures over the same checkpoint and archive format produced by the hosted worker.
@@ -49,60 +38,6 @@ function workerResult(source = "b2c2259d67f30ca068f32cd1889542991f294e42") {
     const context = {binding, trust, execution: output.execution, executionStartedAt: now - 8000, executionAttemptNonce: mission.attemptId,
         writerBotId: output.writerBotId, checkpointSha256: evidenceDigest(checkpoint)};
     return {record, evidence, archive, checkpoint, context};
-}
-
-function provider(loseCreateResponse = true) {
-    let tip: string | undefined;
-    let body: string | undefined;
-    const writes: string[] = [];
-    const draft = () => ({number: 7, html_url: `https://github.com/${rehearsalRepository}/pull/7`,
-        head: {ref: branch, sha: head, repo}, base: {ref: "main", sha: rehearsalBase, repo},
-        draft: true, state: "open", body, user: {type: "Bot", id: 123}});
-    const request: typeof fetch = async (url, options) => {
-        const u = new URL(String(url));
-        expect(u.origin).toBe("https://api.github.com");
-        const method = options?.method ?? "GET";
-        const input = options?.body && JSON.parse(String(options.body));
-        if (method !== "GET") writes.push(method + " " + u.pathname);
-        if (u.pathname === "/installation/repositories") return Response.json({ total_count: 1, repositories: [repo] });
-        if (u.pathname === "/graphql") {
-            const commit = input.variables.input;
-            expect(commit.branch).toEqual({repositoryNameWithOwner: rehearsalRepository, branchName: branch});
-            expect(commit.expectedHeadOid).toBe(tip);
-            expect(commit.fileChanges.additions).toEqual([{path, contents: Buffer.from(output.content).toString("base64")}]);
-            tip = head;
-            return Response.json({data: {createCommitOnBranch: {commit: {oid: head}}}});
-        }
-        const root = "/repos/" + rehearsalRepository;
-        expect(u.pathname.startsWith(root + "/")).toBe(true);
-        const api = u.pathname.slice(root.length);
-        if (api === "/git/ref/heads/main") return Response.json({object: {sha: rehearsalBase}});
-        if (api === "/git/ref/heads/" + branch) return tip ? Response.json({object: {sha: tip}}) : new Response(null,{status: 404});
-        if (api.startsWith("/git/trees/")) return Response.json({truncated: false, tree: [{
-            path, type: "blob", mode: "100644", sha: api.endsWith(rehearsalBase) ? "7e046b0a3b1526a8a683eef2e3a9991c40325094" : blob
-        }]});
-        if (api === "/git/commits/" + head) return Response.json({sha: head, tree: {sha: "02f46083edff6ae70e76b913b5f8b41cc6aaf7e8"}});
-        if (api === "/commits/" + head) return Response.json({sha: head, parents: [{sha: rehearsalBase}],
-            files: [{filename: path, sha: blob, status: "modified"}]});
-        if (api === "/contents/" + path) return Response.json({encoding: "base64",content: Buffer.from(output.content).toString("base64")});
-        if (api === "/git/refs" && method === "POST") {
-            expect(input).toEqual({ref: "refs/heads/" + branch, sha: rehearsalBase});
-            tip = rehearsalBase;
-            return Response.json({});
-        }
-        if (api === "/pulls" && method === "POST") {
-            expect(input).toMatchObject({head: branch, base: "main", draft: true});
-            body = input.body;
-            if (loseCreateResponse) throw Error("fixture lost create acknowledgment");
-            return Response.json(draft(), {status: 201});
-        }
-        if (api === "/pulls" && method === "GET") {
-            expect(u.searchParams.get("state")).toBe("all");
-            return Response.json(body ? [draft()] : []);
-        }
-        throw Error("Unexpected fixture operation " + method + " " + api);
-    };
-    return {request, writes};
 }
 
 // The issuing host checks its original worker lease. GitHub uses a separate repository row.
@@ -230,6 +165,37 @@ describe("isolated Mission 001 publication", () => {
         expect(writes).toEqual(["POST /repos/" + rehearsalRepository + "/git/refs", "POST /graphql",
             "POST /repos/" + rehearsalRepository + "/pulls"]);
     });
+
+    it.each(["main moves", "head moves", "draft disappears", "draft changes"] as const)(
+        "refuses read-only reconciliation when %s during the draft content read", async drift => {
+            const { request, writes } = provider(false);
+            const { context, checkpoint, archive } = workerResult();
+            await runWithFixtureLeases(grant(), until(), lease, async () => true,
+                context, checkpoint, archive, "publish", request);
+            const originalWrites = [...writes];
+            let contentRead = false;
+            const changed: typeof fetch = async (url, options) => {
+                const endpoint = new URL(String(url)).pathname;
+                if (contentRead) {
+                    if (drift === "main moves" && endpoint.endsWith("/git/ref/heads/main") ||
+                        drift === "head moves" && endpoint.endsWith("/git/ref/heads/" + branch)) {
+                        return Response.json({object: {sha: "d".repeat(40)}});
+                    }
+                    if (drift === "draft disappears" && endpoint.endsWith("/pulls")) return Response.json([]);
+                    if (drift === "draft changes" && endpoint.endsWith("/pulls")) {
+                        const drafts = await (await request(url, options)).json();
+                        if (!Array.isArray(drafts) || drafts.length !== 1) throw Error("Expected one fixture draft");
+                        const [draft] = drafts;
+                        return Response.json([{...draft, number: 8, html_url: `https://github.com/${rehearsalRepository}/pull/8`}]);
+                    }
+                }
+                if (endpoint.endsWith("/contents/" + path)) contentRead = true;
+                return request(url, options);
+            };
+            await expect(runWithFixtureLeases(grant(), until(), lease, async () => true,
+                context, checkpoint, archive, "reconcile", changed)).rejects.toThrow(/draft changed during reconciliation/);
+            expect(writes).toEqual(originalWrites);
+        });
 
     it("reads back one exact draft after losing the create response and never writes during reconciliation", async () => {
         const {request,writes} = provider();

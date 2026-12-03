@@ -109,6 +109,20 @@ async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
     }
     const content = await api.getFileContent(input.repository,input.branch,input.path);
     if (content !== input.content) throw new Error("Existing mission PR content differs from the signed payload.");
+    if (input.repository === rehearsalRepository) {
+      await fence();
+      const [currentBase, currentHead, currentDraft] = await Promise.all([
+        api.getBranchSha(input.repository, "main"),
+        api.getBranchSha(input.repository, input.branch),
+        api.findPullRequest(input.repository, input.branch, "main")
+      ]);
+      if (currentBase !== base || currentHead !== existing.headSha || !currentDraft ||
+          currentDraft.number !== existing.number || currentDraft.url !== existing.url ||
+          currentDraft.baseSha !== base || currentDraft.headSha !== currentHead) {
+        throw new Error("Disposable draft changed during reconciliation.");
+      }
+      await fence();
+    }
     return {...existing, branch: input.branch, fileOperation: tracked ? "modified" : "added"};
   }
   await fence();
