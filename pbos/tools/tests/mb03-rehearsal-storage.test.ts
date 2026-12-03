@@ -1,0 +1,100 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { GcsHostedEvidence } from "../../master-builder/gcs-hosted-evidence";
+import { evidenceDigest } from "../../master-builder/remote-attestation";
+import { verifyStateWriter } from "../mb03-protected-playbook-codex";
+const { stateRequest } = require("../../genesis-state/gcs-state-request.cjs");
+
+const id = "1e921730-252c-44fd-8d3d-c01c41248fcb";
+const bucket = "pbos-genesis-staging-mb03-rehearsal";
+const job = "pbos-mb03-playbook-rehearsal";
+afterEach(() => vi.unstubAllEnvs());
+
+it("routes a generation-fenced replacement, its lock and retained evidence to one disposable rehearsal", async () => {
+    vi.stubEnv("CLOUD_RUN_JOB", job);
+    vi.stubEnv("PBOS_REHEARSAL_STORAGE_ID", id);
+    const object = "synthetic/genesis-state.json";
+    const requests: string[] = [];
+    const http = vi.fn(async (url: URL, init: RequestInit) => {
+        const name = url.searchParams.get("name") ?? decodeURIComponent(url.pathname.split("/o/")[1]);
+        expect(url.pathname).toContain("/b/" + bucket + "/");
+        requests.push([init.method, name, url.searchParams.get("ifGenerationMatch")].join(" "));
+        if (init.method === "DELETE") return new Response(null, {status: 204});
+        return Response.json({name, generation: "51", md5Hash: createHash("md5").update(String(init.body)).digest("base64")});
+    });
+    await stateRequest({object, op:"replace", generation:"49", bytes:"fixture", token:"fixture"}, http);
+    const state = "rehearsals/" + id + "/state/genesis-state.json";
+    expect(requests).toEqual(["POST " + state + ".lock 0", "POST " + state + " 49", "DELETE " + state + ".lock 51"]);
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "rehearsal-evidence-")));
+    try {
+        const archive = new GcsHostedEvidence(dir, async () => "fixture", async (input, init) => {
+            const url = new URL(String(input));
+            const bytes = String(init?.body);
+            const hash = evidenceDigest(bytes);
+            expect(url.pathname).toBe("/upload/storage/v1/b/" + bucket + "/o");
+            expect(url.searchParams.get("name")).toBe("rehearsals/" + id + "/evidence/" + hash);
+            expect(url.searchParams.get("ifGenerationMatch")).toBe("0");
+            writeFileSync(join(dir, hash), bytes, {mode: 0o600});
+            return new Response(null, {status: 200});
+        });
+        expect(await archive.preserve({fixture:true})).toMatch(/^[a-f0-9]{64}$/);
+    } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+it.each([[job, undefined], [job, "../synthetic"], ["pbos-mb03-playbook-codex", id],
+    ["pbos-mb03-playbook-readiness", id], ["other-job", undefined]])(
+    "refuses invalid routing before storage I/O (%s, %s)", async (host, storageId) => {
+        vi.stubEnv("CLOUD_RUN_JOB", host);
+        vi.stubEnv("PBOS_REHEARSAL_STORAGE_ID", storageId);
+        const http = vi.fn();
+        await expect(stateRequest({object:"synthetic/genesis-state.json", op:"read", token:"fixture"}, http))
+            .rejects.toThrow(/STORAGE_BINDING/);
+        expect(http).not.toHaveBeenCalled();
+    });
+
+it("rejects a lost child routing environment before requesting a credential", () => {
+    const result = spawnSync(process.execPath, [require.resolve("../../genesis-state/gcs-state-request.cjs")], {
+        env: {}, encoding:"utf8", timeout:2000, input:JSON.stringify({
+            expectedStateRoot:"gs://" + bucket + "/rehearsals/" + id + "/state",
+            object:"synthetic/genesis-state.json", op:"read"
+        })
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe("STATE_STORAGE_BINDING");
+});
+
+it("refuses a rehearsal evidence write without its storage ID before obtaining a token", async () => {
+    vi.stubEnv("CLOUD_RUN_JOB", job);
+    vi.stubEnv("PBOS_REHEARSAL_STORAGE_ID", undefined);
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "rehearsal-evidence-")));
+    try {
+        const token = vi.fn(), http = vi.fn();
+        await expect(new GcsHostedEvidence(dir, token, http).preserve({fixture:true})).rejects.toThrow("STATE_STORAGE_BINDING");
+        expect(token).not.toHaveBeenCalled();
+        expect(http).not.toHaveBeenCalled();
+    } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+it("checks the rehearsal task and service account before issuing a scratch credential", async () => {
+    vi.stubEnv("CLOUD_RUN_JOB", job);
+    vi.stubEnv("PBOS_REHEARSAL_STORAGE_ID", id);
+    const env = {CLOUD_RUN_JOB: job, PBOS_REHEARSAL_STORAGE_ID: id,
+        PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT: "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com",
+        CLOUD_RUN_TASK_COUNT:"1", CLOUD_RUN_TASK_INDEX:"0", CLOUD_RUN_TASK_ATTEMPT:"0",
+        PBOS_MISSION_EXECUTION_APPROVED:"false"};
+    const http = vi.fn(async () => new Response("different-account", {headers:{"metadata-flavor":"Google"}}));
+    vi.stubGlobal("fetch", http);
+    try {
+        for (const change of [{CLOUD_RUN_TASK_ATTEMPT:"1"}, {CLOUD_RUN_TASK_COUNT:"2"}, {PBOS_MISSION_EXECUTION_APPROVED:"true"}]) {
+            await expect(verifyStateWriter({...env, ...change})).rejects.toThrow("MB03_PROBE_IDENTITY");
+        }
+        expect(http).not.toHaveBeenCalled();
+        await expect(verifyStateWriter(env)).rejects.toThrow("MB03_PROBE_IDENTITY");
+        expect(http).toHaveBeenCalledTimes(1);
+        expect(http.mock.calls[0]).toContain("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email");
+    } finally { vi.unstubAllGlobals(); }
+});

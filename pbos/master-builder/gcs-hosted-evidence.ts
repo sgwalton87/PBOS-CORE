@@ -1,6 +1,9 @@
 import { evidenceDigest } from "./remote-attestation";
 import { encodeRetainedEvidence, RemoteEvidenceArchive } from "./remote-evidence-archive";
 
+const { storageRoutes }: { storageRoutes(): { bucket: string; evidencePrefix: string } } =
+    require("../genesis-state/mb03-storage-routes.cjs");
+
 /** Write through the GCS create-only API and verify through the actual evidence mount. */
 export class GcsHostedEvidence {
     private readonly mounted: RemoteEvidenceArchive;
@@ -13,8 +16,9 @@ export class GcsHostedEvidence {
     async preserve(value: unknown): Promise<string> {
         const bytes = encodeRetainedEvidence(value, 90);
         const digest = evidenceDigest(bytes);
-        const endpoint = new URL("https://storage.googleapis.com/upload/storage/v1/b/pbos-genesis-staging-mb03-execution-state/o");
-        endpoint.search = new URLSearchParams({ uploadType: "media", name: "synthetic/evidence/" + digest,
+        const { bucket, evidencePrefix } = storageRoutes();
+        const endpoint = new URL("https://storage.googleapis.com/upload/storage/v1/b/" + bucket + "/o");
+        endpoint.search = new URLSearchParams({ uploadType: "media", name: evidencePrefix + "/" + digest,
             ifGenerationMatch: "0" }).toString();
         const signal = AbortSignal.timeout(10_000);
         const bearer = await this.token(signal);

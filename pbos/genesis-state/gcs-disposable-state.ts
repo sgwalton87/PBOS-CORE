@@ -3,10 +3,20 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { GenerationObject, GenerationStateStore } from "./generation-state-store";
 
+const { storageRoutes }: { storageRoutes(): { bucket: string; statePrefix: string } } =
+    require("./mb03-storage-routes.cjs");
+
 function storageRequest(object: string, token: string | undefined, op: string, generation?: string, bytes?: string) {
+    // Keep the subprocess environment empty apart from the two nonsecret routing fields.
+    const env: NodeJS.ProcessEnv = {};
+    for (const key of ["CLOUD_RUN_JOB", "PBOS_REHEARSAL_STORAGE_ID"]) {
+        if (process.env[key] !== undefined) env[key] = process.env[key];
+    }
+    const { bucket, statePrefix } = storageRoutes();
+    const expectedStateRoot = "gs://" + bucket + "/" + statePrefix;
     const child = spawnSync(process.execPath, [join(__dirname, "gcs-state-request.cjs")], {
-        input: JSON.stringify({ object, token, op, generation, bytes }), encoding: "utf8",
-        env: {}, timeout: 22_000, maxBuffer: 128 * 1024 * 1024
+        input: JSON.stringify({ object, token, op, generation, bytes, expectedStateRoot }), encoding: "utf8",
+        env, timeout: 22_000, maxBuffer: 128 * 1024 * 1024
     });
     if (child.status !== 0 || child.error) {
         const reason = /^STATE_[A-Z0-9_]+$/.test(child.stderr ?? "") ? child.stderr : "STATE_TRANSPORT";
@@ -29,7 +39,9 @@ export function disposableStateObject(path: string): GenerationObject {
 
 /** Exercise a fresh scratch object with the same writer, including stale-write rejection. */
 export function probeDisposableWriter(token: string) {
-    const object = "synthetic/state-writer-probes/" + randomUUID() + ".json";
+    const relative = "state-writer-probes/" + randomUUID() + ".json";
+    const object = "synthetic/" + relative;
+    const { statePrefix } = storageRoutes();
     const backend = versionedObject(object, token);
     const first = storageRequest(object, token, "create-scratch", undefined, '{"counter":0}').generation;
     const store = new GenerationStateStore<{ counter: number }>(backend, value => {
@@ -53,6 +65,6 @@ export function probeDisposableWriter(token: string) {
     const verified = backend.read();
     if (verified.generation !== updated.generation || verified.bytes !== updated.bytes) throw new Error("Scratch read-back mismatch.");
     storageRequest(object, token, "remove-scratch", verified.generation);
-    return { status: "STATE_WRITER_VERIFIED", object, initialGeneration: first, updatedGeneration: verified.generation,
+    return { status: "STATE_WRITER_VERIFIED", object: statePrefix + "/" + relative, initialGeneration: first, updatedGeneration: verified.generation,
         consecutiveUpdates, staleWriteRejected: true, scratchRemoved: true, missionExecutionAuthorized: false };
 }

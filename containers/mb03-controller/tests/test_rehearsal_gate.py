@@ -14,7 +14,7 @@ import recovery_custodian as custody
 
 class RehearsalGateTest(unittest.TestCase):
     def setUp(self):
-        run = "projects/pbos-genesis-staging/locations/us-west1/jobs/fixture/executions/fixture-abc"
+        run = "projects/pbos-genesis-staging/locations/us-west1/jobs/pbos-mb03-playbook-rehearsal/executions/pbos-mb03-playbook-rehearsal-abc"
         self.pins = {"jobGeneration": "41", "jobSpecSha256": "a" * 64}
         self.receipt = {"schema": "pbos.mb03.disposable-rehearsal.v1", "missionId": "MB03-MISSION-001",
             "status": "PASS", "execution": run, "verifiedAt": "2026-12-03T00:00:00Z",
@@ -178,18 +178,20 @@ class RehearsalGateTest(unittest.TestCase):
         receipt["plannedDeployment"]["jobUid"] = "mission-uid"
         receipt["observedContract"].update(controllerImage=repository + hashlib.sha256(index).hexdigest(),
             controllerEntrypoint=gate.digest({k: container[k] for k in ("command","args")}))
-        labels = {"cloud.googleapis.com/location": "us-west1", "run.googleapis.com/job": "fixture",
+        labels = {"cloud.googleapis.com/location": "us-west1", "run.googleapis.com/job": "pbos-mb03-playbook-rehearsal",
                   "run.googleapis.com/jobUid": "rehearsal-uid", "run.googleapis.com/jobGeneration": "2"}
         task = {"serviceAccountName": "fixture", "maxRetries": 0, "containers": [container]}
         container["volumeMounts"] = [{"name":"state","mountPath":"/var/lib/pbos-missions"},
                                      {"name":"evidence","mountPath":"/var/lib/pbos-evidence"}]
-        container["env"].append({"name":"PBOS_DISPATCH_JOURNAL_BUCKET","value":"test-journal"})
+        storage_id = "1e921730-252c-44fd-8d3d-c01c41248fcb"
+        container["env"].append({"name":"PBOS_REHEARSAL_STORAGE_ID", "value":storage_id})
+        container["env"].append({"name":"PBOS_DISPATCH_JOURNAL_BUCKET","value":"pbos-genesis-staging-mb03-rehearsal-journal"})
         task["volumes"] = [{"name": name, "csi": {"driver": "gcsfuse.run.googleapis.com", "volumeAttributes":
-            {"bucketName": "runner-data", "mountOptions": "only-dir=test/" + name + ",uid=1000"}}}
+            {"bucketName": "pbos-genesis-staging-mb03-rehearsal", "mountOptions": "only-dir=rehearsals/" + storage_id + "/" + name + ",uid=1000"}}}
             for name in ("state", "evidence")]
         observed = gate.storage_bindings(task)
         planned = {"stateDestination":"gs://runner-data/synthetic", "evidenceDestination":"gs://runner-data/synthetic/evidence",
-                   "dispatchJournal":"gs://mission-journal"}
+                   "dispatchJournal":"gs://pbos-genesis-staging-mb03-dispatch-journal"}
         receipt["executionStorageBindings"] = observed
         receipt["plannedDeployment"]["storageBindings"] = planned
         for key in ("stateDestination", "evidenceDestination"):
@@ -197,7 +199,7 @@ class RehearsalGateTest(unittest.TestCase):
             receipt["observedContract"][key] = observed[key]
         status = {"succeededCount": 1, "conditions": [{"type": "Completed", "status": "True"}],
                   "startTime": "2026-12-02T23:58:30Z", "completionTime": "2026-12-02T23:59:00Z"}
-        execution = {"kind":"Execution", "metadata":{"name": "fixture-abc", "namespace":"211508256780",
+        execution = {"kind":"Execution", "metadata":{"name": "pbos-mb03-playbook-rehearsal-abc", "namespace":"211508256780",
                      "uid":"exec-uid", "labels":labels}, "spec": {"parallelism":1, "taskCount":1, "template":{"spec":task}}, "status":status}
         def job(name, runtime_task):
             return {"metadata":{"uid":name + "-uid","name":name,"namespace":"211508256780","generation":"3",
@@ -205,24 +207,35 @@ class RehearsalGateTest(unittest.TestCase):
                     "conditions":[{"type":"Ready","status":"True"}]},
                     "spec":{"template":{"spec":{"template":{"spec":runtime_task}}}}}
         protected = copy.deepcopy(task)
-        protected["containers"][0]["env"][-1]["value"] = "mission-journal"
+        protected["containers"][0]["env"][-1]["value"] = "pbos-genesis-staging-mb03-dispatch-journal"
+        protected["containers"][0]["env"] = [e for e in protected["containers"][0]["env"] if e["name"] != "PBOS_REHEARSAL_STORAGE_ID"]
         for volume in protected["volumes"]:
-            volume["csi"]["volumeAttributes"]["mountOptions"] = "only-dir=synthetic/" + volume["name"]
+            volume["csi"]["volumeAttributes"]["bucketName"] = "pbos-genesis-staging-mb03-execution-state"
+            volume["csi"]["volumeAttributes"]["mountOptions"] = "only-dir=synthetic" + ("/evidence" if volume["name"] == "evidence" else "")
         get = lambda kind, name: job(name, protected if name == gate.JOB else task)
-        bindings = gate.inspect_deployed_storage("fixture", get)
+        bindings = gate.inspect_deployed_storage("pbos-mb03-playbook-rehearsal", get)
         self.assertEqual(bindings["bindings"], observed)
-        with self.assertRaisesRegex(gate.HandoffError, "overlaps"):
-            gate.inspect_deployed_storage("fixture", lambda _kind, name: job(name, protected))
+        with self.assertRaisesRegex(gate.HandoffError, "routing identity missing"):
+            gate.inspect_deployed_storage("pbos-mb03-playbook-rehearsal", lambda _kind, name: job(name, protected))
         with self.assertRaisesRegex(gate.HandoffError, "separate disposable"):
             gate.inspect_deployed_storage(gate.JOB, Mock(side_effect=AssertionError("unexpected GET")))
         lookup = Mock(return_value=execution)
         gate.verify_execution(receipt, lookup)
-        lookup.assert_called_once_with("fixture-abc")
+        lookup.assert_called_once_with("pbos-mb03-playbook-rehearsal-abc")
+        # A different protected bucket is still distinct from the mission's state and journal.
+        with patch.dict(container["env"][-1], value="pbos-genesis-staging-mb03-observation-state"), self.assertRaisesRegex(gate.HandoffError, "journal"):
+            gate.inspect_deployed_storage("pbos-mb03-playbook-rehearsal", get)
+        with patch.dict(task["volumes"][1]["csi"]["volumeAttributes"], bucketName="other-fixture-bucket"), self.assertRaisesRegex(gate.HandoffError, "direct write"):
+            gate.verify_execution(receipt, lookup)
+        with patch.dict(container["volumeMounts"][1], subPath="redirect"), self.assertRaisesRegex(gate.HandoffError, "redirected"):
+            gate.verify_execution(receipt, lookup)
+        with patch.dict(container, volumeMounts=[*container["volumeMounts"], {"name":"state","mountPath":"/var/lib/pbos-missions/genesis-state.json"}]), self.assertRaisesRegex(gate.HandoffError, "Shadowed"):
+            gate.verify_execution(receipt, lookup)
         for prefix in ("only-dir=synthetic", "only-dir=synthetic/evidence/child", "", "only-dir=a,only-dir=b"):
             with self.subTest(prefix=prefix), patch.dict(task["volumes"][0]["csi"]["volumeAttributes"], mountOptions=prefix), \
-                    self.assertRaisesRegex(gate.HandoffError, "overlaps|Ambiguous"):
+                    self.assertRaisesRegex(gate.HandoffError, "overlaps|Ambiguous|direct write"):
                 gate.verify_execution(receipt, lookup)
-        with patch.dict(container["env"][-1], value="mission-journal"), self.assertRaisesRegex(gate.HandoffError, "overlaps"):
+        with patch.dict(container["env"][-1], value="pbos-genesis-staging-mb03-dispatch-journal"), self.assertRaisesRegex(gate.HandoffError, "overlaps"):
             gate.verify_execution(receipt, lookup)
         with patch.dict(receipt["observedContract"], evidenceDestination="gs://another/prefix"), \
                 self.assertRaisesRegex(gate.HandoffError, "differs from Cloud Run mount"):

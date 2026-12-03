@@ -4,7 +4,7 @@ const { createHash } = require("node:crypto");
 const { readFileSync } = require("node:fs");
 const { setTimeout: sleep } = require("node:timers/promises");
 
-const bucket = "pbos-genesis-staging-mb03-execution-state";
+const { storageRoutes } = require("./mb03-storage-routes.cjs");
 const maxBytes = 32 * 1024 * 1024;
 const scratch = /^synthetic\/state-writer-probes\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/;
 const validGeneration = value => typeof value === "string" && /^[1-9][0-9]*$/.test(value);
@@ -24,8 +24,10 @@ async function googleAccessToken(signal) {
 async function stateRequest({ object, op, generation, bytes, token, recovery }, http = fetch, wait = sleep, assertRecoveryWrite) {
     if (object !== "synthetic/genesis-state.json" && !scratch.test(object)) throw Error("STATE_TARGET");
     if (typeof token !== "string" || !token || /\s/.test(token)) throw Error("STATE_IDENTITY");
+    const { bucket, statePrefix } = storageRoutes();
+    const physicalName = name => statePrefix + "/" + name.slice("synthetic/".length);
     const headers = { authorization: "Bearer " + token };
-    const media = name => new URL("https://storage.googleapis.com/storage/v1/b/" + bucket + "/o/" + encodeURIComponent(name));
+    const media = name => new URL("https://storage.googleapis.com/storage/v1/b/" + bucket + "/o/" + encodeURIComponent(physicalName(name)));
     async function request(url, method, body) {
         const signal = AbortSignal.timeout(5000);
         const deadline = Date.now() + 5000;
@@ -52,10 +54,10 @@ async function stateRequest({ object, op, generation, bytes, token, recovery }, 
     }
     async function put(name, expected, body) {
         const url = new URL("https://storage.googleapis.com/upload/storage/v1/b/" + bucket + "/o");
-        url.search = new URLSearchParams({ uploadType: "media", name, ifGenerationMatch: expected,
+        url.search = new URLSearchParams({ uploadType: "media", name: physicalName(name), ifGenerationMatch: expected,
             fields: "generation,name,md5Hash" }).toString();
         const receipt = await (await request(url, "POST", body)).json();
-        if (!validGeneration(receipt.generation) || receipt.name !== name ||
+        if (!validGeneration(receipt.generation) || receipt.name !== physicalName(name) ||
             receipt.md5Hash !== createHash("md5").update(body).digest("base64")) throw Error("STATE_RECEIPT");
         return receipt.generation;
     }
@@ -149,11 +151,13 @@ module.exports = { googleAccessToken, stateRequest };
 if (require.main === module) {
     (async () => {
         const input = JSON.parse(readFileSync(0, "utf8"));
+        const { bucket, statePrefix } = storageRoutes();
+        if (input.expectedStateRoot !== "gs://" + bucket + "/" + statePrefix) throw Error("STATE_STORAGE_BINDING");
         if (input.token === undefined) input.token = await googleAccessToken(AbortSignal.timeout(4000));
         const result = await stateRequest(input);
         process.stdout.write(JSON.stringify(result));
     })().catch(error => {
-        process.stderr.write(/^STATE_(HTTP_[0-9]{3}|TARGET|IDENTITY|RECEIPT|METADATA|SIZE|OPERATION|LOCK_HELD|STALE_GENERATION|RECOVERY_PIN|RECOVERY_LOCK)$/.test(error.message)
+        process.stderr.write(/^STATE_(HTTP_[0-9]{3}|TARGET|STORAGE_BINDING|IDENTITY|RECEIPT|METADATA|SIZE|OPERATION|LOCK_HELD|STALE_GENERATION|RECOVERY_PIN|RECOVERY_LOCK)$/.test(error.message)
             ? error.message : "STATE_TRANSPORT");
         process.exitCode = 1;
     });

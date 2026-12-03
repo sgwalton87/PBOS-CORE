@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import runpy
+import shutil
 import subprocess
 import time
 from urllib.parse import urlencode
@@ -52,6 +53,9 @@ def storage_bindings(task):
     for key, path in (("stateDestination", "/var/lib/pbos-missions"), ("evidenceDestination", "/var/lib/pbos-evidence")):
         mounts = [m for m in container.get("volumeMounts", []) if m["mountPath"] == path]
         require(len(mounts) == 1, f"Missing or duplicate {key} mount")
+        require(not mounts[0].get("subPath") and not mounts[0].get("subPathExpr") and
+                not any(m["mountPath"].startswith(path + "/") for m in container["volumeMounts"]),
+                f"Shadowed or redirected {key} mount")
         volumes = [v.get("csi", {}) for v in task["volumes"] if v["name"] == mounts[0]["name"]]
         require(len(volumes) == 1 and volumes[0].get("driver") == "gcsfuse.run.googleapis.com",
                 f"Unexpected {key} volume")
@@ -68,6 +72,26 @@ def storage_bindings(task):
             "Missing or ambiguous dispatch journal bucket")
     result["dispatchJournal"] = "gs://" + journal[0]
     return result
+
+
+def verify_write_routes(job, task, mounted):
+    # Evaluate the very same selector used at the GCS HTTP boundary. Pass only public routing metadata.
+    ids = [e.get("value") for e in task["containers"][0]["env"] if e["name"] == "PBOS_REHEARSAL_STORAGE_ID"]
+    require(len(ids) <= 1 and all(isinstance(v, str) for v in ids), "Ambiguous storage routing identity")
+    env = {"CLOUD_RUN_JOB": job}
+    if ids:
+        env["PBOS_REHEARSAL_STORAGE_ID"] = ids[0]
+    require(job == JOB or len(ids) == 1, "Disposable storage routing identity missing")
+    node = shutil.which("node")
+    selector = Path(__file__).resolve().parents[2] / "pbos/genesis-state/mb03-storage-routes.cjs"
+    require(node and selector.is_file(), "Cannot resolve controller storage routing implementation")
+    result = subprocess.run([node, str(selector)], env=env, capture_output=True, timeout=5)
+    require(result.returncode == 0, "Controller rejects the storage routing identity")
+    routes = json.loads(result.stdout)
+    require(mounted["dispatchJournal"] == "gs://" + routes["journalBucket"], "Unreviewed dispatch journal bucket")
+    for key, prefix in (("stateDestination", "statePrefix"), ("evidenceDestination", "evidencePrefix")):
+        require(mounted[key] == f"gs://{routes['bucket']}/{routes[prefix]}",
+                f"Controller direct write differs from {key} mount")
 
 
 def verify_isolated_storage(planned, observed):
@@ -88,7 +112,10 @@ def inspect_deployed_storage(name, read=describe):
                 str(status["observedGeneration"]) == str(meta["generation"]) and
                 [c["status"] for c in status["conditions"] if c["type"] == "Ready"] == ["True"],
                 "Storage inspection requires the current ready staging job")
-        return meta["uid"], str(meta["generation"]), storage_bindings(obj["spec"]["template"]["spec"]["template"]["spec"])
+        task = obj["spec"]["template"]["spec"]["template"]["spec"]
+        mounted = storage_bindings(task)
+        verify_write_routes(job_name, task, mounted)
+        return meta["uid"], str(meta["generation"]), mounted
     signed_uid, _, planned = get(JOB)
     uid, generation, observed = get(name)
     require(signed_uid != uid, "Rehearsal storage inspection found the signed job")
@@ -126,7 +153,9 @@ def deployment(read=describe):
                          if mounts[volume["name"]] + "/" + item["path"] == upstream]
     model, = [e["value"] for e in broker_container["env"] if e["name"] == "PBOS_WORKER_MODEL"]
     require(model == env["PBOS_WORKER_MODEL"], "Deployed worker and broker select different models")
-    return {"storageBindings": storage_bindings(task), "controllerImage": container["image"], "workerImage": env["PBOS_PLAYBOOK_IMAGE"],
+    mounted = storage_bindings(task)
+    verify_write_routes(JOB, task, mounted)
+    return {"storageBindings": mounted, "controllerImage": container["image"], "workerImage": env["PBOS_PLAYBOOK_IMAGE"],
             "codexBinary": env["PBOS_CODEX_BINARY_SHA256"], "controllerIdentity": task["serviceAccountName"],
             "brokerIdentity": broker["serviceAccountName"], "upstreamVersion": upstream_version, "model": model,
             "modelOrigin": env["PBOS_MODEL_ORIGIN"], "sandboxProject": env["PBOS_VERCEL_SANDBOX_PROJECT_ID"],
@@ -231,6 +260,7 @@ def verify_execution(receipt, read=describe_execution):
     planned_storage = receipt["plannedDeployment"]["storageBindings"]
     observed_storage = storage_bindings(task)
     verify_isolated_storage(planned_storage, observed_storage)
+    verify_write_routes(job_name, task, observed_storage)
     for key in ("stateDestination", "evidenceDestination"):
         require(planned_storage[key] == receipt["missionContract"][key] and observed_storage[key] == contract[key],
                 f"Rehearsal receipt differs from Cloud Run mount: {key}")

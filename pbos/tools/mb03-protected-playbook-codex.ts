@@ -75,7 +75,9 @@ const READINESS_REQUIRED = REQUIRED.filter(name => ![
 const SHA256 = /^[a-f0-9]{64}$/;
 const SHA40 = /^[a-f0-9]{40}$/;
 const CANONICAL_READINESS_JOB = "pbos-mb03-playbook-readiness";
-const JOURNAL_BUCKET = "pbos-genesis-staging-mb03-dispatch-journal";
+const { rehearsalJob, missionJournalBucket: JOURNAL_BUCKET }: { rehearsalJob: string; missionJournalBucket: string } =
+    require("../genesis-state/mb03-storage-routes.json");
+const { storageRoutes }: { storageRoutes(env: NodeJS.ProcessEnv): unknown } = require("../genesis-state/mb03-storage-routes.cjs");
 
 export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOnly = false): ProtectedMb03Environment {
     const required = verifyOnly ? READINESS_REQUIRED : REQUIRED;
@@ -200,6 +202,10 @@ export async function googleRuntimeIdentity(expected: string, env: NodeJS.Proces
     verifyOnly = false): Promise<boolean> {
     const expectedJob = verifyOnly ? CANONICAL_READINESS_JOB : CANONICAL_WORKER_JOB;
     if (env.CLOUD_RUN_JOB !== expectedJob) return false;
+    return serviceAccountMatches(expected);
+}
+
+async function serviceAccountMatches(expected: string): Promise<boolean> {
     try {
         const response = await fetch(
             "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email",
@@ -297,13 +303,26 @@ export async function verifyMission001JournalRead(env: NodeJS.ProcessEnv) {
         reservationHttp: 404, siblingHttp: 403, missionExecutionAuthorized: false };
 }
 
+// Only the two storage probes admit the dedicated rehearsal job. Mission modes retain their own checks.
+async function verifyStorageProbeIdentity(env: NodeJS.ProcessEnv) {
+    if (env.CLOUD_RUN_JOB !== process.env.CLOUD_RUN_JOB ||
+        env.PBOS_REHEARSAL_STORAGE_ID !== process.env.PBOS_REHEARSAL_STORAGE_ID)
+        throw Error("STATE_STORAGE_BINDING");
+    storageRoutes(env);
+    if (env.CLOUD_RUN_JOB !== rehearsalJob) return verifyProbeIdentity(env);
+    const identity = "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com";
+    if (env.PBOS_MISSION_EXECUTION_APPROVED !== "false" || env.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT !== identity ||
+        env.CLOUD_RUN_TASK_COUNT !== "1" || env.CLOUD_RUN_TASK_INDEX !== "0" || env.CLOUD_RUN_TASK_ATTEMPT !== "0" ||
+        !await serviceAccountMatches(identity)) throw Error("MB03_PROBE_IDENTITY: disposable storage probe rejected.");
+}
+
 export async function verifyStateWriter(env: NodeJS.ProcessEnv) {
-    await verifyProbeIdentity(env);
+    await verifyStorageProbeIdentity(env);
     return probeDisposableWriter(await googleAccessToken(AbortSignal.timeout(4000)));
 }
 
 export async function verifyEvidenceMount(env: NodeJS.ProcessEnv) {
-    await verifyProbeIdentity(env);
+    await verifyStorageProbeIdentity(env);
     const evidenceDigest = await hostedEvidence(env.PBOS_EVIDENCE_DIRECTORY).preserve({
         schema: "pbos.mb03.synthetic-evidence-probe.v1", execution: env.CLOUD_RUN_EXECUTION
     });
