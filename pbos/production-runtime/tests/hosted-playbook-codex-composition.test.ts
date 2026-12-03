@@ -1,6 +1,7 @@
 import { exactPlaybookCollector } from "./fixtures/exact-playbook-collector";
 import reviewed from "../../../infra/mb03/mission-001-continuation-review.json";
 import { verifySuccessorWorkerEvidence } from "../../tools/mb03-verify-terminal-delivery";
+import { verifyRehearsalWorkerOutput } from "../rehearsal-worker-output";
 import { executeTerminalSuccessor } from "../hosted-terminal-successor";
 import { makeSuccessorPayload } from "../../tools/mb03-sign-mission";
 import type { SignedTerminalSuccessorApproval } from "../hosted-signed-mission-approval";
@@ -44,7 +45,7 @@ afterEach(() => {
     for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
-function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepository.createDisposable, successor = false) {
+function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepository.createDisposable, successor = false, fixtureEdit?: string) {
     const keys = generateKeyPairSync("ed25519");
     const providerKeys = generateKeyPairSync("ed25519");
     const root = realpathSync(mkdtempSync(join(tmpdir(), "mb03-playbook-hosted-")));
@@ -62,10 +63,11 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
     }]);
     const repository = "sgwalton87/playbook-platform";
     const d = reviewed.decision;
-    const sourceSha = successor ? d.originalSource : "a".repeat(40);
+    const reviewedInput = successor || fixtureEdit !== undefined;
+    const sourceSha = reviewedInput ? d.originalSource : "a".repeat(40);
     const branch = "pbos/mission-" + missionId;
-    const before = successor ? readFileSync(join(__dirname,"fixtures/mission-001-reviewed-input.md"), "utf8") : "# Tracked synthetic input\n";
-    const after = successor ? readFileSync(join(__dirname,"fixtures/mission-001-reviewed-output.md"), "utf8") : "# Independently review this proposed Codex output\n";
+    const before = reviewedInput ? readFileSync(join(__dirname,"fixtures/mission-001-reviewed-input.md"), "utf8") : "# Tracked synthetic input\n";
+    const after = successor ? readFileSync(join(__dirname,"fixtures/mission-001-reviewed-output.md"), "utf8") : fixtureEdit ?? "# Independently review this proposed Codex output\n";
     const target = { missionId, before, after };
     const path = playbookRemotePath(missionId);
     const scope = { branch, path, contentSha256: createHash("sha256").update(after).digest("hex") };
@@ -165,6 +167,30 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
 }
 
 describe("MB-03 composed hosted Playbook Codex execution", () => {
+    it("passes the hosted worker checkpoint and retained archive to the disposable publisher verifier", async () => {
+        const content = "# Disposable MB-03 worker edit verified\n";
+        const f = fixture("MB03-MISSION-001", GenesisStateRepository.createDisposable, false, content);
+        const provision = vi.spyOn(VercelPlaybookProvider.prototype, "provision");
+        const executionStartedAt = Date.now();
+        const result = await executeHostedPlaybookCodexMission(f.composition, f.api);
+        expect(result.stopReason).toBe("INDEPENDENT_VERIFICATION_REQUIRED");
+        expect(provision).toHaveBeenCalledOnce();
+        expect(f.checkpoints.commit).toHaveBeenCalledOnce();
+        const checkpoint = Buffer.from(f.checkpoints.commit.mock.calls[0][4]);
+        const digest = JSON.parse(checkpoint.toString("utf8")).remoteEvidenceDigest;
+        expect(result.runs[0].evidenceIds).toContain(digest);
+        const archive = readFileSync(join(f.root, "archive", digest));
+        const context = {
+            execution: "projects/fixture/locations/us-west1/jobs/rehearsal/executions/rehearsal-simulated",
+            executionStartedAt, executionAttemptNonce: f.composition.input.approval.payload.nonce,
+            writerBotId: 1, checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"),
+            binding: provision.mock.calls[0][0], trust: f.composition.adapters.trust
+        };
+        expect(verifyRehearsalWorkerOutput(context, checkpoint, archive)).toEqual({ content, workerEvidenceSha256: digest });
+        expect(() => verifyRehearsalWorkerOutput({ ...context, executionAttemptNonce: randomUUID() }, checkpoint, archive))
+            .toThrow("binding or retention mismatch");
+    });
+
     it.each(["success", "base drift", "existing draft", "lost fence", "wrong nonce", "used slot", "cleanup failed",
         "provision rejected and VM stopped", "provision and cleanup failed", "draft acknowledgment lost"])(
         "rehearses the terminal successor through %s", async scenario => {

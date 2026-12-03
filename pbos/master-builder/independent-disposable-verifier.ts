@@ -46,18 +46,38 @@ export class GitHubDisposableProposalReader {
             !policy.baseRef || !policy.jobName || !evidenceSha256(policy.workflowDigest) ||
             !/^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(policy.workflowPath)) throw new Error("Invalid GitHub evidence identity.");
         const root = `repos/${repository}`;
-        const get = async (path: string) => JSON.parse((await this.commands.run("gh",
-            ["api", "--hostname", "github.com", `${root}/${path}`], undefined, { timeoutMs: 15_000 })).stdout);
-        const run = await get(`actions/runs/${runId}`);
-        if (run.id !== runId || run.head_sha !== proposalSha || run.workflow_id !== policy.workflowId ||
-            run.path !== policy.workflowPath || run.repository?.full_name !== repository || run.event !== "workflow_dispatch" ||
-            run.status !== "completed" || run.conclusion !== "success" || !Number.isSafeInteger(run.run_attempt)) {
-            throw new Error("Trusted exact-head GitHub CI was not verified.");
+        const get = async (path: string, paginate = false) => JSON.parse((await this.commands.run("gh",
+            ["api", "--hostname", "github.com", ...(paginate ? ["--paginate", "--slurp"] : []), `${root}/${path}`], undefined, { timeoutMs: 15_000 })).stdout);
+        const readRun = async () => {
+            const run = await get(`actions/runs/${runId}`);
+            if (run.id !== runId || run.head_sha !== proposalSha || run.workflow_id !== policy.workflowId ||
+                run.path !== policy.workflowPath || run.repository?.full_name !== repository || run.event !== "workflow_dispatch" ||
+                !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) {
+                throw new Error("Trusted exact-head GitHub CI was not verified.");
+            }
+            if (run.status !== "completed" || run.conclusion !== "success") {
+                throw new Error(`GitHub CI run ${runId} attempt ${run.run_attempt}: ${run.status} / ${run.conclusion ?? "pending"}.`);
+            }
+            return run.run_attempt as number;
+        };
+        const runAttempt = await readRun();
+        const pages = await get(`actions/runs/${runId}/attempts/${runAttempt}/jobs?per_page=100`, true);
+        const count = pages?.[0]?.total_count;
+        if (!Array.isArray(pages) || !Number.isSafeInteger(count) || count < 1 ||
+            !pages.every(page => page?.total_count === count && Array.isArray(page.jobs))) {
+            throw new Error("Incomplete GitHub CI job inventory.");
         }
-        const jobs = await get(`actions/runs/${runId}/attempts/${run.run_attempt}/jobs`);
-        const matching = jobs.jobs?.filter((job: { name: string }) => job.name === policy.jobName) ?? [];
-        if (matching.length !== 1 || matching[0].status !== "completed" || matching[0].conclusion !== "success") {
-            throw new Error("Required GitHub CI job was not verified.");
+        const jobs = pages.flatMap(page => page.jobs);
+        if (jobs.length !== count || jobs.some(job => !Number.isSafeInteger(job?.id) || job.id < 1) ||
+            new Set(jobs.map(job => job.id)).size !== count) throw new Error("Inconsistent GitHub CI job inventory.");
+        const matching = jobs.filter(job => job.name === policy.jobName);
+        if (matching.length !== 1) throw new Error("Required GitHub CI job was not uniquely identified.");
+        const [job] = matching;
+        if (job.head_sha !== proposalSha || job.run_id !== runId || job.run_attempt !== runAttempt) {
+            throw new Error("Required GitHub CI job identity differs from the verified run.");
+        }
+        if (job.status !== "completed" || job.conclusion !== "success") {
+            throw new Error(`Required GitHub CI job ${policy.jobName}: ${job.status} / ${job.conclusion ?? "pending"}.`);
         }
         const pr = await get(`pulls/${number}`);
         const url = `https://github.com/${repository}/pull/${number}`;
@@ -66,7 +86,8 @@ export class GitHubDisposableProposalReader {
             pr.base?.sha !== sourceSha || pr.base?.ref !== policy.baseRef || pr.base?.repo?.full_name !== repository) {
             throw new Error("Exact open draft GitHub proposal was not verified.");
         }
-        return { url, runId, proposalSha, sourceSha, workflowId: policy.workflowId, runAttempt: run.run_attempt };
+        if (await readRun() !== runAttempt) throw new Error("GitHub CI attempt changed during verification.");
+        return { url, runId, proposalSha, sourceSha, workflowId: policy.workflowId, runAttempt };
     }
 }
 
