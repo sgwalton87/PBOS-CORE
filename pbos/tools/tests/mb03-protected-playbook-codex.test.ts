@@ -272,9 +272,16 @@ describe("MB-03 disposable Cloud Run rehearsal entrypoint", () => {
         };
     }
 
-    it("routes the actual CLI to the isolated journal only after attesting the staging project and identity", () => {
+    it.each(["--disposable-rehearsal", "--verify-rehearsal-bindings"])("attests staging before an isolated journal read with %s", mode => {
         const dir = mkdtempSync(join(tmpdir(), "mb03-rehearsal-metadata-"));
         try {
+            const env = rehearsalEnvironment();
+            if (mode === "--verify-rehearsal-bindings") {
+                env.PBOS_REHEARSAL_EXECUTION_APPROVED = "false";
+                for (const key of ["PBOS_REHEARSAL_WRITER_GRANT_JSON", "PBOS_REHEARSAL_WRITER_BOT_ID",
+                    "PBOS_VERCEL_SANDBOX_TOKEN", "PBOS_MODEL_ADMIN_CREDENTIAL", "PBOS_PROVIDER_SIGNING_KEY_FILE",
+                    "PBOS_CHECKPOINT_KEY_BASE64"]) delete env[key];
+            }
             const metadata = join(dir, "fixture.cjs");
             writeFileSync(metadata, `
                 let requests = 0;
@@ -295,8 +302,8 @@ describe("MB-03 disposable Cloud Run rehearsal entrypoint", () => {
                 };
             `);
             const result = spawnSync(process.execPath, ["--require", metadata, "--import", "tsx",
-                join(__dirname, "../mb03-protected-playbook-codex.ts"), "--disposable-rehearsal"], {
-                encoding: "utf8", env: { PATH: process.env.PATH, ...rehearsalEnvironment() }, timeout: 30_000
+                join(__dirname, "../mb03-protected-playbook-codex.ts"), mode], {
+                encoding: "utf8", env: { PATH: process.env.PATH, ...env }, timeout: 30_000
             });
             expect(result.error).toBeUndefined();
             expect(result.status).toBe(2);
@@ -304,6 +311,21 @@ describe("MB-03 disposable Cloud Run rehearsal entrypoint", () => {
             expect(JSON.parse(result.stderr)).toMatchObject({ status: "BLOCKED", reason: expect.stringMatching(/journal.*403/i) });
         } finally {
             rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("requires the rehearsal approval flag to be off for read-only bindings checks", async () => {
+        const request = vi.fn();
+        vi.stubGlobal("fetch", request);
+        vi.stubEnv("CLOUD_RUN_JOB", job);
+        vi.stubEnv("PBOS_REHEARSAL_STORAGE_ID", nonce);
+        try {
+            await expect(runProtectedMb03PlaybookCodex(rehearsalEnvironment(), "verify-rehearsal-bindings"))
+                .rejects.toThrow("REHEARSAL_EXECUTION_SCOPE");
+            expect(request).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
         }
     });
 

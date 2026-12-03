@@ -287,7 +287,9 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
                 expect(github.writes).toHaveLength(3);
                 expect(journalHttp.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
                 expect(modelHttp).toHaveBeenCalledTimes(2);
-                expect(JSON.parse(String(modelHttp.mock.calls[0][1]?.body))).toMatchObject({ maxResponses: 2 });
+                const brokerLease = JSON.parse(String(modelHttp.mock.calls[0][1]?.body));
+                expect(brokerLease).toMatchObject({ maxResponses: 2, bindingDigest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+                expect((await result).modelBindingSha256).toBe(brokerLease.bindingDigest);
                 expect(String(modelHttp.mock.calls[1][0])).toMatch(/\/revoke$/);
                 expect(upstream).not.toHaveBeenCalled();
                 expect(f.reserve).not.toHaveBeenCalled();

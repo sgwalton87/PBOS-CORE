@@ -2,36 +2,195 @@ import { once } from "node:events";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { expect, it, vi } from "vitest";
-import { CodexModelLeaseBroker } from "../codex-model-lease-broker";
+import { CodexModelLeaseBroker, type RehearsalBrokerStream } from "../codex-model-lease-broker";
 import { createStagingModelBrokerHandler } from "../../tools/mb03-staging-model-broker-http";
 
 const modelOrigin = "https://model.fixture.invalid";
 const adminOrigin = "https://admin.fixture.invalid";
 const adminCredential = "a".repeat(32);
+const bindingSha256 = "c".repeat(64);
+const sse = { "content-type": "text/event-stream" };
+const completedEvent = 'event: response.completed\r\ndata: {"type":"response.completed","response":{"status":"completed","output":"private fixture content"}}\r\n\r\n';
+const firstEvent = 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"private fixture content"}\n\n';
 
-async function openFixture(upstream: typeof fetch, model = "fixture-model") {
+async function openFixture(upstream: typeof fetch, model = "fixture-model", maxResponses?: 1 | 2) {
   const broker = new CodexModelLeaseBroker({
     adminCredential, openAiCredential: "x".repeat(32), modelOrigin, model,
   }, upstream);
   const lease = await broker.administer(new Request(adminOrigin + "/v1/codex/leases", {
     method: "POST", headers: { authorization: "Bearer " + adminCredential },
-    body: JSON.stringify({ fence: "1".repeat(36), bindingDigest: "a".repeat(64), audience: modelOrigin,
-      permission: "responses:create", deadline: new Date(Date.now() + 90_000).toISOString() }),
+    body: JSON.stringify({ fence: "1".repeat(36), bindingDigest: bindingSha256, audience: modelOrigin,
+      permission: "responses:create", deadline: new Date(Date.now() + 90_000).toISOString(), maxResponses }),
   }));
   expect(lease.status).toBe(201);
   const { token } = await lease.json() as { token: string };
-  const server = createServer(createStagingModelBrokerHandler(broker, adminOrigin, modelOrigin));
+  const evidence = vi.fn<(entry: RehearsalBrokerStream) => void>();
+  const server = createServer(createStagingModelBrokerHandler(broker, adminOrigin, modelOrigin, evidence));
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const client = request({ hostname: "127.0.0.1", port: (server.address() as AddressInfo).port,
-    path: "/v1/responses", method: "POST", headers: { host: new URL(modelOrigin).host, authorization: "Bearer " + token } });
-  client.on("error", () => {}); // An intentional disconnect may emit ECONNRESET.
-  return { client, close: async () => {
+  const newRequest = () => {
+    const req = request({ hostname: "127.0.0.1", port: (server.address() as AddressInfo).port,
+      path: "/v1/responses", method: "POST", headers: { host: new URL(modelOrigin).host, authorization: "Bearer " + token } });
+    req.on("error", () => {}); // An intentional disconnect may emit ECONNRESET.
+    return req;
+  };
+  const client = newRequest();
+  const revoke = async () => {
+    const revoked = await broker.administer(new Request(adminOrigin + "/v1/codex/leases/revoke", {
+      method: "POST", headers: { authorization: "Bearer " + adminCredential },
+      body: JSON.stringify({ fence: "1".repeat(36), bindingDigest: bindingSha256 }),
+    }));
+    expect(revoked.status).toBe(204);
+  };
+  return { client, newRequest, evidence, revoke, close: async () => {
     client.destroy();
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
   } };
 }
+
+async function finishRequest(client: ReturnType<typeof request>, stream = true) {
+  const received = once(client, "response");
+  client.end(JSON.stringify({ model: "fixture-model", stream }));
+  const [response] = await received;
+  const chunks: Buffer[] = [];
+  for await (const chunk of response) chunks.push(chunk);
+  return { status: response.statusCode, body: Buffer.concat(chunks).toString("utf8") };
+}
+
+function completionEvidence(responseOrdinal: 1 | 2): RehearsalBrokerStream {
+  return { event: "pbos.mb03.rehearsal-broker-stream.v1", bindingSha256, responseOrdinal };
+}
+
+it("records only completed rehearsal streams with ordinals assigned in charge order", async () => {
+  let firstStream!: ReadableStreamDefaultController<Uint8Array>;
+  const first = new ReadableStream<Uint8Array>({ start(controller) {
+    firstStream = controller;
+    controller.enqueue(Buffer.from(firstEvent));
+  } });
+  const upstream = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(first, { headers: sse }))
+    .mockResolvedValueOnce(new Response(completedEvent, { headers: sse }));
+  const { client, newRequest, close, evidence } = await openFixture(upstream, "fixture-model", 2);
+  let received = "";
+  let completed = false;
+  client.on("response", response => {
+    response.on("data", chunk => { received += chunk; });
+    response.on("end", () => { completed = true; });
+  });
+  try {
+    client.end(JSON.stringify({ model: "fixture-model", stream: true }));
+    await vi.waitFor(() => expect(received).toBe(firstEvent));
+    expect(evidence).not.toHaveBeenCalled();
+    await expect(finishRequest(newRequest())).resolves.toEqual({ status: 200, body: completedEvent });
+    expect(evidence.mock.calls).toEqual([[completionEvidence(2)]]);
+    const terminalFrame = Buffer.from(completedEvent);
+    firstStream.enqueue(terminalFrame.subarray(0, 17));
+    firstStream.enqueue(terminalFrame.subarray(17, -1));
+    firstStream.enqueue(terminalFrame.subarray(-1));
+    firstStream.close();
+    await vi.waitFor(() => expect(completed).toBe(true));
+    expect(received).toBe(firstEvent + completedEvent);
+    expect(evidence.mock.calls).toEqual([[completionEvidence(2)], [completionEvidence(1)]]);
+    await expect(finishRequest(newRequest())).resolves.toEqual({ status: 403, body: "" });
+    expect(upstream).toHaveBeenCalledTimes(2);
+    expect(evidence).toHaveBeenCalledTimes(2);
+  } finally {
+    await close();
+  }
+});
+
+it.each([undefined, 1] as const)("does not record ordinary stream completions (maxResponses=%s)", async maxResponses => {
+  const { client, close, evidence } = await openFixture(
+    async () => new Response(completedEvent, { headers: sse }), "fixture-model", maxResponses);
+  try {
+    await expect(finishRequest(client)).resolves.toEqual({ status: 200, body: completedEvent });
+    expect(evidence).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
+
+it.each([
+  ["clean EOF after a partial response", firstEvent],
+  ["provider failure event", completedEvent + 'event: response.failed\ndata: {"type":"response.failed"}\n\n'],
+  ["data-only cancellation", completedEvent + 'data: {"type":"response.cancelled"}\n\n'],
+  ["invalid terminal response", completedEvent.replace('"completed","output"', '"incomplete","output"')],
+] as const)("does not record a rehearsal stream with %s", async (_label, body) => {
+  const { client, close, evidence } = await openFixture(async () => new Response(body, { headers: sse }), "fixture-model", 2);
+  try {
+    await expect(finishRequest(client)).resolves.toEqual({ status: 200, body });
+    expect(evidence).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
+
+it("does not record non-SSE or unsuccessful upstream attempts and counts their charged ordinal", async () => {
+  const upstream = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ status: "completed" }))
+    .mockResolvedValueOnce(new Response(completedEvent, { headers: sse }));
+  const { client, newRequest, close, evidence } = await openFixture(upstream, "fixture-model", 2);
+  try {
+    await expect(finishRequest(client)).resolves.toEqual({ status: 502, body: "" });
+    expect(evidence).not.toHaveBeenCalled();
+    await expect(finishRequest(newRequest())).resolves.toEqual({ status: 200, body: completedEvent });
+    expect(evidence.mock.calls).toEqual([[completionEvidence(2)]]);
+  } finally {
+    await close();
+  }
+});
+
+it("does not record a completed event served without the requested streaming mode", async () => {
+  const { client, close, evidence } = await openFixture(
+    async () => new Response(completedEvent, { headers: sse }), "fixture-model", 2);
+  try {
+    await expect(finishRequest(client, false)).resolves.toEqual({ status: 200, body: completedEvent });
+    expect(evidence).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
+
+it.each(["disconnect", "upstream interrupt", "revocation"] as const)("does not record a rehearsal on %s after its terminal event", async ending => {
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  let signal: AbortSignal | null | undefined;
+  const source = new ReadableStream<Uint8Array>({ start(controller) {
+    stream = controller;
+    controller.enqueue(Buffer.from(completedEvent));
+  } });
+  const { client, close, evidence, revoke } = await openFixture(async (_url, init) => {
+    signal = init?.signal;
+    return new Response(source, { headers: sse });
+  }, "fixture-model", 2);
+  let received = "";
+  let interrupted = false;
+  let ended = false;
+  client.on("response", response => {
+    response.on("data", chunk => { received += chunk; });
+    response.on("error", () => { interrupted = true; });
+    response.on("end", () => { ended = true; });
+  });
+  try {
+    client.end(JSON.stringify({ model: "fixture-model", stream: true }));
+    await vi.waitFor(() => expect(received).toBe(completedEvent));
+    if (ending === "disconnect") {
+      client.destroy();
+      await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    } else if (ending === "upstream interrupt") {
+      stream.error(new Error("synthetic provider error"));
+      await vi.waitFor(() => expect(interrupted).toBe(true));
+    } else {
+      await revoke();
+      expect(signal?.aborted).toBe(true);
+      stream.close();
+      await vi.waitFor(() => expect(ended).toBe(true));
+    }
+    expect(evidence).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
 
 it.each(["complete", "interrupt"])("streams the first event and preserves the %s outcome", async ending => {
   let stream!: ReadableStreamDefaultController<Uint8Array>;

@@ -2,7 +2,9 @@ import base64
 import copy
 import hashlib
 import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -19,12 +21,15 @@ class RehearsalGateTest(unittest.TestCase):
                      "controllerEntrypoint": "a" * 64, "rehearsalControllerEntrypoint": "b" * 64}
         self.receipt = {"schema": "pbos.mb03.disposable-rehearsal.v1", "missionId": "MB03-MISSION-001",
             "status": "PASS", "execution": run, "verifiedAt": "2026-12-03T00:00:00Z",
+            "executionUid": "exec-uid", "attemptNonce": "964d9946-79c8-4185-bbdf-3594d0a735b5",
+            "executionStartedAt": "2026-12-02T23:58:40Z",
             "expiresAt": "2026-12-04T00:00:00Z", "checks": {
                 name: {"execution": run, "evidenceSha256": "b" * 64} for name in gate.CHECKS},
             "draftHead": "a" * 40, "checkoutSha": "a" * 40, "draftCount": 1, "changedFileCount": 1,
             "lostAcknowledgmentEvidenceSha256": "b" * 64, "differences": [], "plannedDeployment": self.pins}
         contract = dict.fromkeys(gate.PATH_PINS, "fixture")
         contract["upstreamVersion"] = "3"
+        contract["brokerRevision"] = gate.BROKER + "-00003-fixture"
         self.receipt["missionContract"] = {**contract, **dict.fromkeys(gate.SUBSTITUTIONS, "planned")}
         self.receipt["observedContract"] = {**contract, **dict.fromkeys(gate.SUBSTITUTIONS, "disposable")}
         self.receipt["missionContract"]["controllerEntrypoint"] = self.pins["controllerEntrypoint"]
@@ -32,7 +37,37 @@ class RehearsalGateTest(unittest.TestCase):
         self.receipt["differences"] = [{"field": field, "kind": kind, "mission": self.receipt["missionContract"][field],
                                         "test": self.receipt["observedContract"][field]}
                                        for field, kind in sorted(gate.SUBSTITUTIONS.items())]
+        result, execution, logs, revision = self.broker_exports()
+        self.receipt["brokerStreamProof"] = gate.prepare_broker_stream_proof(result, execution, logs, revision)
+        self.receipt["checks"]["brokerStream"]["evidenceSha256"] = gate.digest(self.receipt["brokerStreamProof"])
         self.now = gate.timestamp("2026-12-03T01:00:00Z")
+
+    def broker_exports(self):
+        receipt = self.receipt
+        result = {key: receipt[key] for key in ("execution", "attemptNonce", "executionStartedAt")}
+        result.update(schema="pbos.mb03.disposable-rehearsal-result.v1", status="REHEARSAL_DRAFT_PUBLISHED",
+                      stopReason="INDEPENDENT_VERIFICATION_REQUIRED", missionExecutionAuthorized=False, certificationGranted=False,
+                      checkpointSha256="c" * 64, workerEvidenceSha256=receipt["checks"]["workerEdit"]["evidenceSha256"],
+                      modelBindingSha256="d" * 64)
+        env = [{"name": key, "value": value} for key, value in (
+            ("PBOS_MISSION_EXECUTION_APPROVED", "false"), ("PBOS_REHEARSAL_EXECUTION_APPROVED", "true"),
+            ("PBOS_REHEARSAL_STORAGE_ID", result["attemptNonce"]))]
+        task = {"maxRetries": 0, "containers": [{"args": [gate.REHEARSAL_CONTROLLER_MODE], "env": env}]}
+        execution = {"kind": "Execution",
+                     "metadata": {"name": receipt["execution"].split("/")[-1], "namespace": "211508256780",
+                                  "uid": receipt["executionUid"], "labels": {"cloud.googleapis.com/location": gate.REGION,
+                                                                            "run.googleapis.com/job": gate.REHEARSAL_JOB}},
+                     "spec": {"taskCount": 1, "parallelism": 1, "template": {"spec": task}},
+                     "status": {"succeededCount": 1, "conditions": [{"type": "Completed", "status": "True"}],
+                                "startTime": "2026-12-02T23:58:30Z", "completionTime": "2026-12-02T23:59:00Z"}}
+        revision = receipt["observedContract"]["brokerRevision"]
+        logs = [{"timestamp": f"2026-12-02T23:58:5{ordinal}Z", "insertId": f"fixture-log-{ordinal}",
+                 "logName": f"projects/{gate.PROJECT}/logs/run.googleapis.com%2Fstdout",
+                 "resource": {"type": "cloud_run_revision", "labels": {"project_id": gate.PROJECT, "location": gate.REGION,
+                             "service_name": gate.BROKER, "revision_name": revision, "configuration_name": gate.BROKER}},
+                 "jsonPayload": {"event": gate.BROKER_STREAM_EVENT, "bindingSha256": result["modelBindingSha256"],
+                                 "responseOrdinal": ordinal}} for ordinal in (1, 2)]
+        return result, execution, logs, revision
 
     def verify(self, receipt, pins=None, author=gate.REVIEWER, body=None):
         review = {"id": 12, "user": {"id": author}, "issue_url": gate.ISSUE,
@@ -70,6 +105,68 @@ class RehearsalGateTest(unittest.TestCase):
         self.verify(self.receipt)
         with self.assertRaisesRegex(gate.HandoffError, "jobGeneration"):
             self.verify(self.receipt, dict(self.pins, jobGeneration="42"))
+
+    def test_broker_stream_proof_requires_exact_binding_completed_ordinals_and_provider_metadata(self):
+        result, execution, logs, revision = self.broker_exports()
+        self.assertEqual(gate.prepare_broker_stream_proof(result, execution, list(reversed(logs)), revision),
+                         self.receipt["brokerStreamProof"])
+        for key in ("project_id", "location", "service_name", "revision_name"):
+            other = copy.deepcopy(logs)
+            other[1]["resource"]["labels"][key] += "-other"
+            with self.subTest(provider=key), self.assertRaisesRegex(gate.HandoffError, "provider identity"):
+                gate.prepare_broker_stream_proof(result, execution, other, revision)
+        for changes, reason in (
+            ({"timestamp": "2026-12-02T23:58:39Z"}, "execution window"),
+            ({"timestamp": "2026-12-02T23:59:01Z"}, "execution window"),
+            ({"timestamp": "2026-12-02T23:58:50Z"}, "out of order"),
+            ({"timestamp": "invalid"}, "Malformed rehearsal evidence timestamp"),
+            ({"insertId": logs[0]["insertId"]}, "Duplicate"),
+            ({"logName": f"projects/{gate.PROJECT}/logs/custom"}, "provider identity"),
+            ({"jsonPayload": dict(logs[1]["jsonPayload"], responseOrdinal=True)}, "provider identity"),
+            ({"jsonPayload": dict(logs[1]["jsonPayload"], responseOrdinal=1)}, "Duplicate"),
+            ({"jsonPayload": dict(logs[1]["jsonPayload"], bindingSha256="e" * 64)}, "Expected two"),
+        ):
+            with self.subTest(change=changes), self.assertRaisesRegex(gate.HandoffError, reason):
+                gate.prepare_broker_stream_proof(result, execution, [logs[0], dict(logs[1], **changes)], revision)
+        with self.assertRaisesRegex(gate.HandoffError, "Expected two"):
+            gate.prepare_broker_stream_proof(result, execution, [*logs, *logs[:1]], revision)
+        with self.assertRaisesRegex(gate.HandoffError, "rehearsal result"):
+            gate.prepare_broker_stream_proof(dict(result, missionExecutionAuthorized=True), execution, logs, revision)
+        with self.assertRaisesRegex(gate.HandoffError, "nonce differs"):
+            gate.prepare_broker_stream_proof(dict(result, attemptNonce="5ee562e8-d436-42ea-a442-093240c21971"), execution, logs, revision)
+        with self.assertRaisesRegex(gate.HandoffError, "execution resource"):
+            gate.prepare_broker_stream_proof(dict(result, execution=result["execution"] + "2"), execution, logs, revision)
+
+    def test_broker_stream_proof_is_part_of_the_independently_reviewed_receipt(self):
+        self.verify(self.receipt)
+        for key, value in (("executionUid", "different-uid"), ("brokerRevision", gate.BROKER + "-00004-fixture"),
+                           ("attemptNonce", "5ee562e8-d436-42ea-a442-093240c21971"), ("workerEvidenceSha256", "e" * 64)):
+            other = copy.deepcopy(self.receipt)
+            other["brokerStreamProof"][key] = value
+            other["checks"]["brokerStream"]["evidenceSha256"] = gate.digest(other["brokerStreamProof"])
+            with self.subTest(key=key), self.assertRaisesRegex(gate.HandoffError, "broker stream proof"):
+                self.verify(other)
+        with self.assertRaisesRegex(gate.HandoffError, "broker stream proof"):
+            self.verify({key: value for key, value in self.receipt.items() if key != "brokerStreamProof"})
+        changed = copy.deepcopy(self.receipt)
+        changed["brokerStreamProof"]["events"][1]["insertId"] = "different-log"
+        with self.assertRaisesRegex(gate.HandoffError, "broker stream proof"):
+            self.verify(changed)
+
+    def test_broker_stream_cli_prepares_local_evidence_without_approval(self):
+        result, execution, logs, revision = self.broker_exports()
+        with tempfile.TemporaryDirectory() as temp:
+            args = [sys.executable, str(Path(gate.__file__)), "verify-broker-stream", "--broker-revision", revision]
+            for name, content in (("controller-result", result), ("execution-export", execution), ("broker-logs", logs)):
+                path = Path(temp) / (name + ".json")
+                path.write_text(json.dumps(content), encoding="utf-8")
+                args.extend(("--" + name, str(path)))
+            completed = subprocess.run(args, check=True, capture_output=True, text=True, timeout=5)
+        output = json.loads(completed.stdout)
+        self.assertEqual(output, {"status": "BROKER_STREAM_EVIDENCE_PREPARED",
+                                  "proof": self.receipt["brokerStreamProof"],
+                                  "proofSha256": self.receipt["checks"]["brokerStream"]["evidenceSha256"],
+                                  "independentReviewRequired": True, "missionExecutionAuthorized": False})
 
     def test_deployment_requires_unambiguous_literal_controller_and_broker_pins(self):
         pins = {"PBOS_PLAYBOOK_IMAGE": "worker-image", "PBOS_CODEX_BINARY_SHA256": "a" * 64,
@@ -367,6 +464,9 @@ class RehearsalGateTest(unittest.TestCase):
         container["env"].append(source_env)
         gate.verify_execution(receipt, lookup)
         lookup.assert_called_once_with("pbos-mb03-playbook-rehearsal-abc")
+        with patch.dict(receipt["brokerStreamProof"], executionCompletedAt="2026-12-02T23:59:01Z"), \
+                self.assertRaisesRegex(gate.HandoffError, "provider execution completion"):
+            gate.verify_execution(receipt, lookup)
         container["env"].remove(source_env)
         for overrides in ([], [dict(source_env, value="a" * 40)], [source_env, source_env]):
             with self.subTest(overrides=overrides), patch.dict(container, env=[*container["env"], *overrides]), \
