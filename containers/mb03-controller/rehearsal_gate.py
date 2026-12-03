@@ -26,6 +26,7 @@ ISSUE = f"https://api.github.com/repos/{REPO}/issues/95"
 REVIEWER = 359396399
 HASH = r"[0-9a-f]{64}"
 ATTEMPT_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+MAX_WORKER_ARCHIVE = 8 * 1024 * 1024
 CHECKS = {"workerEdit", "brokerStream", "exactDiff", "draftPublication", "exactHeadCI",
           "workerShutdown", "credentialRetirement", "independentExecutionReceipt"}
 
@@ -241,7 +242,39 @@ def require_broker_revision(revision):
             "Invalid staging broker revision")
 
 
-def prepare_broker_stream_proof(result, execution, logs, revision):
+def derive_worker_archive_binding_sha256(worker_archive, result, container):
+    require(isinstance(worker_archive, bytes) and 0 < len(worker_archive) <= MAX_WORKER_ARCHIVE
+            and hashlib.sha256(worker_archive).hexdigest() == result["workerEvidenceSha256"],
+            "Rehearsal worker archive does not match the controller's exact evidence bytes")
+    archive = json.loads(worker_archive.decode("utf-8"))
+    evidence = archive.get("value") if isinstance(archive, dict) else None
+    require(isinstance(evidence, dict) and evidence.get("schema") == "pbos.mb03.hosted-remote-worker.v1",
+            "Unknown rehearsal worker archive format")
+    nonce = result["attemptNonce"]
+    expected_mission = {"missionId": "MB03-MISSION-001", "repository": "sgwalton87/playbook-platform",
+                        "environment": "DISPOSABLE", "sourceSha": reviewed_playbook_source(container),
+                        "workerId": literal_env(container, "PBOS_WORKER_ID"),
+                        "stateNamespace": "mb03-rehearsal-" + nonce, "attemptId": nonce,
+                        "allowedPaths": ["docs/pbos-missions/MB03-MISSION-001.md"]}
+    binding = evidence.get("binding")
+    require(isinstance(binding, dict) and set(binding) == {"authorityId", "fence", "approvalDigest", "mission", "deadline"}
+            and binding["mission"] == expected_mission
+            and all(isinstance(binding[key], str) and re.fullmatch(pattern, binding[key])
+                    for key, pattern in (("authorityId", r"[a-zA-Z0-9._-]+"), ("fence", ATTEMPT_ID), ("approvalDigest", HASH)))
+            and isinstance(binding["deadline"], str)
+            and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z", binding["deadline"])
+            and re.fullmatch(r"[a-zA-Z0-9._-]+", expected_mission["workerId"]),
+            "Rehearsal worker archive binding does not match the executed worker attempt")
+    evidence_time(binding["deadline"])
+    # The binding shape contains only ASCII strings and one path array, so the
+    # controller's sorted canonical JSON and this verifier's digest match.
+    binding_sha256 = digest(binding)
+    require(binding_sha256 == result["modelBindingSha256"],
+            "Rehearsal controller model binding does not match the worker archive")
+    return binding_sha256
+
+
+def prepare_broker_stream_proof(result, execution, worker_archive, logs, revision):
     """Normalize local provider exports for a reviewer to verify independently."""
     require_broker_revision(revision)
     require(isinstance(result, dict) and result.get("schema") == "pbos.mb03.disposable-rehearsal-result.v1"
@@ -259,6 +292,7 @@ def prepare_broker_stream_proof(result, execution, logs, revision):
     task = execution["spec"]["template"]["spec"]
     container, = task["containers"]
     require_rehearsal_execution_mode(container, nonce)
+    binding_sha256 = derive_worker_archive_binding_sha256(worker_archive, result, container)
     labels = {"project_id": PROJECT, "location": REGION, "service_name": BROKER, "revision_name": revision}
     require(isinstance(logs, list) and len(logs) <= 1000, "Unexpected broker log export")
     events = []
@@ -266,7 +300,7 @@ def prepare_broker_stream_proof(result, execution, logs, revision):
         require(isinstance(entry, dict), "Malformed broker log entry")
         payload = entry.get("jsonPayload")
         if not isinstance(payload, dict) or payload.get("event") != BROKER_STREAM_EVENT or \
-                payload.get("bindingSha256") != result["modelBindingSha256"]:
+                payload.get("bindingSha256") != binding_sha256:
             continue
         resource = entry.get("resource")
         require(set(payload) == {"event", "bindingSha256", "responseOrdinal"}
@@ -283,7 +317,7 @@ def prepare_broker_stream_proof(result, execution, logs, revision):
     return {"schema": BROKER_STREAM_PROOF, "project": PROJECT, "region": REGION, "brokerService": BROKER,
             "brokerRevision": revision, "execution": result["execution"], "executionUid": execution["metadata"]["uid"],
             "attemptNonce": nonce, "executionStartedAt": controller_start, "executionCompletedAt": completed,
-            "controllerResultSha256": digest(result), "modelBindingSha256": result["modelBindingSha256"],
+            "controllerResultSha256": digest(result), "modelBindingSha256": binding_sha256,
             "workerEvidenceSha256": result["workerEvidenceSha256"], "events": events}
 
 
@@ -602,13 +636,16 @@ def require_passing_rehearsal(controller_mode):
         raise HandoffError("Rehearsal receipt, independent review or live deployment metadata unavailable or malformed") from exc
 
 
-def read_review_export(path):
-    maximum = 1024 * 1024
+def read_evidence_export(path, maximum):
     require(path.is_file(), "Expected a regular local evidence export")
     with path.open("rb") as source:
         data = source.read(maximum + 1)
     require(0 < len(data) <= maximum, "Local evidence export is empty or too large")
-    return json.loads(data)
+    return data
+
+
+def read_review_export(path):
+    return json.loads(read_evidence_export(path, 1024 * 1024))
 
 
 if __name__ == "__main__":
@@ -620,9 +657,10 @@ if __name__ == "__main__":
     inspect.add_argument("--writer-bot-id", required=True, type=int)
     storage = commands.add_parser("inspect-storage", help="Compare deployed GCS mounts and journal before running a rehearsal")
     storage.add_argument("--job", required=True)
-    broker = commands.add_parser("verify-broker-stream", help="Prepare a draft proof from local controller and Cloud Logging exports")
+    broker = commands.add_parser("verify-broker-stream", help="Prepare a draft proof from local controller, worker archive and broker logs")
     broker.add_argument("--controller-result", type=Path, required=True)
     broker.add_argument("--execution-export", type=Path, required=True)
+    broker.add_argument("--worker-archive", type=Path, required=True)
     broker.add_argument("--broker-logs", type=Path, required=True)
     broker.add_argument("--broker-revision", required=True)
     args = parser.parse_args()
@@ -633,7 +671,8 @@ if __name__ == "__main__":
             print(json.dumps(inspect_fixture_ci(args.execution, args.worker_sha256, args.writer_bot_id)))
         elif args.operation == "verify-broker-stream":
             proof = prepare_broker_stream_proof(read_review_export(args.controller_result),
-                read_review_export(args.execution_export), read_review_export(args.broker_logs), args.broker_revision)
+                read_review_export(args.execution_export), read_evidence_export(args.worker_archive, MAX_WORKER_ARCHIVE),
+                read_review_export(args.broker_logs), args.broker_revision)
             print(json.dumps({"status": "BROKER_STREAM_EVIDENCE_PREPARED", "proof": proof, "proofSha256": digest(proof),
                               "independentReviewRequired": True, "missionExecutionAuthorized": False}))
     except HandoffError as exc:

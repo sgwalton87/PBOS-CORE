@@ -40,6 +40,7 @@ on:
       - infra/mb03/**
       - pbos/tools/mb03-protected-playbook-codex.ts
       - pbos/tools/mb03-mission-package.ts
+      - pbos/tools/mb03-rehearsal-state.ts
       - pbos/genesis-state/gcs-disposable-state.ts
       - pbos/genesis-state/gcs-state-request.cjs
       - pbos/genesis-state/mb03-storage-routes.*
@@ -56,7 +57,9 @@ on:
       - containers/mb03-controller/recovery_handoff.py
       - containers/mb03-controller/recovery_custodian.py
       - containers/mb03-controller/rehearsal_gate.py
+      - containers/mb03-controller/rehearsal_manifest.py
       - containers/mb03-controller/tests/test_rehearsal_gate.py
+      - containers/mb03-controller/tests/test_rehearsal_manifest.py
       - pbos/master-builder/remote-model-credential.ts
       - pbos/master-builder/remote-dispatch-journal.ts
       - pbos/master-builder/tests/mb032-vercel-canary.test.ts
@@ -128,7 +131,7 @@ jobs:
             python3 -c 'import json, sys; from recovery_custodian import TerminalCustody; TerminalCustody(None, None, None).check_preview(json.load(sys.stdin))'
       - run: ./node_modules/.bin/vitest run tests/terminal-successor-admission.test.ts pbos/production-runtime/tests/hosted-playbook-codex-composition.test.ts pbos/tools/tests/mb03-sign-mission.test.ts pbos/tools/tests/mb03-mission-package.test.ts pbos/tools/tests/mb03-protected-playbook-codex.test.ts
       - run: ./node_modules/.bin/vitest run pbos/master-builder/tests/mb032-vercel-canary.test.ts pbos/master-builder/tests/mb03-playbook-vercel-provider.test.ts
-      - run: ./node_modules/.bin/vitest run pbos/tools/tests/mb03-rehearsal-storage.test.ts pbos/tools/tests/mb03-disposable-state-writer.test.ts pbos/master-builder/tests/gcs-hosted-evidence.test.ts
+      - run: ./node_modules/.bin/vitest run pbos/tools/tests/mb03-rehearsal-storage.test.ts pbos/tools/tests/mb03-rehearsal-state.test.ts pbos/tools/tests/mb03-disposable-state-writer.test.ts pbos/master-builder/tests/gcs-hosted-evidence.test.ts
       - run: python3 -m unittest discover -s containers/mb03-controller/tests
   offline-build:
     name: Build and test protected controller image — no mission

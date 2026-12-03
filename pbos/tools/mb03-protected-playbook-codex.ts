@@ -31,6 +31,7 @@ import type { PlanReadyRecoveryAuthorization } from "../production-runtime/hoste
 import { inspectHostedPlanReady, interruptedPlan, prepareHostedPlanReadyHandoff } from "../production-runtime/hosted-plan-ready-inspection";
 import { checkpointSealer } from "./mb03-hosted-executor";
 import { probeVercelWorkerBoot, rehearsalWorker, VercelPlaybookProvider } from "../master-builder/vercel-remote-provider";
+import { PLAYBOOK_REMOTE_REPOSITORY } from "../master-builder/playbook-remote-mission";
 import { GcsRemoteDispatchJournal } from "../master-builder/remote-dispatch-journal";
 import { HttpsModelLeaseIssuer } from "../master-builder/remote-model-credential";
 import { GcsHostedEvidence } from "../master-builder/gcs-hosted-evidence";
@@ -42,7 +43,7 @@ import { successorLineage, policyDigest } from "../production-runtime/terminal-s
 import terminalReview from "../../infra/mb03/mission-001-continuation-review.json";
 import { recoveryPreview, recoveryKeyFingerprint } from "./mb03-sign-mission";
 import {
-    inspectOriginalRecoveryPackage, MB03_PROTECTED_PACKAGE_BINDINGS, validateProtectedPlaybookMissionFile,
+    inspectOriginalRecoveryPackage, MB03_PROTECTED_PACKAGE_BINDINGS, REHEARSAL_MISSION, validateProtectedPlaybookMissionFile,
     validateProtectedRehearsalFile, type ProtectedPlaybookMissionFile, type ProtectedRehearsalFile
 } from "./mb03-mission-package";
 
@@ -178,6 +179,14 @@ function requireRehearsalWriter(config: ProtectedMb03Environment) {
     if (!writerGrant?.trim() || Buffer.byteLength(writerGrant) > 65536 || !bot || !/^[1-9][0-9]*$/.test(bot) ||
         !Number.isSafeInteger(Number(bot))) throw Error("REHEARSAL_EXECUTION_SCOPE");
     return { writerGrant, writerBotId: Number(bot) };
+}
+
+export function assertRehearsalQueueAdmission(state: GenesisStateRepository, namespace: string, attemptId: string): void {
+    new ProductionMissionRunner(state).assertHostedDisposableAdmission({
+        systemId: MB03_PROTECTED_PACKAGE_BINDINGS.systemId,
+        repository: PLAYBOOK_REMOTE_REPOSITORY,
+        authorizationArtifactId: `hosted-approval:${attemptId}`
+    }, { namespace, attemptId, missionId: REHEARSAL_MISSION });
 }
 
 export type ProtectedMb03FileCategory =
@@ -446,6 +455,9 @@ export async function runProtectedMb03PlaybookCodex(
     state.assertDisposableAuthority(config.PBOS_DISPOSABLE_AUTHORITY_ID);
     const runtime = new ProductionRuntimeService(state);
     if (!runtime.verifyIntegrity().valid) throw new Error("Disposable state integrity failed.");
+    if (rehearsal && verifyOnly) {
+        assertRehearsalQueueAdmission(state, config.PBOS_STATE_NAMESPACE, rehearsal.nonce);
+    }
 
     // Observe independently: the sealed canonical snapshot is NEVER the
     // mutation store. This proves read-only lineage, not runtime approval.
@@ -483,7 +495,7 @@ export async function runProtectedMb03PlaybookCodex(
             schema: "pbos.mb03.rehearsal-bindings.v1", status: "REHEARSAL_BINDINGS_VERIFIED",
             execution: rehearsal.execution, attemptNonce: rehearsal.nonce, stateNamespace: config.PBOS_STATE_NAMESPACE,
             sourceSha: config.PBOS_PLAYBOOK_SOURCE_SHA, workerImage: config.PBOS_PLAYBOOK_IMAGE,
-            neonRole: config.PBOS_EXPECTED_NEON_ROLE, journalProtectionVerified: true,
+            neonRole: config.PBOS_EXPECTED_NEON_ROLE, journalProtectionVerified: true, rehearsalQueueHeadVerified: true,
             rehearsalExecutionAuthorized: false, missionExecutionAuthorized: false
         };
     }

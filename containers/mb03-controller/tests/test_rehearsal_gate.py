@@ -37,21 +37,34 @@ class RehearsalGateTest(unittest.TestCase):
         self.receipt["differences"] = [{"field": field, "kind": kind, "mission": self.receipt["missionContract"][field],
                                         "test": self.receipt["observedContract"][field]}
                                        for field, kind in sorted(gate.SUBSTITUTIONS.items())]
-        result, execution, logs, revision = self.broker_exports()
-        self.receipt["brokerStreamProof"] = gate.prepare_broker_stream_proof(result, execution, logs, revision)
+        result, execution, archive, logs, revision = self.broker_exports()
+        self.receipt["checks"]["workerEdit"]["evidenceSha256"] = result["workerEvidenceSha256"]
+        self.receipt["brokerStreamProof"] = gate.prepare_broker_stream_proof(result, execution, archive, logs, revision)
         self.receipt["checks"]["brokerStream"]["evidenceSha256"] = gate.digest(self.receipt["brokerStreamProof"])
         self.now = gate.timestamp("2026-12-03T01:00:00Z")
 
     def broker_exports(self):
         receipt = self.receipt
         result = {key: receipt[key] for key in ("execution", "attemptNonce", "executionStartedAt")}
+        source = "b2c2259d67f30ca068f32cd1889542991f294e42"
+        worker_id = "vercel-pbos-canary-01"
+        binding = {"authorityId": "reviewed-authority", "fence": "97c62fe1-0b6f-4bf4-9a76-d508d1d8c5fb",
+                   "approvalDigest": "a" * 64, "deadline": "2026-12-02T23:59:45.000Z",
+                   "mission": {"missionId": "MB03-MISSION-001", "repository": "sgwalton87/playbook-platform",
+                               "environment": "DISPOSABLE", "sourceSha": source, "workerId": worker_id,
+                               "attemptId": result["attemptNonce"], "stateNamespace": "mb03-rehearsal-" + result["attemptNonce"],
+                               "allowedPaths": ["docs/pbos-missions/MB03-MISSION-001.md"]}}
+        archive = json.dumps({"retainUntil": "2027-03-02T23:59:00.000Z", "value": {
+            "schema": "pbos.mb03.hosted-remote-worker.v1", "binding": binding}},
+            sort_keys=True, separators=(",", ":")).encode()
         result.update(schema="pbos.mb03.disposable-rehearsal-result.v1", status="REHEARSAL_DRAFT_PUBLISHED",
                       stopReason="INDEPENDENT_VERIFICATION_REQUIRED", missionExecutionAuthorized=False, certificationGranted=False,
-                      checkpointSha256="c" * 64, workerEvidenceSha256=receipt["checks"]["workerEdit"]["evidenceSha256"],
-                      modelBindingSha256="d" * 64)
+                      checkpointSha256="c" * 64, workerEvidenceSha256=hashlib.sha256(archive).hexdigest(),
+                      modelBindingSha256=gate.digest(binding))
         env = [{"name": key, "value": value} for key, value in (
             ("PBOS_MISSION_EXECUTION_APPROVED", "false"), ("PBOS_REHEARSAL_EXECUTION_APPROVED", "true"),
-            ("PBOS_REHEARSAL_STORAGE_ID", result["attemptNonce"]))]
+            ("PBOS_REHEARSAL_STORAGE_ID", result["attemptNonce"]), ("PBOS_PLAYBOOK_SOURCE_SHA", source),
+            ("PBOS_WORKER_ID", worker_id))]
         task = {"maxRetries": 0, "containers": [{"args": [gate.REHEARSAL_CONTROLLER_MODE], "env": env}]}
         execution = {"kind": "Execution",
                      "metadata": {"name": receipt["execution"].split("/")[-1], "namespace": "211508256780",
@@ -67,7 +80,7 @@ class RehearsalGateTest(unittest.TestCase):
                              "service_name": gate.BROKER, "revision_name": revision, "configuration_name": gate.BROKER}},
                  "jsonPayload": {"event": gate.BROKER_STREAM_EVENT, "bindingSha256": result["modelBindingSha256"],
                                  "responseOrdinal": ordinal}} for ordinal in (1, 2)]
-        return result, execution, logs, revision
+        return result, execution, archive, logs, revision
 
     def verify(self, receipt, pins=None, author=gate.REVIEWER, body=None):
         review = {"id": 12, "user": {"id": author}, "issue_url": gate.ISSUE,
@@ -107,14 +120,14 @@ class RehearsalGateTest(unittest.TestCase):
             self.verify(self.receipt, dict(self.pins, jobGeneration="42"))
 
     def test_broker_stream_proof_requires_exact_binding_completed_ordinals_and_provider_metadata(self):
-        result, execution, logs, revision = self.broker_exports()
-        self.assertEqual(gate.prepare_broker_stream_proof(result, execution, list(reversed(logs)), revision),
+        result, execution, archive, logs, revision = self.broker_exports()
+        self.assertEqual(gate.prepare_broker_stream_proof(result, execution, archive, list(reversed(logs)), revision),
                          self.receipt["brokerStreamProof"])
         for key in ("project_id", "location", "service_name", "revision_name"):
             other = copy.deepcopy(logs)
             other[1]["resource"]["labels"][key] += "-other"
             with self.subTest(provider=key), self.assertRaisesRegex(gate.HandoffError, "provider identity"):
-                gate.prepare_broker_stream_proof(result, execution, other, revision)
+                gate.prepare_broker_stream_proof(result, execution, archive, other, revision)
         for changes, reason in (
             ({"timestamp": "2026-12-02T23:58:39Z"}, "execution window"),
             ({"timestamp": "2026-12-02T23:59:01Z"}, "execution window"),
@@ -127,15 +140,39 @@ class RehearsalGateTest(unittest.TestCase):
             ({"jsonPayload": dict(logs[1]["jsonPayload"], bindingSha256="e" * 64)}, "Expected two"),
         ):
             with self.subTest(change=changes), self.assertRaisesRegex(gate.HandoffError, reason):
-                gate.prepare_broker_stream_proof(result, execution, [logs[0], dict(logs[1], **changes)], revision)
+                gate.prepare_broker_stream_proof(result, execution, archive, [logs[0], dict(logs[1], **changes)], revision)
         with self.assertRaisesRegex(gate.HandoffError, "Expected two"):
-            gate.prepare_broker_stream_proof(result, execution, [*logs, *logs[:1]], revision)
+            gate.prepare_broker_stream_proof(result, execution, archive, [*logs, *logs[:1]], revision)
         with self.assertRaisesRegex(gate.HandoffError, "rehearsal result"):
-            gate.prepare_broker_stream_proof(dict(result, missionExecutionAuthorized=True), execution, logs, revision)
+            gate.prepare_broker_stream_proof(dict(result, missionExecutionAuthorized=True), execution, archive, logs, revision)
         with self.assertRaisesRegex(gate.HandoffError, "nonce differs"):
-            gate.prepare_broker_stream_proof(dict(result, attemptNonce="5ee562e8-d436-42ea-a442-093240c21971"), execution, logs, revision)
+            gate.prepare_broker_stream_proof(dict(result, attemptNonce="5ee562e8-d436-42ea-a442-093240c21971"),
+                                             execution, archive, logs, revision)
         with self.assertRaisesRegex(gate.HandoffError, "execution resource"):
-            gate.prepare_broker_stream_proof(dict(result, execution=result["execution"] + "2"), execution, logs, revision)
+            gate.prepare_broker_stream_proof(dict(result, execution=result["execution"] + "2"), execution, archive, logs, revision)
+
+    def test_broker_stream_proof_uses_the_binding_from_exact_retained_worker_bytes(self):
+        result, execution, archive, logs, revision = self.broker_exports()
+        # Also calculated with remote-attestation.ts evidenceJson and evidenceDigest.
+        self.assertEqual(result["modelBindingSha256"], "dde9c7806c5d56b3930abf9bca687a7c9c85cd31457616ebce9413ff60e68e37")
+        spliced_result = dict(result, modelBindingSha256="e" * 64)
+        spliced_logs = copy.deepcopy(logs)
+        for log in spliced_logs:
+            log["jsonPayload"]["bindingSha256"] = spliced_result["modelBindingSha256"]
+        with self.assertRaisesRegex(gate.HandoffError, "model binding does not match"):
+            gate.prepare_broker_stream_proof(spliced_result, execution, archive, spliced_logs, revision)
+        with self.assertRaisesRegex(gate.HandoffError, "exact evidence bytes"):
+            gate.prepare_broker_stream_proof(result, execution, archive + b"\n", logs, revision)
+        for key, value in (("environment", "PRODUCTION"), ("attemptId", "5ee562e8-d436-42ea-a442-093240c21971"),
+                           ("sourceSha", "e" * 40), ("allowedPaths", ["unrelated.md"]), ("workerId", "another-worker")):
+            changed = json.loads(archive)
+            binding = changed["value"]["binding"]
+            binding["mission"][key] = value
+            changed_archive = json.dumps(changed).encode()
+            changed_result = dict(result, workerEvidenceSha256=hashlib.sha256(changed_archive).hexdigest(),
+                                  modelBindingSha256=gate.digest(binding))
+            with self.subTest(key=key), self.assertRaisesRegex(gate.HandoffError, "executed worker attempt"):
+                gate.prepare_broker_stream_proof(changed_result, execution, changed_archive, logs, revision)
 
     def test_broker_stream_proof_is_part_of_the_independently_reviewed_receipt(self):
         self.verify(self.receipt)
@@ -154,13 +191,16 @@ class RehearsalGateTest(unittest.TestCase):
             self.verify(changed)
 
     def test_broker_stream_cli_prepares_local_evidence_without_approval(self):
-        result, execution, logs, revision = self.broker_exports()
+        result, execution, archive, logs, revision = self.broker_exports()
         with tempfile.TemporaryDirectory() as temp:
             args = [sys.executable, str(Path(gate.__file__)), "verify-broker-stream", "--broker-revision", revision]
             for name, content in (("controller-result", result), ("execution-export", execution), ("broker-logs", logs)):
                 path = Path(temp) / (name + ".json")
                 path.write_text(json.dumps(content), encoding="utf-8")
                 args.extend(("--" + name, str(path)))
+            archive_path = Path(temp) / "worker-archive.json"
+            archive_path.write_bytes(archive)
+            args.extend(("--worker-archive", str(archive_path)))
             completed = subprocess.run(args, check=True, capture_output=True, text=True, timeout=5)
         output = json.loads(completed.stdout)
         self.assertEqual(output, {"status": "BROKER_STREAM_EVIDENCE_PREPARED",
@@ -261,7 +301,8 @@ class RehearsalGateTest(unittest.TestCase):
         repo = {"id": gate.FIXTURE_ID, "default_branch": "main"}
         head, branch = receipt["draftHead"], "pbos/mission-MB03-MISSION-001"
         pr = {"number": 1, "user": {"id": 123, "type": "Bot"},
-              "body": f"Disposable rehearsal execution {receipt['execution']}\nWorker evidence SHA-256 " + "b" * 64,
+              "body": f"Disposable rehearsal execution {receipt['execution']}\nWorker evidence SHA-256 " +
+                      receipt["checks"]["workerEdit"]["evidenceSha256"],
               "draft": True, "state": "open", "head": {"repo": repo, "sha": head, "ref": branch},
               "base": {"repo": repo, "sha": gate.FIXTURE_BASE, "ref": "main"}}
         run = {"id": 10, "repository": repo, "event": "workflow_dispatch", "workflow_id": 439358392,

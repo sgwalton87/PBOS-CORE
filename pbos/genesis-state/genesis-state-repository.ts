@@ -98,15 +98,16 @@ export class GenesisStateRepository {
         }
     }
 
-    static createDisposable(path: string, namespace: string): GenesisStateRepository {
+    static createDisposable(path: string, namespace: string, initialQueue?: readonly MissionQueueItem[]): GenesisStateRepository {
         const directory = lstatSync(dirname(path));
         if (!/^[A-Za-z0-9._-]+$/.test(namespace) || realpathSync(dirname(path)) !== resolve(dirname(path)) ||
             !directory.isDirectory() || (directory.mode & 0o077) !== 0) {
             throw new Error("Disposable Genesis requires a canonical private directory and namespace.");
         }
+        const queue = initialQueue === undefined ? {} : { missionQueue: new GovernedMissionQueue().reconcile(initialQueue) };
         writeFileSync(path, JSON.stringify({ disposableNamespace: namespace, disposableAuthorityId: randomUUID(),
             disposablePlacement: disposablePlacement(path), systems: [], blueprints: [],
-            sessions: [], grants: [], audit: [] }) + "\n", { flag: "wx", mode: 0o600 });
+            sessions: [], grants: [], audit: [], ...queue }) + "\n", { flag: "wx", mode: 0o600 });
         return new GenesisStateRepository(path, namespace);
     }
 

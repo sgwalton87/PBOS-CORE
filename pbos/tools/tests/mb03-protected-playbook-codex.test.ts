@@ -1,11 +1,14 @@
 import { generateKeyPairSync } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { GenesisStateRepository } from "../../genesis-state";
 import { rehearsalWorker } from "../../master-builder/vercel-remote-provider";
-import { allowsManagedSecretAlias, googleRuntimeIdentity, protectedMb03FileBoundaryCode, readProtectedMb03File, runProtectedMb03PlaybookCodex, requireProtectedMb03Environment } from "../mb03-protected-playbook-codex";
+import { ProductionRuntimeService } from "../../production-runtime/production-runtime-service";
+import type { MissionQueueItem } from "../../production-runtime/contracts";
+import { allowsManagedSecretAlias, assertRehearsalQueueAdmission, googleRuntimeIdentity, protectedMb03FileBoundaryCode, readProtectedMb03File, runProtectedMb03PlaybookCodex, requireProtectedMb03Environment } from "../mb03-protected-playbook-codex";
 
 const SHA = "a".repeat(64);
 function fixture(): NodeJS.ProcessEnv {
@@ -326,6 +329,35 @@ describe("MB-03 disposable Cloud Run rehearsal entrypoint", () => {
         } finally {
             vi.unstubAllGlobals();
             vi.unstubAllEnvs();
+        }
+    });
+
+    it("verifies the actual approval-required queue head without mutating the state", () => {
+        const dir = realpathSync(mkdtempSync(join(tmpdir(), "mb03-rehearsal-queue-")));
+        try {
+            const path = join(dir, "genesis-state.json");
+            const namespace = "mb03-rehearsal-" + nonce;
+            const state = GenesisStateRepository.createDisposable(path, namespace);
+            const runtime = new ProductionRuntimeService(state);
+            const mounted = new GenesisStateRepository(path, namespace, { readOnlyRemote: true });
+            const mission: MissionQueueItem = {
+                systemId: "PLAYBOOK-SYSTEM-001", missionId: "MB03-MISSION-001", title: "Disposable worker rehearsal",
+                dependencies: [], status: "QUEUED", rationale: "Verify the one-file edit", approvalRequired: true, evidenceIds: []
+            };
+            const inspect = () => assertRehearsalQueueAdmission(mounted, namespace, nonce);
+            expect(inspect).toThrow("approval-required queue head");
+            for (const queue of [[{ ...mission, approvalRequired: false }],
+                [{ ...mission, status: "COMPLETE" as const }],
+                [{ ...mission, missionId: "MB03-MISSION-002" }, mission]]) {
+                runtime.reconcileQueue(mission.systemId, queue);
+                expect(inspect).toThrow("approval-required queue head");
+            }
+            runtime.reconcileQueue(mission.systemId, [mission]);
+            const before = readFileSync(path);
+            expect(inspect).not.toThrow();
+            expect(readFileSync(path)).toEqual(before);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
         }
     });
 
