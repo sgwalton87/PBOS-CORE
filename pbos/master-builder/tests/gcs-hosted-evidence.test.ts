@@ -64,6 +64,31 @@ describe("hosted evidence publication", () => {
         expect(http.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
     });
 
+    it.each(["committed", "absent", "corrupt"])("reconciles a lost upload acknowledgment against the exact object (%s)", async outcome => {
+        let stored = "";
+        let name = "";
+        const methods: string[] = [];
+        const http = vi.fn<typeof fetch>(async (input, init) => {
+            const url = new URL(String(input));
+            methods.push(String(init?.method));
+            if (init?.method === "POST") {
+                stored = String(init.body);
+                name = "synthetic/evidence/" + evidenceDigest(stored);
+                expect(url.searchParams.get("name")).toBe(name);
+                // A warm mount can outlast a provider-side object.
+                writeFileSync(join(directory, evidenceDigest(stored)), stored, { mode: 0o600 });
+                throw new TypeError("Fixture lost connection after upload");
+            }
+            expect(url.pathname).toBe("/storage/v1/b/pbos-genesis-staging-mb03-execution-state/o/" + encodeURIComponent(name));
+            if (outcome === "absent") return new Response(null, {status:404});
+            return new Response(outcome === "committed" ? stored : stored + "x", {headers:{"x-goog-generation":"9"}});
+        });
+        const result = new GcsHostedEvidence(directory, async () => "fixture", http).preserve({fixture:true});
+        if (outcome === "committed") expect(await result).toBe(evidenceDigest(stored));
+        else await expect(result).rejects.toThrow(/Existing evidence/);
+        expect(methods).toEqual(["POST", "GET"]);
+    });
+
     it("rejects oversized evidence before requesting a token", async () => {
         const token = vi.fn();
         await expect(new GcsHostedEvidence(directory, token).preserve("a".repeat(8 * 1024 * 1024))).rejects.toThrow(/size/);
