@@ -1,3 +1,4 @@
+import reviewed from "../../infra/mb03/mission-001-continuation-review.json";
 import { evidenceDigest, evidenceJson, evidenceSha256 } from "../master-builder/remote-attestation";
 import { verifyProvision, verifyRemoteDisposal, verifyRemoteReturn } from "../master-builder/trusted-remote-worker";
 import type { RemoteWorkerBinding, RemoteWorkerTrust } from "../master-builder/trusted-remote-worker";
@@ -25,6 +26,7 @@ export function verifyRehearsalWorkerOutput(context: RehearsalPublicationContext
   const evidence = archive.value;
   const { binding, trust } = context;
   const mission = binding.mission;
+  if (mission.sourceSha !== reviewed.decision.originalSource) throw Error("Disposable worker source revision mismatch");
   const path = playbookRemotePath("MB03-MISSION-001");
   const now = Date.now();
   if (evidence.schema !== "pbos.mb03.hosted-remote-worker.v1" || evidenceJson(evidence.binding) !== evidenceJson(binding) ||

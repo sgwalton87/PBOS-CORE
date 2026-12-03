@@ -134,6 +134,9 @@ async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
   const verifiedHead = tracked ? await verifyHead() : undefined;
   if (tracked && verifiedHead !== writtenHead) throw new Error("Mission branch moved after conditional commit.");
   if (successor && verifiedHead) await successor.verifyHeadTree(verifiedHead);
+  if (tracked && await api.getBranchSha(input.repository, "main") !== base) {
+    throw new Error("Playbook main advanced before draft creation; reconcile the existing branch.");
+  }
   await fence();
   const pr=await api.createPullRequest(input.repository,input.branch,"main",input.title,input.body);
   if (!Number.isSafeInteger(pr.number) || pr.number < 1 || pr.url !== `https://github.com/${input.repository}/pull/${pr.number}`) {

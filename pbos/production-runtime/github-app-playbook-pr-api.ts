@@ -27,8 +27,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     const { execution, writerBotId } = context;
     if ((operation !== "publish" && operation !== "reconcile") ||
         !Number.isSafeInteger(writerBotId) || writerBotId < 1 ||
-        !/^projects\/(?:pbos-genesis-staging|211508256780)\/locations\/us-west1\/jobs\/([a-z][a-z0-9-]+)\/executions\/\1-[a-z0-9]+$/.test(execution) ||
-        execution.includes("/jobs/pbos-mb03-playbook-codex/")) {
+        !/^projects\/(?:pbos-genesis-staging|211508256780)\/locations\/us-west1\/jobs\/pbos-mb03-playbook-rehearsal\/executions\/pbos-mb03-playbook-rehearsal-[a-z0-9]+$/.test(execution)) {
       throw Error("Disposable publication evidence identity invalid.");
     }
     // A later lease holder can inspect the original draft, but only the worker's owner can publish it.
@@ -174,6 +173,10 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
         commit.files[0]?.filename !== input.path || commit.files[0]?.status !== "modified" ||
         commit.files[0]?.sha !== outputBlob) {
       throw new Error("Mission head must contain only the approved edit directly on the pinned base.");
+    }
+    if (input.repository === rehearsalRepository) {
+      // This tree is reconstructed from the pinned fixture base and the one approved edit.
+      await this.assertCommitTree(input.repository, head, "02f46083edff6ae70e76b913b5f8b41cc6aaf7e8");
     }
   }
   async updateTrackedFile(input: FencedPrInput): Promise<string> {

@@ -45,7 +45,7 @@ afterEach(() => {
     for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
-function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepository.createDisposable, successor = false, fixtureEdit = "# Independently review this proposed Codex output\n") {
+function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepository.createDisposable, successor = false, fixtureEdit?: string) {
     const keys = generateKeyPairSync("ed25519");
     const providerKeys = generateKeyPairSync("ed25519");
     const root = realpathSync(mkdtempSync(join(tmpdir(), "mb03-playbook-hosted-")));
@@ -63,10 +63,11 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
     }]);
     const repository = "sgwalton87/playbook-platform";
     const d = reviewed.decision;
-    const sourceSha = successor ? d.originalSource : "a".repeat(40);
+    const reviewedInput = successor || fixtureEdit !== undefined;
+    const sourceSha = reviewedInput ? d.originalSource : "a".repeat(40);
     const branch = "pbos/mission-" + missionId;
-    const before = successor ? readFileSync(join(__dirname,"fixtures/mission-001-reviewed-input.md"), "utf8") : "# Tracked synthetic input\n";
-    const after = successor ? readFileSync(join(__dirname,"fixtures/mission-001-reviewed-output.md"), "utf8") : fixtureEdit;
+    const before = reviewedInput ? readFileSync(join(__dirname,"fixtures/mission-001-reviewed-input.md"), "utf8") : "# Tracked synthetic input\n";
+    const after = successor ? readFileSync(join(__dirname,"fixtures/mission-001-reviewed-output.md"), "utf8") : fixtureEdit ?? "# Independently review this proposed Codex output\n";
     const target = { missionId, before, after };
     const path = playbookRemotePath(missionId);
     const scope = { branch, path, contentSha256: createHash("sha256").update(after).digest("hex") };
