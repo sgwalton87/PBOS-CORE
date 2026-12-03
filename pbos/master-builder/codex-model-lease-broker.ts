@@ -11,7 +11,14 @@ interface Lease {
     readonly expires: number;
     readonly digest?: string;
     readonly abort: AbortController;
+    readonly rehearsal?: true;
     remaining: number;
+}
+
+export interface RehearsalBrokerStream {
+    readonly event: "pbos.mb03.rehearsal-broker-stream.v1";
+    readonly bindingSha256: string;
+    readonly responseOrdinal: 1 | 2;
 }
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -97,14 +104,16 @@ export class CodexModelLeaseBroker {
         // Keep a lease strictly shorter than the sandbox lifetime.
         const expires = Math.min(now + MAX_LEASE_MS, deadline - MODEL_LEASE_DEADLINE_MARGIN_MS);
         if (expires <= now) return new Response(null, { status: 409 });
-        this.#leases.set(fence, { bindingDigest, expires, digest, abort: new AbortController(), remaining: maxResponses ?? 24 });
+        this.#leases.set(fence, { bindingDigest, expires, digest, abort: new AbortController(),
+            ...(maxResponses === PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT ? { rehearsal: true } : {}), remaining: maxResponses ?? 24 });
         this.#tokens.set(digest, fence);
         return Response.json({ id: fence, bindingDigest, token, expiresAt: new Date(expires).toISOString(),
             ...(maxResponses === undefined ? {} : { maxResponses }),
             audience: this.#modelOrigin, permission: "responses:create" }, { status: 201, headers: { "cache-control": "no-store" } });
     }
 
-    async respond(request: Request): Promise<Response> {
+    async respond(request: Request,
+        observeRehearsalStream?: (evidence: RehearsalBrokerStream, signal: AbortSignal) => void): Promise<Response> {
         const address = new URL(request.url);
         const bearer = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
         const id = bearer ? this.#tokens.get(hash(bearer)) : undefined;
@@ -130,10 +139,12 @@ export class CodexModelLeaseBroker {
         if (request.signal.aborted || remaining <= 0 || lease.abort.signal.aborted || lease.remaining <= 0) {
             return new Response(null, { status: 403 });
         }
+        const responseOrdinal = lease.remaining === PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT ? 1 : 2;
         lease.remaining--;
+        const signal = AbortSignal.any([request.signal, lease.abort.signal, AbortSignal.timeout(remaining)]);
         try {
             const response = await this.#upstream("https://api.openai.com/v1/responses", {
-                method: "POST", redirect: "error", signal: AbortSignal.any([request.signal, lease.abort.signal, AbortSignal.timeout(remaining)]),
+                method: "POST", redirect: "error", signal,
                 headers: { authorization: `Bearer ${this.#openAiCredential}`, "content-type": "application/json" },
                 body: JSON.stringify({ ...body, model: this.#model, store: false, background: false,
                     max_output_tokens: Math.min(typeof body.max_output_tokens === "number" ? body.max_output_tokens : 4096, 4096) }),
@@ -143,6 +154,10 @@ export class CodexModelLeaseBroker {
                 (response.status !== 200 || !response.body || mediaType !== "text/event-stream"))) {
                 await response.body?.cancel();
                 return new Response(null, { status: response.status === 429 ? 429 : 502 });
+            }
+            if (lease.rehearsal && body.stream === true) {
+                observeRehearsalStream?.({ event: "pbos.mb03.rehearsal-broker-stream.v1",
+                    bindingSha256: lease.bindingDigest, responseOrdinal }, signal);
             }
             return new Response(response.body, { headers: {
                 "content-type": response.headers.get("content-type") ?? "application/json", "cache-control": "no-store",

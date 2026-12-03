@@ -14,9 +14,12 @@ import { interruptedPlan, originalPlanReadyPublicKey } from "../production-runti
 import type { PlanReadyHandoff } from "../production-runtime/plan-ready-lease-handoff";
 import type { ProductionRun } from "../production-runtime/contracts";
 import type { GitHubAppPlaybookPrApi } from "../production-runtime/github-app-playbook-pr-api";
+import { rehearsalRepository } from "../production-runtime/fenced-playbook-pr-executor";
 import type { ProductionMissionRequest } from "../production-runtime/production-mission-runner";
 import type { HostedMissionLineage, HostedMissionScope, SignedHostedMissionApproval, SignedHostedRehearsalApproval } from "../production-runtime/hosted-signed-mission-approval";
-import { hostedMissionScopeDigest, verifyHostedMissionApproval, verifyHostedRehearsalApproval } from "../production-runtime/hosted-signed-mission-approval";
+import { hostedApprovalSigningBytes, hostedMissionScopeDigest, hostedRehearsalScopeDigest,
+    verifyHostedMissionApproval, verifyHostedRehearsalApproval } from "../production-runtime/hosted-signed-mission-approval";
+import storageRoutes from "../genesis-state/mb03-storage-routes.json";
 import { createRemotePlaybookMission, assertPlaybookRemoteTarget, isApprovedPlaybookMissionBranch, isPlaybookRehearsalScope, type PlaybookRemoteTarget } from "../master-builder/playbook-remote-mission";
 import { rehearsalWorker } from "../master-builder/vercel-remote-provider";
 import { remoteKeyFingerprint } from "../master-builder/remote-attestation";
@@ -53,7 +56,7 @@ function digest(content: string): string {
     return createHash("sha256").update(content, "utf8").digest("hex");
 }
 
-const REHEARSAL_MISSION = "MB03-MISSION-001";
+export const REHEARSAL_MISSION = "MB03-MISSION-001";
 const REHEARSAL_OUTPUT = "# Disposable MB-03 worker edit verified\n";
 const REHEARSAL_SCOPE = Object.freeze({ ...MB03_MISSION_SCOPES[REHEARSAL_MISSION], contentSha256: digest(REHEARSAL_OUTPUT) });
 
@@ -219,6 +222,42 @@ function buildPackageRequest(missionId: string, branch: string, commit: string, 
     };
 }
 
+function rehearsalPublicKeyFingerprint(publicKeyPem: string): string {
+    if (!publicKeyPem.trimStart().startsWith("-----BEGIN PUBLIC KEY-----")) {
+        throw new Error("Protected rehearsal package requires a distinct test public key.");
+    }
+    const key = createPublicKey(publicKeyPem);
+    const historicalKey = createPublicKey(originalPlanReadyPublicKey(interruptedPlan, ""));
+    const fingerprint = remoteKeyFingerprint(key);
+    if (key.asymmetricKeyType !== "ed25519" || publicKeyPem.trim().replace(/\r\n/g, "\n") !== key.export({ type: "spki", format: "pem" }).toString().trim() ||
+        [recoveryKeyFingerprint, remoteKeyFingerprint(historicalKey)].includes(fingerprint)) {
+        throw new Error("Protected rehearsal package requires a distinct test public key.");
+    }
+    return fingerprint;
+}
+
+/** Describe the exact test payload and canonical bytes for independent custody review. */
+export function previewProtectedRehearsalApproval(operatorId: string, bindings: RehearsalPackageBindings, now = new Date()) {
+    const { storageId, writerBotId, publicKeyPem } = bindings;
+    const stateNamespace = `mb03-rehearsal-${storageId}`;
+    if (!operatorId || operatorId !== operatorId.trim() || !Number.isSafeInteger(writerBotId) || writerBotId < 1 ||
+        !isPlaybookRehearsalScope({ missionId: REHEARSAL_MISSION, repository: MB03_PLAYBOOK_REPOSITORY,
+            stateNamespace, attemptId: storageId })) {
+        throw new Error("Expected a test operator, rehearsal storage UUID and positive writer bot ID.");
+    }
+    const testPublicKeySha256 = rehearsalPublicKeyFingerprint(publicKeyPem);
+    const payload: SignedHostedRehearsalApproval["payload"] = {
+        schema: "pbos.hosted-disposable-rehearsal.v1", missionId: REHEARSAL_MISSION,
+        repository: MB03_PLAYBOOK_REPOSITORY, commit: rehearsalWorker.source, operatorId,
+        scopeDigest: hostedRehearsalScopeDigest(REHEARSAL_SCOPE, stateNamespace, writerBotId),
+        issuedAt: now.toISOString(), expiresAt: new Date(now.getTime() + 15 * 60_000).toISOString(), nonce: storageId
+    };
+    return { status: "REHEARSAL_APPROVAL_PREVIEW", payload, scope: REHEARSAL_SCOPE, stateNamespace,
+        job: storageRoutes.rehearsalJob, publicationRepository: rehearsalRepository, writerBotId, testPublicKeySha256,
+        signingBytesBase64: hostedApprovalSigningBytes(payload).toString("base64"),
+        rehearsalExecutionAuthorized: false, missionExecutionAuthorized: false } as const;
+}
+
 export function validateProtectedRehearsalFile(file: ProtectedRehearsalFile, bindings: RehearsalPackageBindings, now = new Date()): void {
     const { approval, request, mission, scope, target } = file;
     const { storageId, writerBotId, publicKeyPem } = bindings;
@@ -233,15 +272,7 @@ export function validateProtectedRehearsalFile(file: ProtectedRehearsalFile, bin
         !isDeepStrictEqual(request, buildPackageRequest(REHEARSAL_MISSION, REHEARSAL_SCOPE.branch, rehearsalWorker.source, operatorId, nonce))) {
         throw new Error("Protected rehearsal package does not match its reviewed scope.");
     }
-    if (!publicKeyPem.trimStart().startsWith("-----BEGIN PUBLIC KEY-----")) {
-        throw new Error("Protected rehearsal package requires a distinct test public key.");
-    }
-    const key = createPublicKey(publicKeyPem);
-    const historicalKey = createPublicKey(originalPlanReadyPublicKey(interruptedPlan, ""));
-    if (key.asymmetricKeyType !== "ed25519" || publicKeyPem.trim().replace(/\r\n/g, "\n") !== key.export({ type: "spki", format: "pem" }).toString().trim() ||
-        [recoveryKeyFingerprint, remoteKeyFingerprint(historicalKey)].includes(remoteKeyFingerprint(key))) {
-        throw new Error("Protected rehearsal package requires a distinct test public key.");
-    }
+    rehearsalPublicKeyFingerprint(publicKeyPem);
     if (!verifyHostedRehearsalApproval(approval, { missionId: REHEARSAL_MISSION, repository: MB03_PLAYBOOK_REPOSITORY,
         commit: rehearsalWorker.source, operatorId, scope: REHEARSAL_SCOPE }, namespace, writerBotId, publicKeyPem, now)) {
         throw new Error("Protected rehearsal approval signature or lineage is invalid.");
@@ -259,6 +290,16 @@ export function buildProtectedRehearsalFile(approval: SignedHostedRehearsalAppro
             `mb03-rehearsal-${bindings.storageId}`, nonce, target) };
     validateProtectedRehearsalFile(result, bindings, now);
     return result;
+}
+
+function printRehearsalApprovalPreview(args: string[]): void {
+    const [publicKeyPath, storageId, bot, operatorId] = args;
+    if (args.length !== 4 || !publicKeyPath || !storageId || !operatorId || !/^[1-9][0-9]*$/.test(bot)) {
+        throw new Error("Usage: mb03-mission-package --preview-disposable-rehearsal <test-public.pem> <storage-uuid> <writer-bot-id> <test-operator-id>");
+    }
+    const preview = previewProtectedRehearsalApproval(operatorId,
+        { storageId, writerBotId: Number(bot), publicKeyPem: boundedRegularFile(publicKeyPath, 16 * 1024) });
+    process.stdout.write(JSON.stringify(preview) + "\n");
 }
 
 function writeRehearsalPackage(args: string[]): void {
@@ -292,7 +333,9 @@ function writeMissionPackage(args: string[]): void {
 
 /** Local-only CLI. It writes a package with mode 0600 and never handles a private key. */
 if (require.main === module) {
-    if (process.argv[2] === "--disposable-rehearsal") {
+    if (process.argv[2] === "--preview-disposable-rehearsal") {
+        printRehearsalApprovalPreview(process.argv.slice(3));
+    } else if (process.argv[2] === "--disposable-rehearsal") {
         writeRehearsalPackage(process.argv.slice(3));
     } else {
         writeMissionPackage(process.argv.slice(2));

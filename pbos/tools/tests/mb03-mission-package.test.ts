@@ -7,7 +7,7 @@ import { hostedApprovalSigningBytes, hostedMissionScopeDigest, hostedRehearsalSc
 import * as history from "../../production-runtime/hosted-plan-ready-inspection";
 import { recoveryPreview } from "../mb03-sign-mission";
 import type { ProductionRun } from "../../production-runtime/contracts";
-import { buildProtectedRehearsalFile, inspectOriginalRecoveryPackage, MB03_PROTECTED_PACKAGE_BINDINGS,
+import { buildProtectedRehearsalFile, inspectOriginalRecoveryPackage, MB03_PROTECTED_PACKAGE_BINDINGS, previewProtectedRehearsalApproval,
     validateProtectedPlaybookMissionFile, validateProtectedRehearsalFile, type ProtectedPlaybookMissionFile } from "../mb03-mission-package";
 
 function fixture() {
@@ -123,6 +123,39 @@ describe("MB-03 disposable rehearsal package", () => {
             request: { actorId: approval.payload.operatorId, authorizationArtifactId: `hosted-approval:${bindings.storageId}`,
                 triggerSource: "CLI", approvedMissionIds: ["MB03-MISSION-001"], maximumMissions: 1, autonomousContinuation: false } });
         expect(() => validateProtectedRehearsalFile(JSON.parse(JSON.stringify(file)), bindings, now)).not.toThrow();
+    });
+
+    it("previews deterministic unsigned bytes accepted by the rehearsal packager after independent signing", () => {
+        const { before, approval, keys, bindings, now } = rehearsalFixture();
+        const preview = previewProtectedRehearsalApproval(approval.payload.operatorId, bindings, now);
+        expect(preview).toEqual(previewProtectedRehearsalApproval(approval.payload.operatorId, bindings, now));
+        expect(preview).toMatchObject({ status: "REHEARSAL_APPROVAL_PREVIEW", job: "pbos-mb03-playbook-rehearsal",
+            publicationRepository: "sgwalton87/mb03-staging-rehearsal", stateNamespace: `mb03-rehearsal-${bindings.storageId}`,
+            writerBotId: bindings.writerBotId, rehearsalExecutionAuthorized: false, missionExecutionAuthorized: false,
+            testPublicKeySha256: createHash("sha256").update(keys.publicKey.export({ type: "spki", format: "der" })).digest("hex"),
+            payload: { ...approval.payload, expiresAt: new Date(now.getTime() + 15 * 60_000).toISOString() } });
+        expect(preview).not.toHaveProperty("signatureBase64");
+        const bytes = Buffer.from(preview.signingBytesBase64, "base64");
+        expect(bytes).toEqual(hostedApprovalSigningBytes(preview.payload));
+        const signed = { payload: preview.payload, signatureBase64: sign(null, bytes, keys.privateKey).toString("base64") };
+        expect(buildProtectedRehearsalFile(signed, before, bindings, now).approval).toEqual(signed);
+        expect(() => buildProtectedRehearsalFile(signed, before, { ...bindings, writerBotId: bindings.writerBotId + 1 }, now))
+            .toThrow("signature or lineage");
+    });
+
+    it("refuses Mission signing keys, non-rehearsal storage names, and invalid writer identities before preview", () => {
+        const { keys, bindings, now } = rehearsalFixture();
+        const currentMissionKey = readFileSync(join(__dirname, "../../../docs/reviews/mb03-staging-signer-rotation-20261130/public.pem"), "utf8");
+        const historicalMissionKey = history.originalPlanReadyPublicKey(history.interruptedPlan, "");
+        const privateKey = keys.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+        for (const publicKeyPem of [currentMissionKey, historicalMissionKey, privateKey]) {
+            expect(() => previewProtectedRehearsalApproval("test-operator", { ...bindings, publicKeyPem }, now))
+                .toThrow("distinct test public key");
+        }
+        for (const changed of [{ ...bindings, storageId: MB03_PROTECTED_PACKAGE_BINDINGS.stateNamespace }, { ...bindings, writerBotId: 0 }]) {
+            expect(() => previewProtectedRehearsalApproval("test-operator", changed, now)).toThrow("rehearsal storage UUID");
+        }
+        expect(() => previewProtectedRehearsalApproval(" ", bindings, now)).toThrow("test operator");
     });
 
     it("rejects Mission approval, known Mission keys, wrong writer or expired authority", () => {

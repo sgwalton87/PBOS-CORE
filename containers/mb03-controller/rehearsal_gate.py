@@ -20,9 +20,18 @@ JOB = "pbos-mb03-playbook-codex"
 REHEARSAL_JOB = "pbos-mb03-playbook-rehearsal"
 REHEARSAL_CONTROLLER_MODE = "--disposable-rehearsal"
 BROKER = "pbos-mb03-model-broker"
+BROKER_STREAM_EVENT = "pbos.mb03.rehearsal-broker-stream.v1"
+BROKER_STREAM_PROOF = "pbos.mb03.rehearsal-broker-proof.v1"
 ISSUE = f"https://api.github.com/repos/{REPO}/issues/95"
 REVIEWER = 359396399
 HASH = r"[0-9a-f]{64}"
+ATTEMPT_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+MAX_WORKER_ARCHIVE = 8 * 1024 * 1024
+SECRET_VERSION_RETIREMENT = "pbos.mb03.rehearsal-secret-version-retirement.v1"
+EPHEMERAL_CREDENTIAL_ENV = ("PBOS_REHEARSAL_WRITER_GRANT_JSON", "PBOS_VERCEL_SANDBOX_TOKEN")
+SECRET_NAME = r"[a-zA-Z0-9_-]{1,255}"
+SECRET_VERSION = r"[1-9][0-9]{0,18}"
+STAGING_PROJECT_NUMBER = "211508256780"
 CHECKS = {"workerEdit", "brokerStream", "exactDiff", "draftPublication", "exactHeadCI",
           "workerShutdown", "credentialRetirement", "independentExecutionReceipt"}
 
@@ -33,12 +42,16 @@ SUBSTITUTIONS = {"authorization": "testAuthorization", "credentialReferences": "
                  "inputData": "data", "repositoryId": "destination",
                  "stateDestination": "destination", "evidenceDestination": "destination"}
 PATH_PINS = {"controllerImage", "workerImage", "codexBinary", "controllerIdentity", "brokerRevision",
-             "brokerImage", "brokerIdentity", "upstreamVersion", "model", "modelOrigin", "sandboxProject",
+             "brokerImage", "brokerIdentity", "upstreamVersion", "model", "modelOrigin", "modelAdminOrigin", "sandboxProject",
              "sandboxTeam", "bootstrapCommand", "workerCommand", "workerIdentity", "isolationPolicy",
              "publisherPath", "verifierPath"}
 CONTROLLER_ENV_PINS = {"workerImage": "PBOS_PLAYBOOK_IMAGE", "codexBinary": "PBOS_CODEX_BINARY_SHA256",
                        "model": "PBOS_WORKER_MODEL", "modelOrigin": "PBOS_MODEL_ORIGIN",
+                       "modelAdminOrigin": "PBOS_MODEL_ADMIN_ORIGIN",
                        "sandboxProject": "PBOS_VERCEL_SANDBOX_PROJECT_ID", "sandboxTeam": "PBOS_VERCEL_SANDBOX_TEAM_ID"}
+BROKER_ORIGINS = {"modelOrigin": "https://mb03-model-ingress.playbookseriesinc.org",
+                  "modelAdminOrigin": "https://mb03-model-admin.playbookseriesinc.org"}
+BROKER_ADMIN_SECRET = "mb03-model-broker-admin-credential"
 
 
 def digest(value):
@@ -149,6 +162,45 @@ def literal_env(container, name):
     return value
 
 
+def broker_scaling_pin(service, revision):
+    # Cloud Run v1 keeps these settings outside revision.spec. The currently
+    # serving revision need not match the latest service template.
+    service_annotations = service["metadata"].get("annotations", {})
+    revision_annotations = revision["metadata"].get("annotations", {})
+    mode = service_annotations.get("run.googleapis.com/scalingMode", "automatic")
+    service_max = service_annotations.get("run.googleapis.com/maxScale")
+    revision_max = revision_annotations.get("autoscaling.knative.dev/maxScale")
+    manual_count = service_annotations.get("run.googleapis.com/manualInstanceCount")
+    require(mode in ("automatic", "manual") and all(value is None or
+            (isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value)) for value in (service_max, revision_max))
+            and (manual_count is None or (isinstance(manual_count, str) and re.fullmatch(r"0|[1-9][0-9]*", manual_count))),
+            "Malformed Cloud Run broker scaling configuration")
+    require(manual_count == "1" if mode == "manual" else "1" in (service_max, revision_max),
+            "The in-process model lease broker requires one configured serving instance")
+    return digest({"mode": mode, "serviceMax": service_max, "revisionMax": revision_max, "manualCount": manual_count})
+
+
+def broker_mounted_secret_version(broker, container, file_env, secret_name, aliases):
+    path = literal_env(container, file_env)
+    refs = [(volume["secret"]["secretName"], item["key"]) for mount in container["volumeMounts"]
+            for volume in broker["volumes"] if mount["name"] == volume["name"] and "secret" in volume
+            for item in volume["secret"]["items"] if mount["mountPath"].rstrip("/") + "/" + item["path"] == path]
+    require(len(refs) == 1,
+            f"Expected one numbered broker secret version for {file_env}")
+    name, version = refs[0]
+    actual = cloud_run_secret_version(name, version, aliases, file_env)
+    require(actual == f"projects/{STAGING_PROJECT_NUMBER}/secrets/{secret_name}/versions/{version}",
+            f"Cloud Run broker {file_env} differs from the reviewed staging secret")
+    return version
+
+
+def require_broker_admin_reference(container, version, aliases):
+    expected = f"projects/{STAGING_PROJECT_NUMBER}/secrets/{BROKER_ADMIN_SECRET}/versions/{version}"
+    require(isinstance(version, str) and re.fullmatch(SECRET_VERSION, version) and
+            cloud_run_env_secret_version(container, "PBOS_MODEL_ADMIN_CREDENTIAL", aliases) == expected,
+            "Controller and broker administer leases with different numbered secret references")
+
+
 def deployment(controller_mode, read=describe):
     job = read("jobs", JOB)
     service = read("services", BROKER)
@@ -164,6 +216,7 @@ def deployment(controller_mode, read=describe):
     require(revision["metadata"]["name"] == name and
             [c["status"] for c in revision["status"]["conditions"] if c["type"] == "Ready"] == ["True"],
             "Serving broker revision unready")
+    scaling_pin = broker_scaling_pin(service, revision)
     # The complete specs bind commands, runtime identities, network settings, model,
     # worker binary/image and numbered secret references. Never read secret payloads.
     task = job["spec"]["template"]["spec"]["template"]["spec"]
@@ -177,23 +230,47 @@ def deployment(controller_mode, read=describe):
     pins = {field: literal_env(container, name) for field, name in CONTROLLER_ENV_PINS.items()}
     broker = revision["spec"]
     broker_container, = broker["containers"]
-    upstream = literal_env(broker_container, "PBOS_MODEL_UPSTREAM_KEY_FILE")
-    mounts = {v["name"]: v["mountPath"] for v in broker_container["volumeMounts"]}
-    upstream_version, = [item["key"] for volume in broker["volumes"] if volume.get("secret", {}).get("secretName")
-                         == "mb03-model-upstream-api-key" for item in volume["secret"]["items"]
-                         if mounts[volume["name"]] + "/" + item["path"] == upstream]
+    broker_aliases = cloud_run_secret_aliases(revision)
+    upstream_version = broker_mounted_secret_version(broker, broker_container, "PBOS_MODEL_UPSTREAM_KEY_FILE",
+                                                     "mb03-model-upstream-api-key", broker_aliases)
+    admin_version = broker_mounted_secret_version(broker, broker_container, "PBOS_MODEL_BROKER_ADMIN_FILE",
+                                                  BROKER_ADMIN_SECRET, broker_aliases)
+    require_broker_admin_reference(container, admin_version, cloud_run_secret_aliases(job))
     require(literal_env(broker_container, "PBOS_WORKER_MODEL") == pins["model"],
             "Deployed worker and broker select different models")
+    for field, expected_origin in BROKER_ORIGINS.items():
+        require(literal_env(broker_container, CONTROLLER_ENV_PINS[field]) == pins[field] == expected_origin,
+                f"Deployed controller and broker differ from the reviewed {field}")
     mounted = storage_bindings(task)
     verify_write_routes(JOB, task, mounted)
     return {**pins, "storageBindings": mounted, "playbookSource": reviewed_playbook_source(container),
             "controllerEntrypoint": entrypoint, "rehearsalControllerEntrypoint": rehearsal_entrypoint,
             "controllerImage": container["image"], "controllerIdentity": task["serviceAccountName"],
-            "brokerIdentity": broker["serviceAccountName"], "upstreamVersion": upstream_version,
+            "brokerIdentity": broker["serviceAccountName"], "upstreamVersion": upstream_version, "brokerAdminVersion": admin_version,
             "jobUid": job["metadata"]["uid"], "jobGeneration": str(job["metadata"]["generation"]),
             "jobSpecSha256": digest(job["spec"]), "brokerUid": service["metadata"]["uid"],
             "brokerRevision": name, "brokerImage": revision["status"]["imageDigest"],
-            "brokerSpecSha256": digest(revision["spec"]), "brokerTrafficSha256": digest(traffic)}
+            "brokerSpecSha256": digest(revision["spec"]), "brokerTrafficSha256": digest(traffic),
+            "brokerScalingSha256": scaling_pin}
+
+
+def verify_deployment_exports(controller_mode, job, service, revision):
+    revision_name = revision["metadata"]["name"]
+    require_broker_revision(revision_name)
+    resources = {("jobs", JOB): job, ("services", BROKER): service, ("revisions", revision_name): revision}
+    for (key, name), resource in resources.items():
+        kind = {"jobs": "Job", "services": "Service", "revisions": "Revision"}[key]
+        meta = resource["metadata"]
+        region = meta.get("labels", {}).get("cloud.googleapis.com/location")
+        require(resource["kind"] == kind and meta["name"] == name and meta["namespace"] == STAGING_PROJECT_NUMBER
+                and (region == REGION or (key == "revisions" and region is None)),
+                "Expected the named Cloud Run staging resources")
+    require(service["status"]["traffic"][0].get("revisionName") == revision_name,
+            "Broker revision export differs from the serving revision")
+    pins = deployment(controller_mode, lambda kind, name: resources[kind, name])
+    require(pins["upstreamVersion"] == "3", "Unreviewed upstream secret version")
+    return {"status": "REHEARSAL_DEPLOYMENT_EXPORTS_VERIFIED", "plannedDeployment": pins,
+            "independentReviewRequired": True, "missionExecutionAuthorized": False}
 
 
 def load_packet():
@@ -206,6 +283,245 @@ def require_disposable_execution(execution):
     require(isinstance(execution, str) and re.fullmatch(
         rf"projects/(?:{PROJECT}|211508256780)/locations/{REGION}/jobs/{REHEARSAL_JOB}/executions/{REHEARSAL_JOB}-[a-z0-9]+",
         execution), "Disposable Cloud Run execution mismatch")
+
+
+def evidence_time(value):
+    require(isinstance(value, str) and 0 < len(value) <= 64, "Malformed rehearsal evidence timestamp")
+    try:
+        return timestamp(value)
+    except ValueError:
+        raise HandoffError("Malformed rehearsal evidence timestamp") from None
+
+
+def check_broker_events(events, started, completed):
+    require(isinstance(events, list) and len(events) == 2, "Expected two completed rehearsal broker responses")
+    inserted = set()
+    instance = None
+    earliest = evidence_time(started)
+    latest = evidence_time(completed)
+    for ordinal, event in enumerate(events, 1):
+        require(isinstance(event, dict) and set(event) == {"responseOrdinal", "timestamp", "insertId", "instanceId"}
+                and type(event["responseOrdinal"]) is int and event["responseOrdinal"] == ordinal
+                and isinstance(event["timestamp"], str) and isinstance(event["insertId"], str)
+                and re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", event["insertId"]) and event["insertId"] not in inserted,
+                "Duplicate or malformed rehearsal broker response")
+        current_instance = event["instanceId"]
+        require(isinstance(current_instance, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,256}", current_instance)
+                and (instance is None or instance == current_instance),
+                "Rehearsal broker responses did not come from the same Cloud Run instance")
+        instance = current_instance
+        when = evidence_time(event["timestamp"])
+        require(earliest <= when <= latest, "Rehearsal broker response is outside the execution window or out of order")
+        earliest = when
+        inserted.add(event["insertId"])
+
+
+def require_broker_revision(revision):
+    require(isinstance(revision, str) and len(revision) <= 63 and re.fullmatch(BROKER + r"(?:-[a-z0-9]+)+", revision),
+            "Invalid staging broker revision")
+
+
+def derive_worker_archive_binding_sha256(worker_archive, result, container):
+    require(isinstance(worker_archive, bytes) and 0 < len(worker_archive) <= MAX_WORKER_ARCHIVE
+            and hashlib.sha256(worker_archive).hexdigest() == result["workerEvidenceSha256"],
+            "Rehearsal worker archive does not match the controller's exact evidence bytes")
+    archive = json.loads(worker_archive.decode("utf-8"))
+    evidence = archive.get("value") if isinstance(archive, dict) else None
+    require(isinstance(evidence, dict) and evidence.get("schema") == "pbos.mb03.hosted-remote-worker.v1",
+            "Unknown rehearsal worker archive format")
+    nonce = result["attemptNonce"]
+    expected_mission = {"missionId": "MB03-MISSION-001", "repository": "sgwalton87/playbook-platform",
+                        "environment": "DISPOSABLE", "sourceSha": reviewed_playbook_source(container),
+                        "workerId": literal_env(container, "PBOS_WORKER_ID"),
+                        "stateNamespace": "mb03-rehearsal-" + nonce, "attemptId": nonce,
+                        "allowedPaths": ["docs/pbos-missions/MB03-MISSION-001.md"]}
+    binding = evidence.get("binding")
+    require(isinstance(binding, dict) and set(binding) == {"authorityId", "fence", "approvalDigest", "mission", "deadline"}
+            and binding["mission"] == expected_mission
+            and all(isinstance(binding[key], str) and re.fullmatch(pattern, binding[key])
+                    for key, pattern in (("authorityId", r"[a-zA-Z0-9._-]+"), ("fence", ATTEMPT_ID), ("approvalDigest", HASH)))
+            and isinstance(binding["deadline"], str)
+            and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z", binding["deadline"])
+            and re.fullmatch(r"[a-zA-Z0-9._-]+", expected_mission["workerId"]),
+            "Rehearsal worker archive binding does not match the executed worker attempt")
+    evidence_time(binding["deadline"])
+    # The binding shape contains only ASCII strings and one path array, so the
+    # controller's sorted canonical JSON and this verifier's digest match.
+    binding_sha256 = digest(binding)
+    require(binding_sha256 == result["modelBindingSha256"],
+            "Rehearsal controller model binding does not match the worker archive")
+    return binding_sha256
+
+
+def prepare_broker_stream_proof(result, execution, worker_archive, logs, revision):
+    """Normalize local provider exports for a reviewer to verify independently."""
+    require_broker_revision(revision)
+    require(isinstance(result, dict) and result.get("schema") == "pbos.mb03.disposable-rehearsal-result.v1"
+            and result.get("status") == "REHEARSAL_DRAFT_PUBLISHED"
+            and result.get("stopReason") == "INDEPENDENT_VERIFICATION_REQUIRED"
+            and result.get("missionExecutionAuthorized") is False and result.get("certificationGranted") is False
+            and all(isinstance(result.get(key), str) and re.fullmatch(HASH, result[key])
+                    for key in ("modelBindingSha256", "workerEvidenceSha256", "checkpointSha256")),
+            "Malformed or unauthorized controller rehearsal result")
+    started, completed = completed_rehearsal_execution(result["execution"], execution)
+    controller_start = result["executionStartedAt"]
+    require(evidence_time(started) <= evidence_time(controller_start) <= evidence_time(completed),
+            "Recorded controller start is outside the provider execution window")
+    nonce = result["attemptNonce"]
+    task = execution["spec"]["template"]["spec"]
+    container, = task["containers"]
+    require_rehearsal_execution_mode(container, nonce)
+    seed_state = literal_env(container, "PBOS_REHEARSAL_STATE_SHA256")
+    require(re.fullmatch(HASH, seed_state) and seed_state == result.get("seedStateSha256"),
+            "Rehearsal controller seed state digest differs from the executed pin")
+    binding_sha256 = derive_worker_archive_binding_sha256(worker_archive, result, container)
+    labels = {"project_id": PROJECT, "location": REGION, "service_name": BROKER, "revision_name": revision}
+    require(isinstance(logs, list) and len(logs) <= 1000, "Unexpected broker log export")
+    events = []
+    for entry in logs:
+        require(isinstance(entry, dict), "Malformed broker log entry")
+        payload = entry.get("jsonPayload")
+        if not isinstance(payload, dict) or payload.get("event") != BROKER_STREAM_EVENT or \
+                payload.get("bindingSha256") != binding_sha256:
+            continue
+        resource = entry.get("resource")
+        require(set(payload) == {"event", "bindingSha256", "responseOrdinal"}
+                and type(payload["responseOrdinal"]) is int and payload["responseOrdinal"] in (1, 2)
+                and isinstance(resource, dict) and resource.get("type") == "cloud_run_revision"
+                and isinstance(resource.get("labels"), dict)
+                and all(resource["labels"].get(key) == value for key, value in labels.items())
+                and entry.get("logName") == f"projects/{PROJECT}/logs/run.googleapis.com%2Fstdout",
+                "Rehearsal broker response has unexpected provider identity or payload")
+        entry_labels = entry.get("labels")
+        events.append({"responseOrdinal": payload["responseOrdinal"], "timestamp": entry.get("timestamp"),
+                       "insertId": entry.get("insertId"),
+                       "instanceId": entry_labels.get("instanceId") if isinstance(entry_labels, dict) else None})
+    events.sort(key=lambda event: event["responseOrdinal"])
+    check_broker_events(events, controller_start, completed)
+    return {"schema": BROKER_STREAM_PROOF, "project": PROJECT, "region": REGION, "brokerService": BROKER,
+            "brokerRevision": revision, "execution": result["execution"], "executionUid": execution["metadata"]["uid"],
+            "attemptNonce": nonce, "executionStartedAt": controller_start, "executionCompletedAt": completed,
+            "seedStateSha256": seed_state,
+            "controllerResultSha256": digest(result), "modelBindingSha256": binding_sha256,
+            "workerEvidenceSha256": result["workerEvidenceSha256"], "events": events}
+
+
+def check_broker_stream_receipt(receipt):
+    proof = receipt.get("brokerStreamProof")
+    require(isinstance(proof, dict) and set(proof) == {"schema", "project", "region", "brokerService", "brokerRevision",
+                "execution", "executionUid", "attemptNonce", "executionStartedAt", "executionCompletedAt", "controllerResultSha256",
+                "modelBindingSha256", "workerEvidenceSha256", "seedStateSha256", "events"}
+            and proof["schema"] == BROKER_STREAM_PROOF
+            and (proof["project"], proof["region"], proof["brokerService"]) == (PROJECT, REGION, BROKER)
+            and all(proof[key] == receipt[key] for key in ("execution", "executionUid", "attemptNonce", "executionStartedAt", "seedStateSha256"))
+            and proof["brokerRevision"] == receipt["observedContract"]["brokerRevision"]
+            and proof["workerEvidenceSha256"] == receipt["checks"]["workerEdit"]["evidenceSha256"]
+            and all(isinstance(proof[key], str) and re.fullmatch(HASH, proof[key])
+                    for key in ("controllerResultSha256", "modelBindingSha256", "seedStateSha256"))
+            and digest(proof) == receipt["checks"]["brokerStream"]["evidenceSha256"],
+            "Rehearsal broker stream proof is missing, changed or unrelated")
+    require_broker_revision(proof["brokerRevision"])
+    require(evidence_time(proof["executionCompletedAt"]) <= evidence_time(receipt["verifiedAt"]),
+            "Rehearsal receipt predates broker execution completion")
+    check_broker_events(proof["events"], proof["executionStartedAt"], proof["executionCompletedAt"])
+
+
+def staging_secret_version(resource):
+    prefix = rf"projects/(?:{PROJECT}|{STAGING_PROJECT_NUMBER})/secrets/"
+    parts = re.fullmatch(prefix + rf"({SECRET_NAME})/versions/({SECRET_VERSION})", resource) if isinstance(resource, str) else None
+    require(parts is not None, "Expected a numbered staging Secret Manager version")
+    return f"projects/{STAGING_PROJECT_NUMBER}/secrets/{parts[1]}/versions/{parts[2]}"
+
+
+def cloud_run_secret_aliases(obj):
+    aliases = {}
+    for meta in (obj["metadata"], obj["spec"].get("template", {}).get("metadata", {})):
+        annotations = meta.get("annotations", {}) if isinstance(meta, dict) else None
+        require(isinstance(annotations, dict), "Malformed Cloud Run secret annotations")
+        raw = annotations.get("run.googleapis.com/secrets")
+        if raw is None:
+            continue
+        require(isinstance(raw, str) and 0 < len(raw) <= 65536, "Malformed Cloud Run secret aliases")
+        for entry in raw.split(","):
+            parts = re.fullmatch(rf"({SECRET_NAME}):(projects/[a-zA-Z0-9-]+/secrets/{SECRET_NAME})", entry)
+            require(parts is not None, "Malformed Cloud Run secret alias")
+            alias, secret = parts.groups()
+            stage_prefix = f"projects/{PROJECT}/"
+            if secret.startswith(stage_prefix):
+                secret = f"projects/{STAGING_PROJECT_NUMBER}/" + secret.removeprefix(stage_prefix)
+            require(alias not in aliases or aliases[alias] == secret, "Conflicting Cloud Run secret aliases")
+            aliases[alias] = secret
+    return aliases
+
+
+def cloud_run_secret_version(name, version, aliases, label):
+    require(isinstance(name, str) and re.fullmatch(SECRET_NAME, name)
+            and isinstance(version, str) and re.fullmatch(SECRET_VERSION, version),
+            f"Expected a numbered secret reference for {label}")
+    path = aliases.get(name, f"projects/{STAGING_PROJECT_NUMBER}/secrets/{name}")
+    return staging_secret_version(f"{path}/versions/{version}")
+
+
+def cloud_run_env_secret_version(container, name, aliases):
+    entries = [entry for entry in container["env"] if entry["name"] == name]
+    require(len(entries) == 1 and set(entries[0]) == {"name", "valueFrom"}
+            and isinstance(entries[0]["valueFrom"], dict) and set(entries[0]["valueFrom"]) == {"secretKeyRef"},
+            f"Expected exactly one numbered secret reference for {name}")
+    ref = entries[0]["valueFrom"]["secretKeyRef"]
+    require(isinstance(ref, dict) and set(ref) == {"name", "key"}, f"Expected a numbered secret reference for {name}")
+    return cloud_run_secret_version(ref["name"], ref["key"], aliases, name)
+
+
+def execution_credential_versions(obj, container):
+    aliases = cloud_run_secret_aliases(obj)
+    versions = {name: cloud_run_env_secret_version(container, name, aliases) for name in EPHEMERAL_CREDENTIAL_ENV}
+    require(len(set(versions.values())) == len(versions), "Rehearsal credentials share a Secret Manager version")
+    return versions
+
+
+def prepare_secret_version_retirement(execution, nonce, obj, exports):
+    """Check local metadata for the disposable run's exact sources, not provider token validity."""
+    _, completed = completed_rehearsal_execution(execution, obj)
+    container, = obj["spec"]["template"]["spec"]["containers"]
+    require_rehearsal_execution_mode(container, nonce)
+    consumed = execution_credential_versions(obj, container)
+    require(isinstance(exports, list) and len(exports) == len(consumed),
+            "Expected exactly one export per consumed rehearsal credential version")
+    states = {}
+    for record in exports:
+        require(isinstance(record, dict), "Malformed Secret Manager version export")
+        resource = staging_secret_version(record.get("name"))
+        state = record.get("state")
+        require(resource in consumed.values() and resource not in states,
+                "Secret Manager export is duplicated or differs from the executed credential references")
+        require(state in ("DISABLED", "DESTROYED"), "Consumed rehearsal Secret Manager version remains available")
+        states[resource] = state
+    return {"schema": SECRET_VERSION_RETIREMENT, "execution": execution, "executionUid": obj["metadata"]["uid"],
+            "attemptNonce": nonce, "executionCompletedAt": completed, "versions": [
+                {"environmentVariable": name, "resource": resource, "state": states[resource]}
+                for name, resource in consumed.items()]}
+
+
+def check_secret_version_retirement(receipt):
+    proof = receipt.get("secretVersionRetirementProof")
+    require(isinstance(proof, dict) and set(proof) == {"schema", "execution", "executionUid", "attemptNonce",
+                                                     "executionCompletedAt", "versions"}
+            and proof["schema"] == SECRET_VERSION_RETIREMENT
+            and all(proof[key] == receipt[key] for key in ("execution", "executionUid", "attemptNonce"))
+            and evidence_time(proof["executionCompletedAt"]) == evidence_time(receipt["brokerStreamProof"]["executionCompletedAt"])
+            and digest(proof) == receipt.get("secretVersionRetirementProofSha256"),
+            "Missing, changed or unrelated rehearsal Secret Manager retirement proof")
+    versions = proof["versions"]
+    require(isinstance(versions, list) and len(versions) == len(EPHEMERAL_CREDENTIAL_ENV),
+            "Missing consumed rehearsal Secret Manager versions")
+    resources = set()
+    for name, version in zip(EPHEMERAL_CREDENTIAL_ENV, versions):
+        require(isinstance(version, dict) and set(version) == {"environmentVariable", "resource", "state"}
+                and version["environmentVariable"] == name
+                and version["state"] in ("DISABLED", "DESTROYED")
+                and staging_secret_version(version["resource"]) == version["resource"]
+                and version["resource"] not in resources, "Invalid rehearsal Secret Manager retirement proof")
+        resources.add(version["resource"])
 
 
 def check(packet, review, current, now):
@@ -254,6 +570,8 @@ def check(packet, review, current, now):
     require(set(expected) == set(current), "Rehearsal deployment pins incomplete")
     for field in current:
         require(expected[field] == current[field], f"Rehearsal deployment changed: {field}")
+    check_broker_stream_receipt(receipt)
+    check_secret_version_retirement(receipt)
 
 
 FIXTURE_REPO = "sgwalton87/mb03-staging-rehearsal"
@@ -271,26 +589,58 @@ def describe_execution(name):
         raise HandoffError(f"Cannot read disposable Cloud Run execution {name}") from None
 
 
-def verify_execution(receipt, read=describe_execution):
-    # check() has already bound this full resource to the independently reviewed packet.
-    resource = receipt["execution"].split("/")
+def completed_rehearsal_execution(execution, obj):
+    require_disposable_execution(execution)
+    resource = execution.split("/")
     job_name, name = resource[-3], resource[-1]
-    obj = read(name)
     meta, spec, status = obj["metadata"], obj["spec"], obj["status"]
     labels = meta["labels"]
     require(obj["kind"] == "Execution" and meta["namespace"] == "211508256780" and meta["name"] == name
             and labels["cloud.googleapis.com/location"] == REGION and labels["run.googleapis.com/job"] == job_name
-            and meta["uid"] == receipt["executionUid"] and labels["run.googleapis.com/jobUid"] == receipt["executionJobUid"]
-            and receipt["executionJobUid"] != receipt["plannedDeployment"]["jobUid"]
-            and labels["run.googleapis.com/jobGeneration"] == receipt["executionJobGeneration"],
-            "Disposable execution resource, UID or generation mismatch")
+            and isinstance(meta.get("uid"), str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", meta["uid"]),
+            "Disposable execution resource or UID mismatch")
     require(int(spec["taskCount"]) == 1 and int(spec["parallelism"]) == 1
             and int(status.get("succeededCount", 0)) == 1 and int(spec["template"]["spec"]["maxRetries"]) == 0
             and not any(int(status.get(k, 0)) for k in ("failedCount", "cancelledCount", "retriedCount"))
             and [c["status"] for c in status["conditions"] if c["type"] == "Completed"] == ["True"]
-            and timestamp(status["startTime"]) <= timestamp(status["completionTime"]) <= timestamp(receipt["verifiedAt"]),
+            and evidence_time(status["startTime"]) <= evidence_time(status["completionTime"]),
+            "Disposable execution did not complete once")
+    return status["startTime"], status["completionTime"]
+
+
+def require_rehearsal_execution_mode(container, nonce):
+    args = container["args"]
+    require(isinstance(args, list) and args and args[-1] == REHEARSAL_CONTROLLER_MODE,
+            "Executed controller command or arguments changed")
+    require(isinstance(nonce, str) and re.fullmatch(ATTEMPT_ID, nonce)
+            and literal_env(container, "PBOS_REHEARSAL_STORAGE_ID") == nonce,
+            "Executed rehearsal nonce differs from the attested attempt")
+    require(literal_env(container, "PBOS_REHEARSAL_EXECUTION_APPROVED") == "true",
+            "Disposable execution lacks explicit rehearsal authorization")
+    mission_authority = {"PBOS_SUCCESSOR_OWNER_NONCE", "PBOS_RECOVERY_APPROVAL_JSON",
+                         "PBOS_GITHUB_APP_WRITER_GRANT_JSON", "PBOS_GITHUB_APP_INSTALLATION_TOKEN"}
+    require(literal_env(container, "PBOS_MISSION_EXECUTION_APPROVED") == "false" and
+            all(entry["name"] not in mission_authority for entry in container["env"]),
+            "Disposable execution carries Mission 001 execution authority")
+
+
+def verify_execution(receipt, read=describe_execution):
+    # check() has already bound this full resource to the independently reviewed packet.
+    execution = receipt["execution"]
+    require_disposable_execution(execution)
+    resource = execution.split("/")
+    job_name, name = resource[-3], resource[-1]
+    obj = read(name)
+    started, completed = completed_rehearsal_execution(execution, obj)
+    meta, spec = obj["metadata"], obj["spec"]
+    labels = meta["labels"]
+    require(meta["uid"] == receipt["executionUid"] and labels["run.googleapis.com/jobUid"] == receipt["executionJobUid"]
+            and receipt["executionJobUid"] != receipt["plannedDeployment"]["jobUid"]
+            and labels["run.googleapis.com/jobGeneration"] == receipt["executionJobGeneration"],
+            "Disposable execution resource, UID or generation mismatch")
+    require(timestamp(completed) <= timestamp(receipt["verifiedAt"]),
             "Disposable execution did not complete once before attestation")
-    require(timestamp(status["startTime"]) <= timestamp(receipt["executionStartedAt"]) <= timestamp(status["completionTime"]),
+    require(timestamp(started) <= timestamp(receipt["executionStartedAt"]) <= timestamp(completed),
             "Recorded controller start is outside the provider execution window")
     contract = receipt["observedContract"]
     task = spec["template"]["spec"]
@@ -323,20 +673,18 @@ def verify_execution(receipt, read=describe_execution):
         except (ValueError, KeyError, TypeError) as exc:
             raise HandoffError("Executed controller image index is invalid or differs from its pin") from exc
         require(container["image"] == child, "Executed controller image differs from verified Linux image")
-    nonce = receipt.get("attemptNonce")
-    require(isinstance(nonce, str) and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", nonce)
-            and literal_env(container, "PBOS_REHEARSAL_STORAGE_ID") == nonce,
-            "Executed rehearsal nonce differs from the attested attempt")
-    require(literal_env(container, "PBOS_REHEARSAL_EXECUTION_APPROVED") == "true",
-            "Disposable execution lacks explicit rehearsal authorization")
-    mission_authority = {"PBOS_SUCCESSOR_OWNER_NONCE", "PBOS_RECOVERY_APPROVAL_JSON",
-                         "PBOS_GITHUB_APP_WRITER_GRANT_JSON", "PBOS_GITHUB_APP_INSTALLATION_TOKEN"}
-    require(literal_env(container, "PBOS_MISSION_EXECUTION_APPROVED") == "false" and
-            all(entry["name"] not in mission_authority for entry in container["env"]),
-            "Disposable execution carries Mission 001 execution authority")
+    require_rehearsal_execution_mode(container, receipt.get("attemptNonce"))
+    require(literal_env(container, "PBOS_REHEARSAL_STATE_SHA256") == receipt["seedStateSha256"],
+            "Executed rehearsal seed state digest differs from the reviewed receipt")
     for field, name in CONTROLLER_ENV_PINS.items():
         require(literal_env(container, name) == contract[field],
                 f"Executed rehearsal configuration differs: {field}")
+    require_broker_admin_reference(container, receipt["plannedDeployment"]["brokerAdminVersion"], cloud_run_secret_aliases(obj))
+    require(evidence_time(receipt["brokerStreamProof"]["executionCompletedAt"]) == evidence_time(completed),
+            "Rehearsal broker stream proof differs from provider execution completion")
+    retired = receipt["secretVersionRetirementProof"]["versions"]
+    require({item["environmentVariable"]: item["resource"] for item in retired} == execution_credential_versions(obj, container),
+            "Rehearsal Secret Manager retirement proof does not match the executed credential versions")
 
 
 # Tree of FIXTURE_BASE with only the reviewed 100644 document replaced.
@@ -477,8 +825,21 @@ def require_passing_rehearsal(controller_mode):
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         raise HandoffError("Rehearsal receipt, independent review or live deployment metadata unavailable or malformed") from exc
 
+
+def read_evidence_export(path, maximum):
+    require(path.is_file(), "Expected a regular local evidence export")
+    with path.open("rb") as source:
+        data = source.read(maximum + 1)
+    require(0 < len(data) <= maximum, "Local evidence export is empty or too large")
+    return data
+
+
+def read_review_export(path):
+    return json.loads(read_evidence_export(path, 1024 * 1024))
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Read-only discovery of CI for an existing disposable worker result")
+    parser = argparse.ArgumentParser(description="Read-only inspection of disposable rehearsal evidence")
     commands = parser.add_subparsers(dest="operation", required=True)
     inspect = commands.add_parser("inspect-ci", help="Locate the CI run for an existing reviewed disposable draft")
     inspect.add_argument("--execution", required=True)
@@ -486,13 +847,43 @@ if __name__ == "__main__":
     inspect.add_argument("--writer-bot-id", required=True, type=int)
     storage = commands.add_parser("inspect-storage", help="Compare deployed GCS mounts and journal before running a rehearsal")
     storage.add_argument("--job", required=True)
+    deployed = commands.add_parser("verify-deployment-exports", help="Check local Cloud Run controller and serving broker JSON exports")
+    deployed.add_argument("--controller-mode", choices=("recover-plan-ready", "terminal-successor"), required=True)
+    deployed.add_argument("--controller-job", type=Path, required=True)
+    deployed.add_argument("--broker-service", type=Path, required=True)
+    deployed.add_argument("--broker-revision-export", type=Path, required=True)
+    broker = commands.add_parser("verify-broker-stream", help="Prepare a draft proof from local controller, worker archive and broker logs")
+    broker.add_argument("--controller-result", type=Path, required=True)
+    broker.add_argument("--execution-export", type=Path, required=True)
+    broker.add_argument("--worker-archive", type=Path, required=True)
+    broker.add_argument("--broker-logs", type=Path, required=True)
+    broker.add_argument("--broker-revision", required=True)
+    retirement = commands.add_parser("verify-secret-version-retirement", help="Prepare proof for local Secret Manager version metadata")
+    retirement.add_argument("--execution", required=True)
+    retirement.add_argument("--attempt-nonce", required=True)
+    retirement.add_argument("--execution-export", type=Path, required=True)
+    retirement.add_argument("--secret-version-exports", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.operation == "inspect-storage":
             print(json.dumps(inspect_deployed_storage(args.job)))
-        else:
+        elif args.operation == "verify-deployment-exports":
+            print(json.dumps(verify_deployment_exports("--" + args.controller_mode, read_review_export(args.controller_job),
+                read_review_export(args.broker_service), read_review_export(args.broker_revision_export))))
+        elif args.operation == "inspect-ci":
             print(json.dumps(inspect_fixture_ci(args.execution, args.worker_sha256, args.writer_bot_id)))
+        elif args.operation == "verify-broker-stream":
+            proof = prepare_broker_stream_proof(read_review_export(args.controller_result),
+                read_review_export(args.execution_export), read_evidence_export(args.worker_archive, MAX_WORKER_ARCHIVE),
+                read_review_export(args.broker_logs), args.broker_revision)
+            print(json.dumps({"status": "BROKER_STREAM_EVIDENCE_PREPARED", "proof": proof, "proofSha256": digest(proof),
+                              "independentReviewRequired": True, "missionExecutionAuthorized": False}))
+        elif args.operation == "verify-secret-version-retirement":
+            proof = prepare_secret_version_retirement(args.execution, args.attempt_nonce, read_review_export(args.execution_export),
+                                                       read_review_export(args.secret_version_exports))
+            print(json.dumps({"status": "SECRET_VERSION_RETIREMENT_EVIDENCE_PREPARED", "proof": proof, "proofSha256": digest(proof),
+                              "independentReviewRequired": True, "missionExecutionAuthorized": False}))
     except HandoffError as exc:
         parser.exit(1, f"Inspection held: {exc}\n")
-    except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
+    except (KeyError, ValueError, TypeError, IndexError, OSError, subprocess.SubprocessError):
         parser.exit(1, "Inspection held: missing or unreadable provider evidence\n")

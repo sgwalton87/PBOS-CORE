@@ -9,9 +9,10 @@ import { Readable } from "node:stream";
 import { once } from "node:events";
 import { readFileSync, lstatSync } from "node:fs";
 import { resolve } from "node:path";
-import { CodexModelLeaseBroker } from "../master-builder/codex-model-lease-broker";
+import { CodexModelLeaseBroker, type RehearsalBrokerStream } from "../master-builder/codex-model-lease-broker";
 
 const MAX_BODY = 1024 * 1024;
+const UNSUCCESSFUL_RESPONSES = new Set(["response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error"]);
 // Cloud Run Secret Manager volumes are provider-managed and are commonly
 // presented read-only (0444); unlike a user-created file, their mode cannot
 // be changed with `gcloud run deploy`. Keep the mount root dedicated so a
@@ -45,7 +46,64 @@ function privateSecret(name: string, minimum: number): string {
   if (value.length < minimum) throw Error(`Invalid protected ${name}`);
   return value;
 }
-export function createStagingModelBrokerHandler(broker: CodexModelLeaseBroker, adminOrigin: string, modelOrigin: string) {
+
+// Observe bounded SSE frames without modifying the response sent to the worker.
+// A well-formed terminal event distinguishes a completed response from a clean
+// transport close after partial output. Never send frame data to the log sink.
+class RehearsalStreamCompletion {
+  private readonly decoder = new TextDecoder("utf-8", { fatal: true });
+  private pending = "";
+  private invalid = false;
+  private completed = false;
+
+  observe(chunk: Uint8Array): void {
+    if (this.invalid) return;
+    try { this.inspect(this.decoder.decode(chunk, { stream: true })); }
+    catch { this.invalid = true; }
+  }
+
+  succeeded(): boolean {
+    if (this.invalid) return false;
+    try { this.inspect(this.decoder.decode()); }
+    catch { return false; }
+    return this.completed && !this.invalid && this.pending.trim() === "";
+  }
+
+  private inspect(text: string): void {
+    const frames = (this.pending + text).split(/\r?\n\r?\n/);
+    this.pending = frames.pop()!;
+    if (this.pending.length > MAX_BODY) this.invalid = true;
+    for (const frame of frames) {
+      if (this.invalid) break;
+      if (frame.length > MAX_BODY) {
+        this.invalid = true;
+        break;
+      }
+      const fields = frame.split(/\r?\n/);
+      const event = fields.filter(line => line.startsWith("event:")).at(-1)?.slice(6).trim();
+      if (event && UNSUCCESSFUL_RESPONSES.has(event)) {
+        this.invalid = true;
+      } else if (!event || event === "response.completed") {
+        const data = fields.filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
+        if (!event && (!data || data === "[DONE]")) continue;
+        const result = JSON.parse(data) as { type?: string; response?: { status?: unknown } } | null;
+        if (result?.type && UNSUCCESSFUL_RESPONSES.has(result.type)) {
+          this.invalid = true;
+        } else if (event === "response.completed" || result?.type === "response.completed") {
+          this.invalid = this.completed || result?.type !== "response.completed" || result?.response?.status !== "completed";
+          this.completed = !this.invalid;
+        }
+      }
+    }
+  }
+}
+
+function logRehearsalStream(evidence: RehearsalBrokerStream): void {
+  process.stdout.write(JSON.stringify(evidence) + "\n");
+}
+
+export function createStagingModelBrokerHandler(broker: CodexModelLeaseBroker, adminOrigin: string, modelOrigin: string,
+  recordRehearsalStream = logRehearsalStream) {
   if (adminOrigin === modelOrigin) throw Error("Distinct broker origins required");
   return async (req: IncomingMessage, res: ServerResponse) => {
     const worker = new AbortController();
@@ -77,7 +135,10 @@ export function createStagingModelBrokerHandler(broker: CodexModelLeaseBroker, a
         headers: { authorization: req.headers.authorization ?? "", "content-type": req.headers["content-type"] ?? "" },
         body: Buffer.concat(chunks), signal: worker.signal,
       });
-      const response = isAdmin ? await broker.administer(request) : await broker.respond(request);
+      let rehearsal: { evidence: RehearsalBrokerStream; signal: AbortSignal } | undefined;
+      const response = isAdmin ? await broker.administer(request) : await broker.respond(request, (evidence, signal) => {
+        rehearsal = { evidence, signal };
+      });
       res.statusCode = response.status;
       for (const key of ["content-type", "cache-control"] as const) {
         const value = response.headers.get(key);
@@ -86,16 +147,25 @@ export function createStagingModelBrokerHandler(broker: CodexModelLeaseBroker, a
       res.setHeader("cache-control", "no-store");
       if (response.body) {
         const source = Readable.fromWeb(response.body, { signal: worker.signal });
+        const completion = rehearsal && new RehearsalStreamCompletion();
         let sentBytes = false;
         for await (const chunk of source) {
           if (!chunk.length) continue;
+          completion?.observe(chunk);
           sentBytes = true;
           if (!res.write(chunk)) await once(res, "drain", { signal: worker.signal });
         }
         if (!sentBytes && response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "text/event-stream") {
           throw Error("Empty upstream event stream");
         }
-        res.end();
+        if (rehearsal && completion?.succeeded()) {
+          const finished = once(res, "finish", { signal: worker.signal });
+          res.end();
+          await finished;
+          if (res.writableFinished && !rehearsal.signal.aborted) recordRehearsalStream(rehearsal.evidence);
+        } else {
+          res.end();
+        }
       } else {
         res.end();
       }

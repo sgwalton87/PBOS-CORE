@@ -81,6 +81,11 @@ END $$;
 
 REVOKE ALL ON FUNCTION pbos_runner.initialize_mb03_disposable_namespace(text,text,uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION pbos_runner.append_mb03_disposable_event(text,uuid,text,text,text,jsonb,text,bigint,bigint) FROM PUBLIC;
-REVOKE ALL ON FUNCTION pbos_runner.append_mb03_disposable_event(text,uuid,text,text,text,jsonb,bigint,bigint) FROM PUBLIC;
+DO $$
+BEGIN
+  IF to_regprocedure('pbos_runner.append_mb03_disposable_event(text,uuid,text,text,text,jsonb,bigint,bigint)') IS NOT NULL THEN
+    REVOKE ALL ON FUNCTION pbos_runner.append_mb03_disposable_event(text,uuid,text,text,text,jsonb,bigint,bigint) FROM PUBLIC;
+  END IF;
+END $$;
 GRANT EXECUTE ON FUNCTION pbos_runner.initialize_mb03_disposable_namespace(text,text,uuid) TO pbos_mb03_staging_executor;
 GRANT EXECUTE ON FUNCTION pbos_runner.append_mb03_disposable_event(text,uuid,text,text,text,jsonb,text,bigint,bigint) TO pbos_mb03_staging_executor;

@@ -84,7 +84,8 @@ export class ProductionMissionRunner {
         return { run, mission, report: this.report };
     }
 
-    assertHostedDisposableAdmission(request: ProductionMissionRequest, attempt: DisposableProductionAttempt): void {
+    assertHostedDisposableAdmission(request: Pick<ProductionMissionRequest, "systemId" | "repository" | "authorizationArtifactId">,
+        attempt: Pick<DisposableProductionAttempt, "namespace" | "attemptId" | "missionId">): void {
         this.state.assertDisposableNamespace(attempt.namespace);
         if (this.runtime.activeRun(request.repository) || this.state.executionLeases().some(lease =>
             lease.repository.toLowerCase() === request.repository.toLowerCase() && lease.status === "ACTIVE")) {
@@ -95,8 +96,8 @@ export class ProductionMissionRunner {
             (run.repository.toLowerCase() === request.repository.toLowerCase() && run.disposableAttempt?.missionId === attempt.missionId))) {
             throw new Error("Hosted disposable mission or approval was already claimed.");
         }
-        if (new GovernedMissionQueue().next(this.state.missionQueue(request.systemId))?.missionId !== attempt.missionId ||
-            !this.state.missionQueue(request.systemId).some(mission => mission.missionId === attempt.missionId && mission.approvalRequired)) {
+        const next = new GovernedMissionQueue().next(this.state.missionQueue(request.systemId));
+        if (next?.missionId !== attempt.missionId || !next.approvalRequired) {
             throw new Error("Hosted mission is not the approval-required queue head.");
         }
     }
