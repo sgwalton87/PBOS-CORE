@@ -24,12 +24,14 @@ import { verifyHostedNeonReadiness } from "../production-runtime/hosted-neon-rea
 import { composeHostedNeonExecutor } from "../production-runtime/hosted-neon-executor-composition";
 import type { NeonLeaseSql } from "../production-runtime/neon-fenced-lease-provider";
 import {
-    executeHostedPlaybookCodexMission, recoverHostedPlaybookCodexMission
+    executeHostedPlaybookCodexMission, executeHostedPlaybookCodexRehearsal, recoverHostedPlaybookCodexMission
 } from "../production-runtime/hosted-playbook-codex-composition";
-import type { PlanReadyRecoveryAuthorization } from "../production-runtime/hosted-signed-mission-approval";
+import { verifyHostedRehearsalApproval, type PlanReadyRecoveryAuthorization,
+    type SignedHostedRehearsalApproval } from "../production-runtime/hosted-signed-mission-approval";
 import { inspectHostedPlanReady, interruptedPlan, prepareHostedPlanReadyHandoff } from "../production-runtime/hosted-plan-ready-inspection";
 import { checkpointSealer } from "./mb03-hosted-executor";
-import { probeVercelWorkerBoot, VercelPlaybookProvider } from "../master-builder/vercel-remote-provider";
+import { probeVercelWorkerBoot, rehearsalWorker, VercelPlaybookProvider } from "../master-builder/vercel-remote-provider";
+import { isPlaybookRehearsalScope } from "../master-builder/playbook-remote-mission";
 import { GcsRemoteDispatchJournal } from "../master-builder/remote-dispatch-journal";
 import { HttpsModelLeaseIssuer } from "../master-builder/remote-model-credential";
 import { GcsHostedEvidence } from "../master-builder/gcs-hosted-evidence";
@@ -75,19 +77,24 @@ const READINESS_REQUIRED = REQUIRED.filter(name => ![
 const SHA256 = /^[a-f0-9]{64}$/;
 const SHA40 = /^[a-f0-9]{40}$/;
 const CANONICAL_READINESS_JOB = "pbos-mb03-playbook-readiness";
-const { rehearsalJob, missionJournalBucket: JOURNAL_BUCKET }: { rehearsalJob: string; missionJournalBucket: string } =
-    require("../genesis-state/mb03-storage-routes.json");
+const { rehearsalJob, missionJournalBucket: JOURNAL_BUCKET, rehearsalJournalBucket } =
+    require("../genesis-state/mb03-storage-routes.json") as typeof import("../genesis-state/mb03-storage-routes.json");
 const { storageRoutes }: { storageRoutes(env: NodeJS.ProcessEnv): unknown } = require("../genesis-state/mb03-storage-routes.cjs");
+const STAGING_PROJECT = "pbos-genesis-staging";
+const REHEARSAL_WRITER_ROLE = "pbos_mb03_rehearsal_executor";
+const MISSION_NEON_ENDPOINT = "ep-silent-lab-ar43qcr3";
+const MISSION_APPROVAL_KEY = "db04246cbc743ba2c75652de473ea3aba8e558f954826dd6e30d8bd0425bcff0";
+const CONTROLLER_IDENTITY = "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com";
+type ProtectedRehearsalFile = Omit<ProtectedPlaybookMissionFile, "approval"> & { readonly approval: SignedHostedRehearsalApproval };
 
-export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOnly = false): ProtectedMb03Environment {
+export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOnly = false, rehearsal = false): ProtectedMb03Environment {
     const required = verifyOnly ? READINESS_REQUIRED : REQUIRED;
     const missing = required.filter(name => !env[name]?.trim());
     if (missing.length) throw new Error("MB-03 protected worker configuration missing: " + missing.join(", "));
-    if ((verifyOnly
-        ? (env.CLOUD_RUN_JOB !== CANONICAL_READINESS_JOB ||
-            env.PBOS_MISSION_EXECUTION_APPROVED !== "false")
-        : (env.CLOUD_RUN_JOB !== CANONICAL_WORKER_JOB ||
-            env.PBOS_MISSION_EXECUTION_APPROVED !== "true"))) {
+    const job = rehearsal ? rehearsalJob : verifyOnly ? CANONICAL_READINESS_JOB : CANONICAL_WORKER_JOB;
+    if (env.CLOUD_RUN_JOB !== job || env.PBOS_MISSION_EXECUTION_APPROVED !== (verifyOnly || rehearsal ? "false" : "true") ||
+        (rehearsal && verifyOnly) || (!rehearsal && ["PBOS_REHEARSAL_EXECUTION_APPROVED", "PBOS_REHEARSAL_STORAGE_ID",
+            "PBOS_REHEARSAL_WRITER_GRANT_JSON", "PBOS_REHEARSAL_WRITER_BOT_ID"].some(name => env[name] !== undefined))) {
         throw new Error("MB-03 requires its distinct, explicitly approved Cloud Run mission job.");
     }
     const config = Object.assign({}, env) as ProtectedMb03Environment;
@@ -105,7 +112,7 @@ export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOn
         !/^vcr\.vercel\.com\/pbos-genesis\/the-playbook\/pbos-mb03-playbook-worker@sha256:[a-f0-9]{64}$/.test(config.PBOS_PLAYBOOK_IMAGE)) {
         throw new Error("Unreviewed Playbook source, disposable state, or sandbox image identity.");
     }
-    if (config.PBOS_DISPATCH_JOURNAL_BUCKET !== JOURNAL_BUCKET) {
+    if (config.PBOS_DISPATCH_JOURNAL_BUCKET !== (rehearsal ? rehearsalJournalBucket : JOURNAL_BUCKET)) {
         throw new Error("Unreviewed staging dispatch journal.");
     }
     if ((!verifyOnly && (!/^[A-Za-z0-9._-]+$/.test(config.PBOS_WORKER_ID) ||
@@ -130,6 +137,38 @@ export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOn
         throw new Error("MB-03 cannot use the canonical observation mount as writable execution state.");
     }
     return config;
+}
+
+function requireRehearsalSettings(config: ProtectedMb03Environment) {
+    const { CLOUD_RUN_EXECUTION: execution, PBOS_REHEARSAL_STORAGE_ID: nonce,
+        PBOS_REHEARSAL_WRITER_GRANT_JSON: writerGrant, PBOS_REHEARSAL_WRITER_BOT_ID: bot } = config;
+    storageRoutes(config);
+    if (config.PBOS_REHEARSAL_EXECUTION_APPROVED !== "true" ||
+        ["PBOS_RECOVERY_APPROVAL_JSON", "PBOS_SUCCESSOR_OWNER_NONCE", "PBOS_GITHUB_APP_WRITER_GRANT_JSON",
+            "PBOS_GITHUB_APP_INSTALLATION_TOKEN"].some(name => config[name] !== undefined) ||
+        config.CLOUD_RUN_JOB !== process.env.CLOUD_RUN_JOB || nonce !== process.env.PBOS_REHEARSAL_STORAGE_ID ||
+        config.PBOS_STATE_NAMESPACE !== "mb03-rehearsal-" + nonce ||
+        config.CLOUD_RUN_TASK_COUNT !== "1" || config.CLOUD_RUN_TASK_INDEX !== "0" || config.CLOUD_RUN_TASK_ATTEMPT !== "0" ||
+        !nonce || !execution || execution.length > 63 || !execution.startsWith(rehearsalJob + "-") ||
+        !/^[a-z0-9]+$/.test(execution.slice(rehearsalJob.length + 1)) ||
+        !writerGrant?.trim() || Buffer.byteLength(writerGrant) > 65536 || !bot || !/^[1-9][0-9]*$/.test(bot) ||
+        !Number.isSafeInteger(Number(bot))) throw Error("REHEARSAL_EXECUTION_SCOPE");
+    if (config.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT !== CONTROLLER_IDENTITY ||
+        config.PBOS_EXPECTED_NEON_ROLE !== REHEARSAL_WRITER_ROLE ||
+        config.PBOS_EXPECTED_NEON_HOST.split(".")[0].replace(/-pooler$/, "") === MISSION_NEON_ENDPOINT ||
+        [MISSION_APPROVAL_KEY, recoveryKeyFingerprint, publicFingerprint(originalPlanReadyPublicKey(interruptedPlan, ""))]
+            .includes(config.PBOS_APPROVAL_PUBLIC_KEY_SHA256) ||
+        config.PBOS_MISSION_INPUT_FILE !== "/var/lib/pbos-missions/mission.json" ||
+        config.PBOS_DISPOSABLE_STATE_FILE !== "/var/lib/pbos-missions/genesis-state.json" ||
+        config.PBOS_EVIDENCE_DIRECTORY !== "/var/lib/pbos-evidence" ||
+        config.PBOS_PLAYBOOK_SOURCE_SHA !== rehearsalWorker.source || config.PBOS_PLAYBOOK_IMAGE !== rehearsalWorker.image ||
+        config.PBOS_CODEX_BINARY_SHA256 !== rehearsalWorker.binary || config.PBOS_WORKER_MODEL !== "gpt-4.1-mini" ||
+        config.PBOS_MODEL_ORIGIN !== "https://mb03-model-ingress.playbookseriesinc.org" ||
+        config.PBOS_MODEL_ADMIN_ORIGIN !== "https://mb03-model-admin.playbookseriesinc.org" ||
+        config.PBOS_VERCEL_SANDBOX_TEAM_ID !== rehearsalWorker.teamId ||
+        config.PBOS_VERCEL_SANDBOX_PROJECT_ID !== rehearsalWorker.projectId) throw Error("REHEARSAL_RUNTIME_PINS");
+    return { nonce, writerGrant, writerBotId: Number(bot),
+        execution: `projects/${STAGING_PROJECT}/locations/us-west1/jobs/${rehearsalJob}/executions/${execution}` };
 }
 
 export type ProtectedMb03FileCategory =
@@ -206,14 +245,22 @@ export async function googleRuntimeIdentity(expected: string, env: NodeJS.Proces
 }
 
 async function serviceAccountMatches(expected: string): Promise<boolean> {
+    return metadataMatches("instance/service-accounts/default/email", expected);
+}
+
+async function metadataMatches(path: string, expected: string): Promise<boolean> {
     try {
         const response = await fetch(
-            "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email",
+            "http://metadata.google.internal/computeMetadata/v1/" + path,
             { headers: { "Metadata-Flavor": "Google" }, signal: AbortSignal.timeout(4000), redirect: "error" }
         );
         return response.ok && response.headers.get("metadata-flavor") === "Google" &&
             (await response.text()).trim() === expected;
     } catch { return false; }
+}
+
+function isRehearsalFile(file: ProtectedPlaybookMissionFile | ProtectedRehearsalFile): file is ProtectedRehearsalFile {
+    return file.approval?.payload?.schema === "pbos.hosted-disposable-rehearsal.v1";
 }
 
 const { googleAccessToken }: { googleAccessToken: (signal: AbortSignal) => Promise<string> } =
@@ -303,7 +350,7 @@ export async function verifyMission001JournalRead(env: NodeJS.ProcessEnv) {
         reservationHttp: 404, siblingHttp: 403, missionExecutionAuthorized: false };
 }
 
-// Only the two storage probes admit the dedicated rehearsal job. Mission modes retain their own checks.
+// Storage probes may use the dedicated rehearsal job without granting execution authority.
 async function verifyStorageProbeIdentity(env: NodeJS.ProcessEnv) {
     if (env.CLOUD_RUN_JOB !== process.env.CLOUD_RUN_JOB ||
         env.PBOS_REHEARSAL_STORAGE_ID !== process.env.PBOS_REHEARSAL_STORAGE_ID)
@@ -331,11 +378,17 @@ export async function verifyEvidenceMount(env: NodeJS.ProcessEnv) {
 
 export async function runProtectedMb03PlaybookCodex(
     env: NodeJS.ProcessEnv = process.env,
-    mode: boolean | "inspect-plan-ready" | "verify-recovery-package" | "recover-plan-ready" | "terminal-successor" = false
+    mode: boolean | "inspect-plan-ready" | "verify-recovery-package" | "recover-plan-ready" |
+        "terminal-successor" | "disposable-rehearsal" = false
 ): Promise<Readonly<Record<string, unknown>>> {
-    const verifyOnly = mode !== false && mode !== "recover-plan-ready" && mode !== "terminal-successor";
-    const config = requireProtectedMb03Environment(env, verifyOnly);
-    if (!await googleRuntimeIdentity(config.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT, env, verifyOnly)) {
+    const startedAt = Date.now();
+    const verifyOnly = mode !== false && mode !== "recover-plan-ready" && mode !== "terminal-successor" && mode !== "disposable-rehearsal";
+    const config = requireProtectedMb03Environment(env, verifyOnly, mode === "disposable-rehearsal");
+    const rehearsal = mode === "disposable-rehearsal" ? requireRehearsalSettings(config) : undefined;
+    const verifyHost = async () => rehearsal ? await metadataMatches("project/project-id", STAGING_PROJECT) &&
+        await serviceAccountMatches(config.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT)
+        : googleRuntimeIdentity(config.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT, env, verifyOnly);
+    if (!await verifyHost()) {
         throw new Error("Protected Cloud Run worker identity is not attested.");
     }
     const dispatchJournal = new GcsRemoteDispatchJournal(config.PBOS_DISPATCH_JOURNAL_BUCKET, googleAccessToken);
@@ -349,13 +402,25 @@ export async function runProtectedMb03PlaybookCodex(
         config.PBOS_APPROVAL_PUBLIC_KEY_SHA256 === config.PBOS_PROVIDER_PUBLIC_KEY_SHA256) {
         throw new Error("Independently pinned operator and provider public keys are invalid or reused.");
     }
-    let mission: ProtectedPlaybookMissionFile | undefined;
+    let mission: ProtectedPlaybookMissionFile | ProtectedRehearsalFile | undefined;
     if (!verifyOnly) {
-        mission = JSON.parse(readProtectedMb03File(config.PBOS_MISSION_INPUT_FILE, 1024 * 1024, "mission-input").toString("utf8")) as ProtectedPlaybookMissionFile;
+        mission = JSON.parse(readProtectedMb03File(config.PBOS_MISSION_INPUT_FILE, 1024 * 1024, "mission-input").toString("utf8"));
         if (!mission || typeof mission !== "object" || !mission.target ||
             mission.request?.commit !== config.PBOS_PLAYBOOK_SOURCE_SHA ||
             mission.approval?.payload?.commit !== config.PBOS_PLAYBOOK_SOURCE_SHA) {
             throw new Error("Protected mission envelope is missing or differs from the Playbook image source.");
+        }
+        if (rehearsal) {
+            if (!isRehearsalFile(mission) || !mission.mission || mission.approval.payload.nonce !== rehearsal.nonce ||
+                !isPlaybookRehearsalScope(mission.mission) || mission.mission.attemptId !== rehearsal.nonce ||
+                !verifyHostedRehearsalApproval(mission.approval, {
+                    missionId: "MB03-MISSION-001", repository: interruptedPlan.repository,
+                    commit: config.PBOS_PLAYBOOK_SOURCE_SHA, operatorId: mission.request.actorId, scope: mission.scope
+                }, config.PBOS_STATE_NAMESPACE, rehearsal.writerBotId, operatorPublicKey, new Date(startedAt))) {
+                throw Error("REHEARSAL_SIGNED_SCOPE");
+            }
+        } else if (isRehearsalFile(mission)) {
+            throw Error("REHEARSAL_AUTHORITY_ON_MISSION_PATH");
         }
     }
 
@@ -364,6 +429,9 @@ export async function runProtectedMb03PlaybookCodex(
     const mountedState = readProtectedMb03File(config.PBOS_DISPOSABLE_STATE_FILE, 32 * 1024 * 1024, "disposable-state");
     const readOnlyState = verifyOnly || mode === "terminal-successor";
     const versionedObject = readOnlyState ? undefined : disposableStateObject(config.PBOS_DISPOSABLE_STATE_FILE);
+    if (rehearsal && !Buffer.from(versionedObject!.read().bytes, "utf8").equals(mountedState)) {
+        throw Error("REHEARSAL_STATE_MOUNT_MISMATCH");
+    }
     const state = new GenesisStateRepository(config.PBOS_DISPOSABLE_STATE_FILE, config.PBOS_STATE_NAMESPACE,
         // Readiness inspects the mount. The mission writer fences the same staging
         // object directly; GCSFuse cannot supply the POSIX lock/rename contract.
@@ -461,8 +529,7 @@ export async function runProtectedMb03PlaybookCodex(
                 inspectSealedAdmissionSnapshot(config.PBOS_OBSERVATION_HOME,
                     config.PBOS_OBSERVATION_KEY_FILE, config.PBOS_EXPECTED_STATE_SET_SHA256).status === "INSPECTED";
         },
-        verifyWorkloadIdentity: () =>
-            googleRuntimeIdentity(config.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT, env)
+        verifyWorkloadIdentity: verifyHost
     });
     const policy = {
         authorityId: config.PBOS_PROVIDER_AUTHORITY_ID,
@@ -493,9 +560,7 @@ export async function runProtectedMb03PlaybookCodex(
         archive: hostedEvidence(config.PBOS_EVIDENCE_DIRECTORY),
         timeoutMs: 60_000
     };
-    const composition = {
-        input: { request: mission!.request, approval: mission!.approval,
-            mission: mission!.mission, scope: mission!.scope },
+    const worker = {
         policy,
         adapters: {
             runner: new ProductionMissionRunner(state, runtime),
@@ -505,6 +570,22 @@ export async function runProtectedMb03PlaybookCodex(
             sealCheckpoint: checkpointSealer(config.PBOS_CHECKPOINT_KEY_BASE64)
         }
     };
+    if (!mission) throw Error("Missing protected worker input.");
+    if (rehearsal) {
+        if (!isRehearsalFile(mission)) throw Error("REHEARSAL_SIGNED_SCOPE");
+        const { sequence, draft, workerEvidenceSha256, checkpointSha256 } = await executeHostedPlaybookCodexRehearsal(
+            { ...worker, input: mission }, {
+                execution: rehearsal.execution, executionStartedAt: startedAt, writerBotId: rehearsal.writerBotId,
+                writerGrant: rehearsal.writerGrant, journal: policy.dispatch, modelLeases: policy.modelLeases,
+                readEvidence: digest => trust.archive.readBytes(digest)
+            });
+        return { schema: "pbos.mb03.disposable-rehearsal-result.v1", status: "REHEARSAL_DRAFT_PUBLISHED",
+            execution: rehearsal.execution, executionStartedAt: new Date(startedAt).toISOString(),
+            attemptNonce: rehearsal.nonce, writerBotId: rehearsal.writerBotId, draft, workerEvidenceSha256, checkpointSha256,
+            stopReason: sequence.stopReason, missionExecutionAuthorized: false, certificationGranted: false };
+    }
+    if (isRehearsalFile(mission)) throw Error("REHEARSAL_AUTHORITY_ON_MISSION_PATH");
+    const composition = { ...worker, input: mission };
     if (mode === "terminal-successor") {
         const d = terminalReview.decision;
         const raw = env.PBOS_RECOVERY_APPROVAL_JSON;
@@ -598,6 +679,7 @@ if (require.main === module) {
     const verifyOnly = process.argv[2] === "--verify-bindings" && process.argv.length === 3;
     const inspect = process.argv[2] === "--inspect-plan-ready" && process.argv.length === 3;
     const successor = process.argv[2] === "--terminal-successor" && process.argv.length === 3;
+    const rehearsal = process.argv[2] === "--disposable-rehearsal" && process.argv.length === 3;
     const recover = process.argv[2] === "--recover-plan-ready" && process.argv.length === 3;
     const recoveryPackage = process.argv[2] === "--verify-recovery-package" && process.argv.length === 3;
     const probe = process.argv[2] === "--verify-evidence-mount" && process.argv.length === 3;
@@ -607,8 +689,8 @@ if (require.main === module) {
     const bootProbe = process.argv[2] === "--verify-worker-image-boot" && process.argv.length === 3;
     const check = bootProbe ? verifyWorkerImageBoot : writerProbe ? verifyRecoveryWriterGrant : journalProbe ? verifyMission001JournalRead :
         stateProbe ? verifyStateWriter : probe ? verifyEvidenceMount : undefined;
-    if (process.argv.length > 2 && !verifyOnly && !inspect && !recoveryPackage && !recover && !successor && !check) throw new Error("Unsupported protected controller argument.");
-    (check ? check(process.env) : runProtectedMb03PlaybookCodex(process.env, successor ? "terminal-successor" : recover ? "recover-plan-ready" : recoveryPackage ? "verify-recovery-package" : inspect ? "inspect-plan-ready" : verifyOnly)).then(result => {
+    if (process.argv.length > 2 && !verifyOnly && !inspect && !recoveryPackage && !recover && !successor && !rehearsal && !check) throw new Error("Unsupported protected controller argument.");
+    (check ? check(process.env) : runProtectedMb03PlaybookCodex(process.env, rehearsal ? "disposable-rehearsal" : successor ? "terminal-successor" : recover ? "recover-plan-ready" : recoveryPackage ? "verify-recovery-package" : inspect ? "inspect-plan-ready" : verifyOnly)).then(result => {
         process.stdout.write(JSON.stringify(result) + "\n");
     }).catch(error => {
         process.stderr.write(JSON.stringify({

@@ -18,6 +18,7 @@ PROJECT = "pbos-genesis-staging"
 REGION = "us-west1"
 JOB = "pbos-mb03-playbook-codex"
 REHEARSAL_JOB = "pbos-mb03-playbook-rehearsal"
+REHEARSAL_CONTROLLER_MODE = "--disposable-rehearsal"
 BROKER = "pbos-mb03-model-broker"
 ISSUE = f"https://api.github.com/repos/{REPO}/issues/95"
 REVIEWER = 359396399
@@ -28,12 +29,13 @@ CHECKS = {"workerEdit", "brokerStream", "exactDiff", "draftPublication", "exactH
 
 # Only these named fields may vary between the signed plan and disposable execution.
 SUBSTITUTIONS = {"authorization": "testAuthorization", "credentialReferences": "credential",
+                 "controllerEntrypoint": "testAuthorizationMode",
                  "inputData": "data", "repositoryId": "destination",
                  "stateDestination": "destination", "evidenceDestination": "destination"}
 PATH_PINS = {"controllerImage", "workerImage", "codexBinary", "controllerIdentity", "brokerRevision",
              "brokerImage", "brokerIdentity", "upstreamVersion", "model", "modelOrigin", "sandboxProject",
              "sandboxTeam", "bootstrapCommand", "workerCommand", "workerIdentity", "isolationPolicy",
-             "controllerEntrypoint", "publisherPath", "verifierPath"}
+             "publisherPath", "verifierPath"}
 CONTROLLER_ENV_PINS = {"workerImage": "PBOS_PLAYBOOK_IMAGE", "codexBinary": "PBOS_CODEX_BINARY_SHA256",
                        "model": "PBOS_WORKER_MODEL", "modelOrigin": "PBOS_MODEL_ORIGIN",
                        "sandboxProject": "PBOS_VERCEL_SANDBOX_PROJECT_ID", "sandboxTeam": "PBOS_VERCEL_SANDBOX_TEAM_ID"}
@@ -169,7 +171,9 @@ def deployment(controller_mode, read=describe):
     command = container["command"]
     require(isinstance(command, list) and command and all(isinstance(arg, str) and arg for arg in command),
             "Missing deployed controllerEntrypoint")
-    entrypoint = digest({"command": command, "args": recovery_controller_args(container["args"], controller_mode)})
+    args = recovery_controller_args(container["args"], controller_mode)
+    entrypoint = digest({"command": command, "args": args})
+    rehearsal_entrypoint = digest({"command": command, "args": [*args[:-1], REHEARSAL_CONTROLLER_MODE]})
     pins = {field: literal_env(container, name) for field, name in CONTROLLER_ENV_PINS.items()}
     broker = revision["spec"]
     broker_container, = broker["containers"]
@@ -183,7 +187,8 @@ def deployment(controller_mode, read=describe):
     mounted = storage_bindings(task)
     verify_write_routes(JOB, task, mounted)
     return {**pins, "storageBindings": mounted, "playbookSource": reviewed_playbook_source(container),
-            "controllerEntrypoint": entrypoint, "controllerImage": container["image"], "controllerIdentity": task["serviceAccountName"],
+            "controllerEntrypoint": entrypoint, "rehearsalControllerEntrypoint": rehearsal_entrypoint,
+            "controllerImage": container["image"], "controllerIdentity": task["serviceAccountName"],
             "brokerIdentity": broker["serviceAccountName"], "upstreamVersion": upstream_version,
             "jobUid": job["metadata"]["uid"], "jobGeneration": str(job["metadata"]["generation"]),
             "jobSpecSha256": digest(job["spec"]), "brokerUid": service["metadata"]["uid"],
@@ -226,7 +231,11 @@ def check(packet, review, current, now):
     planned, observed = receipt["missionContract"], receipt["observedContract"]
     require(set(planned) == set(observed) == PATH_PINS | set(SUBSTITUTIONS),
             "Rehearsal comparison has missing or unknown fields")
-    require("controllerEntrypoint" in current, "Missing deployed controllerEntrypoint")
+    require("controllerEntrypoint" in current and "rehearsalControllerEntrypoint" in current,
+            "Missing deployed controllerEntrypoint or derived rehearsal entrypoint")
+    require(planned["controllerEntrypoint"] == current["controllerEntrypoint"] and
+            observed["controllerEntrypoint"] == current["rehearsalControllerEntrypoint"],
+            "Rehearsal controllerEntrypoint differs beyond the authorization mode")
     for field in PATH_PINS:
         require(isinstance(planned[field], str) and planned[field] and observed[field] == planned[field],
                 f"Rehearsal path mismatch: {field}")
@@ -281,6 +290,8 @@ def verify_execution(receipt, read=describe_execution):
             and [c["status"] for c in status["conditions"] if c["type"] == "Completed"] == ["True"]
             and timestamp(status["startTime"]) <= timestamp(status["completionTime"]) <= timestamp(receipt["verifiedAt"]),
             "Disposable execution did not complete once before attestation")
+    require(timestamp(status["startTime"]) <= timestamp(receipt["executionStartedAt"]) <= timestamp(status["completionTime"]),
+            "Recorded controller start is outside the provider execution window")
     contract = receipt["observedContract"]
     task = spec["template"]["spec"]
     container, = task["containers"]
@@ -295,7 +306,9 @@ def verify_execution(receipt, read=describe_execution):
                 f"Rehearsal receipt differs from Cloud Run mount: {key}")
     require(receipt["executionStorageBindings"] == observed_storage, "Attested disposable storage bindings differ")
     require(task["serviceAccountName"] == contract["controllerIdentity"], "Executed controller identity changed")
-    require(digest({"command": container["command"], "args": container["args"]}) == contract["controllerEntrypoint"],
+    args = container["args"]
+    require(isinstance(args, list) and args and args[-1] == REHEARSAL_CONTROLLER_MODE and
+            digest({"command": container["command"], "args": args}) == contract["controllerEntrypoint"],
             "Executed controller command or arguments changed")
     expected = contract["controllerImage"]
     require(re.fullmatch(r"us-west1-docker\.pkg\.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:[0-9a-f]{64}", expected),
@@ -312,8 +325,15 @@ def verify_execution(receipt, read=describe_execution):
         require(container["image"] == child, "Executed controller image differs from verified Linux image")
     nonce = receipt.get("attemptNonce")
     require(isinstance(nonce, str) and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", nonce)
-            and literal_env(container, "PBOS_SUCCESSOR_OWNER_NONCE") == nonce,
+            and literal_env(container, "PBOS_REHEARSAL_STORAGE_ID") == nonce,
             "Executed rehearsal nonce differs from the attested attempt")
+    require(literal_env(container, "PBOS_REHEARSAL_EXECUTION_APPROVED") == "true",
+            "Disposable execution lacks explicit rehearsal authorization")
+    mission_authority = {"PBOS_SUCCESSOR_OWNER_NONCE", "PBOS_RECOVERY_APPROVAL_JSON",
+                         "PBOS_GITHUB_APP_WRITER_GRANT_JSON", "PBOS_GITHUB_APP_INSTALLATION_TOKEN"}
+    require(literal_env(container, "PBOS_MISSION_EXECUTION_APPROVED") == "false" and
+            all(entry["name"] not in mission_authority for entry in container["env"]),
+            "Disposable execution carries Mission 001 execution authority")
     for field, name in CONTROLLER_ENV_PINS.items():
         require(literal_env(container, name) == contract[field],
                 f"Executed rehearsal configuration differs: {field}")

@@ -137,8 +137,8 @@ export async function executeHostedRemoteWorkerRehearsal(
                     writerBotId, checkpointSha256: evidenceDigest(checkpoint), binding, trust: adapters.trust
                 }, checkpoint, archive, "publish", request);
         });
-    if (!draft) throw new Error("Disposable rehearsal did not publish a draft.");
-    return { sequence, draft };
+    if (!draft || !output) throw new Error("Disposable rehearsal did not publish a draft.");
+    return { sequence, draft, workerEvidenceSha256: output.evidenceId, checkpointSha256: evidenceDigest(output.checkpoint) };
 }
 
 /** Explicit backend interface only. The caller owns the already-acquired fence

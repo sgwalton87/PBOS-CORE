@@ -15,7 +15,8 @@ import recovery_custodian as custody
 class RehearsalGateTest(unittest.TestCase):
     def setUp(self):
         run = "projects/pbos-genesis-staging/locations/us-west1/jobs/pbos-mb03-playbook-rehearsal/executions/pbos-mb03-playbook-rehearsal-abc"
-        self.pins = {"jobGeneration": "41", "jobSpecSha256": "a" * 64, "controllerEntrypoint": "fixture"}
+        self.pins = {"jobGeneration": "41", "jobSpecSha256": "a" * 64,
+                     "controllerEntrypoint": "a" * 64, "rehearsalControllerEntrypoint": "b" * 64}
         self.receipt = {"schema": "pbos.mb03.disposable-rehearsal.v1", "missionId": "MB03-MISSION-001",
             "status": "PASS", "execution": run, "verifiedAt": "2026-12-03T00:00:00Z",
             "expiresAt": "2026-12-04T00:00:00Z", "checks": {
@@ -26,7 +27,10 @@ class RehearsalGateTest(unittest.TestCase):
         contract["upstreamVersion"] = "3"
         self.receipt["missionContract"] = {**contract, **dict.fromkeys(gate.SUBSTITUTIONS, "planned")}
         self.receipt["observedContract"] = {**contract, **dict.fromkeys(gate.SUBSTITUTIONS, "disposable")}
-        self.receipt["differences"] = [{"field": field, "kind": kind, "mission": "planned", "test": "disposable"}
+        self.receipt["missionContract"]["controllerEntrypoint"] = self.pins["controllerEntrypoint"]
+        self.receipt["observedContract"]["controllerEntrypoint"] = self.pins["rehearsalControllerEntrypoint"]
+        self.receipt["differences"] = [{"field": field, "kind": kind, "mission": self.receipt["missionContract"][field],
+                                        "test": self.receipt["observedContract"][field]}
                                        for field, kind in sorted(gate.SUBSTITUTIONS.items())]
         self.now = gate.timestamp("2026-12-03T01:00:00Z")
 
@@ -47,9 +51,20 @@ class RehearsalGateTest(unittest.TestCase):
             self.verify(self.receipt, dict(self.pins, controllerEntrypoint="another-command"))
 
     def test_packet_cannot_self_attest_its_controller_command(self):
-        self.pins.pop("controllerEntrypoint", None)
+        for missing in ("controllerEntrypoint", "rehearsalControllerEntrypoint"):
+            with self.subTest(missing=missing), self.assertRaisesRegex(gate.HandoffError, "controllerEntrypoint"):
+                self.verify(self.receipt, {key: value for key, value in self.pins.items() if key != missing})
+
+    def test_attests_only_the_derived_rehearsal_entrypoint_substitution(self):
+        report = copy.deepcopy(self.receipt)
+        self.verify(report)
+        difference = next(item for item in report["differences"] if item["field"] == "controllerEntrypoint")
+        self.assertEqual(difference["kind"], "testAuthorizationMode")
+        report["observedContract"]["controllerEntrypoint"] = "c" * 64
+        difference["test"] = "c" * 64
+        report["plannedDeployment"]["rehearsalControllerEntrypoint"] = "c" * 64
         with self.assertRaisesRegex(gate.HandoffError, "controllerEntrypoint"):
-            self.verify(self.receipt)
+            self.verify(report)
 
     def test_pass_and_change_after_pass(self):
         self.verify(self.receipt)
@@ -83,6 +98,9 @@ class RehearsalGateTest(unittest.TestCase):
         read = lambda kind, name: resources[kind, name]
         with patch.object(gate, "storage_bindings", return_value={}), patch.object(gate, "verify_write_routes"):
             deployed = gate.deployment("--terminal-successor", read)
+            self.assertEqual(deployed["controllerEntrypoint"], gate.digest({"command": ["/entry"], "args": ["controller", "--terminal-successor"]}))
+            self.assertEqual(deployed["rehearsalControllerEntrypoint"],
+                             gate.digest({"command": ["/entry"], "args": ["controller", "--disposable-rehearsal"]}))
             self.assertEqual(deployed["workerImage"], pins["PBOS_PLAYBOOK_IMAGE"])
             self.assertEqual(deployed["model"], model["value"])
             self.assertEqual(deployed["upstreamVersion"], "3")
@@ -249,14 +267,16 @@ class RehearsalGateTest(unittest.TestCase):
             "platform": {"os": "linux", "architecture": "amd64"}, "digest": "sha256:" + "f" * 64,
             "mediaType": "application/vnd.oci.image.manifest.v1+json"}]}).encode()
         repository = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:"
-        container = {"command": ["/entry"], "args": ["controller", "--fixture"], "image": repository + "f" * 64,
+        container = {"command": ["/entry"], "args": ["controller", "--disposable-rehearsal"], "image": repository + "f" * 64,
                      "env": [{"name": e, "value": "fixture"} for e in ("PBOS_PLAYBOOK_IMAGE", "PBOS_CODEX_BINARY_SHA256",
                          "PBOS_WORKER_MODEL", "PBOS_MODEL_ORIGIN", "PBOS_VERCEL_SANDBOX_TEAM_ID", "PBOS_VERCEL_SANDBOX_PROJECT_ID")]}
         receipt = copy.deepcopy(self.receipt)
         nonce = "964d9946-79c8-4185-bbdf-3594d0a735b5"
-        container["env"].append({"name":"PBOS_SUCCESSOR_OWNER_NONCE", "value":nonce})
+        execution_disabled = {"name":"PBOS_MISSION_EXECUTION_APPROVED", "value":"false"}
+        rehearsal_enabled = {"name":"PBOS_REHEARSAL_EXECUTION_APPROVED", "value":"true"}
+        container["env"].extend((execution_disabled, rehearsal_enabled))
         receipt.update(attemptNonce=nonce, executionUid="exec-uid", executionJobUid="rehearsal-uid", executionJobGeneration="2",
-                       controllerIndexBase64=base64.b64encode(index).decode())
+                       executionStartedAt="2026-12-02T23:58:40Z", controllerIndexBase64=base64.b64encode(index).decode())
         receipt["plannedDeployment"]["jobUid"] = "mission-uid"
         receipt["observedContract"].update(controllerImage=repository + hashlib.sha256(index).hexdigest(),
             controllerEntrypoint=gate.digest({k: container[k] for k in ("command","args")}))
@@ -265,11 +285,10 @@ class RehearsalGateTest(unittest.TestCase):
         task = {"serviceAccountName": "fixture", "maxRetries": 0, "containers": [container]}
         container["volumeMounts"] = [{"name":"state","mountPath":"/var/lib/pbos-missions"},
                                      {"name":"evidence","mountPath":"/var/lib/pbos-evidence"}]
-        storage_id = "1e921730-252c-44fd-8d3d-c01c41248fcb"
-        container["env"].append({"name":"PBOS_REHEARSAL_STORAGE_ID", "value":storage_id})
+        container["env"].append({"name":"PBOS_REHEARSAL_STORAGE_ID", "value":nonce})
         container["env"].append({"name":"PBOS_DISPATCH_JOURNAL_BUCKET","value":"pbos-genesis-staging-mb03-rehearsal-journal"})
         task["volumes"] = [{"name": name, "csi": {"driver": "gcsfuse.run.googleapis.com", "volumeAttributes":
-            {"bucketName": "pbos-genesis-staging-mb03-rehearsal", "mountOptions": "only-dir=rehearsals/" + storage_id + "/" + name + ",uid=1000"}}}
+            {"bucketName": "pbos-genesis-staging-mb03-rehearsal", "mountOptions": "only-dir=rehearsals/" + nonce + "/" + name + ",uid=1000"}}}
             for name in ("state", "evidence")]
         observed = gate.storage_bindings(task)
         planned = {"stateDestination":"gs://runner-data/synthetic", "evidenceDestination":"gs://runner-data/synthetic/evidence",
@@ -335,10 +354,23 @@ class RehearsalGateTest(unittest.TestCase):
         with patch.dict(receipt["observedContract"], evidenceDestination="gs://another/prefix"), \
                 self.assertRaisesRegex(gate.HandoffError, "differs from Cloud Run mount"):
             gate.verify_execution(receipt, lookup)
-        for name in ("PBOS_PLAYBOOK_IMAGE", "PBOS_SUCCESSOR_OWNER_NONCE"):
+        for name in ("PBOS_PLAYBOOK_IMAGE", "PBOS_REHEARSAL_STORAGE_ID"):
             entry = next(e for e in container["env"] if e["name"] == name)
             with self.subTest(name=name), patch.dict(entry, valueFrom={"secretKeyRef": {"name": "fixture", "key": "1"}}), \
                     self.assertRaisesRegex(gate.HandoffError, name):
+                gate.verify_execution(receipt, lookup)
+        for recorded_time in ("2026-12-02T23:58:29Z", "2026-12-02T23:59:01Z"):
+            with self.subTest(recorded_time=recorded_time), patch.dict(receipt, executionStartedAt=recorded_time), \
+                    self.assertRaisesRegex(gate.HandoffError, "provider execution window"):
+                gate.verify_execution(receipt, lookup)
+        with patch.dict(execution_disabled, value="true"), self.assertRaisesRegex(gate.HandoffError, "Mission 001 execution authority"):
+            gate.verify_execution(receipt, lookup)
+        with patch.dict(rehearsal_enabled, value="false"), self.assertRaisesRegex(gate.HandoffError, "explicit rehearsal authorization"):
+            gate.verify_execution(receipt, lookup)
+        for name in ("PBOS_SUCCESSOR_OWNER_NONCE", "PBOS_RECOVERY_APPROVAL_JSON",
+                     "PBOS_GITHUB_APP_WRITER_GRANT_JSON", "PBOS_GITHUB_APP_INSTALLATION_TOKEN"):
+            with self.subTest(name=name), patch.dict(container, env=[*container["env"], {"name": name, "value": "fixture"}]), \
+                    self.assertRaisesRegex(gate.HandoffError, "Mission 001 execution authority"):
                 gate.verify_execution(receipt, lookup)
         for obj, change, error in ((execution["metadata"], {"uid":"another"}, "UID"),
                 (labels, {"run.googleapis.com/job": "pbos-mb03-playbook-readiness"}, "resource"),
@@ -346,6 +378,8 @@ class RehearsalGateTest(unittest.TestCase):
                 (task, {"maxRetries":1}, "complete once"), (status, {"failedCount":1}, "complete once"),
                 (status, {"completionTime":"2026-12-04T00:00:00Z"}, "complete once"),
                 (task, {"serviceAccountName":"different"}, "identity"), (container, {"args":["--boot"]}, "command"),
+                (container, {"args":["other-script", "--disposable-rehearsal"]}, "command"),
+                (container, {"command":["/other-executable"]}, "command"),
                 (container, {"image":repository + "b" * 64}, "Linux image"),
                 (receipt, {"controllerIndexBase64":"e30="}, "index"), (receipt, {"attemptNonce":"5ee562e8-d436-42ea-a442-093240c21971"}, "nonce"),
                 (container, {"env":container["env"][1:]}, "PBOS_PLAYBOOK_IMAGE")):

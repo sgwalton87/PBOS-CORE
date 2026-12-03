@@ -4,6 +4,7 @@ import { chmodSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { rehearsalWorker } from "../../master-builder/vercel-remote-provider";
 import { allowsManagedSecretAlias, googleRuntimeIdentity, protectedMb03FileBoundaryCode, readProtectedMb03File, runProtectedMb03PlaybookCodex, requireProtectedMb03Environment } from "../mb03-protected-playbook-codex";
 
 const SHA = "a".repeat(64);
@@ -231,6 +232,114 @@ describe("MB-03 separate protected remote Codex job configuration", () => {
         expect(() => requireProtectedMb03Environment({
             ...fixture(), PBOS_DISPOSABLE_AUTHORITY_ID: "unbound"
         })).toThrow("state");
+    });
+});
+
+describe("MB-03 disposable Cloud Run rehearsal entrypoint", () => {
+    const nonce = "964d9946-79c8-4185-bbdf-3594d0a735b5";
+    const job = "pbos-mb03-playbook-rehearsal";
+    const journal = "pbos-genesis-staging-mb03-rehearsal-journal";
+    function rehearsalEnvironment(): NodeJS.ProcessEnv {
+        return {
+            ...fixture(),
+            CLOUD_RUN_JOB: job,
+            CLOUD_RUN_EXECUTION: job + "-abc",
+            CLOUD_RUN_TASK_COUNT: "1",
+            CLOUD_RUN_TASK_INDEX: "0",
+            CLOUD_RUN_TASK_ATTEMPT: "0",
+            PBOS_MISSION_EXECUTION_APPROVED: "false",
+            PBOS_REHEARSAL_EXECUTION_APPROVED: "true",
+            PBOS_REHEARSAL_STORAGE_ID: nonce,
+            PBOS_REHEARSAL_WRITER_GRANT_JSON: "{}",
+            PBOS_REHEARSAL_WRITER_BOT_ID: "123",
+            PBOS_STATE_NAMESPACE: "mb03-rehearsal-" + nonce,
+            PBOS_DISPATCH_JOURNAL_BUCKET: journal,
+            PBOS_DISPOSABLE_STATE_FILE: "/var/lib/pbos-missions/genesis-state.json",
+            PBOS_MISSION_INPUT_FILE: "/var/lib/pbos-missions/mission.json",
+            PBOS_EXPECTED_NEON_HOST: "ep-isolated.neon.tech",
+            PBOS_EXPECTED_NEON_ROLE: "pbos_mb03_rehearsal_executor",
+            PBOS_DATABASE_URL: "postgresql://pbos_mb03_rehearsal_executor:fixture@ep-isolated.neon.tech/pbos_runner",
+            PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT: "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com",
+            PBOS_PLAYBOOK_IMAGE: rehearsalWorker.image,
+            PBOS_PLAYBOOK_SOURCE_SHA: rehearsalWorker.source,
+            PBOS_CODEX_BINARY_SHA256: rehearsalWorker.binary,
+            PBOS_VERCEL_SANDBOX_TEAM_ID: rehearsalWorker.teamId,
+            PBOS_VERCEL_SANDBOX_PROJECT_ID: rehearsalWorker.projectId,
+            PBOS_WORKER_MODEL: "gpt-4.1-mini",
+            PBOS_MODEL_ORIGIN: "https://mb03-model-ingress.playbookseriesinc.org",
+            PBOS_MODEL_ADMIN_ORIGIN: "https://mb03-model-admin.playbookseriesinc.org"
+        };
+    }
+
+    it("routes the actual CLI to the isolated journal only after attesting the staging project and identity", () => {
+        const dir = mkdtempSync(join(tmpdir(), "mb03-rehearsal-metadata-"));
+        try {
+            const metadata = join(dir, "fixture.cjs");
+            writeFileSync(metadata, `
+                let requests = 0;
+                const expected = [
+                    "http://metadata.google.internal/computeMetadata/v1/project/project-id",
+                    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email",
+                    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+                    "https://storage.googleapis.com/storage/v1/b/${journal}?fields=retentionPolicy%2Clifecycle%2CiamConfiguration"
+                ];
+                global.fetch = async (input, init) => {
+                    if ((init?.method ?? "GET") !== "GET" || new URL(input).href !== expected[requests++])
+                        throw Error("Unexpected request");
+                    const headers = { "metadata-flavor": "Google" };
+                    if (requests === 1) return new Response("pbos-genesis-staging", { headers });
+                    if (requests === 2) return new Response(process.env.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT, { headers });
+                    if (requests === 3) return Response.json({ access_token: "fixture", expires_in: 600 }, { headers });
+                    return new Response(null, { status: 403 });
+                };
+            `);
+            const result = spawnSync(process.execPath, ["--require", metadata, "--import", "tsx",
+                join(__dirname, "../mb03-protected-playbook-codex.ts"), "--disposable-rehearsal"], {
+                encoding: "utf8", env: { PATH: process.env.PATH, ...rehearsalEnvironment() }, timeout: 30_000
+            });
+            expect(result.error).toBeUndefined();
+            expect(result.status).toBe(2);
+            expect(result.stdout).toBe("");
+            expect(JSON.parse(result.stderr)).toMatchObject({ status: "BLOCKED", reason: expect.stringMatching(/journal.*403/i) });
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it.each([
+        [{ CLOUD_RUN_JOB: "pbos-mb03-playbook-codex" }, /distinct/],
+        [{ PBOS_MISSION_EXECUTION_APPROVED: "true" }, /distinct/],
+        [{ PBOS_REHEARSAL_EXECUTION_APPROVED: undefined }, /REHEARSAL_EXECUTION_SCOPE/],
+        [{ CLOUD_RUN_TASK_ATTEMPT: "1" }, /REHEARSAL_EXECUTION_SCOPE/],
+        [{ CLOUD_RUN_TASK_COUNT: "2" }, /REHEARSAL_EXECUTION_SCOPE/],
+        [{ PBOS_STATE_NAMESPACE: "mb03-private-staging" }, /REHEARSAL_EXECUTION_SCOPE/],
+        [{ PBOS_SUCCESSOR_OWNER_NONCE: nonce }, /REHEARSAL_EXECUTION_SCOPE/],
+        [{ PBOS_GITHUB_APP_WRITER_GRANT_JSON: "{}" }, /REHEARSAL_EXECUTION_SCOPE/],
+        [{ PBOS_DISPATCH_JOURNAL_BUCKET: fixture().PBOS_DISPATCH_JOURNAL_BUCKET }, /journal/],
+        [{ PBOS_PLAYBOOK_SOURCE_SHA: "d".repeat(40) }, /REHEARSAL_RUNTIME_PINS/],
+        [{ PBOS_CODEX_BINARY_SHA256: SHA }, /REHEARSAL_RUNTIME_PINS/],
+        [{ PBOS_EXPECTED_NEON_HOST: "ep-silent-lab-ar43qcr3-pooler.us-west-2.aws.neon.tech",
+            PBOS_DATABASE_URL: "postgresql://pbos_mb03_rehearsal_executor:fixture@ep-silent-lab-ar43qcr3-pooler.us-west-2.aws.neon.tech/pbos_runner"
+        }, /REHEARSAL_RUNTIME_PINS/]
+    ] as const)("rejects unsafe configuration %j before I/O", async (overrides, reason) => {
+        const request = vi.fn();
+        vi.stubGlobal("fetch", request);
+        vi.stubEnv("CLOUD_RUN_JOB", job);
+        vi.stubEnv("PBOS_REHEARSAL_STORAGE_ID", nonce);
+        try {
+            await expect(runProtectedMb03PlaybookCodex({ ...rehearsalEnvironment(), ...overrides }, "disposable-rehearsal"))
+                .rejects.toThrow(reason);
+            expect(request).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("will not use rehearsal routing for a signed Mission 001 execution", () => {
+        expect(() => requireProtectedMb03Environment({
+            ...fixture(), PBOS_REHEARSAL_STORAGE_ID: nonce
+        })).toThrow("distinct");
     });
 });
 
