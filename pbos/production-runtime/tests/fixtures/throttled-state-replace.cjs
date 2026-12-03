@@ -29,7 +29,7 @@ async function storage(url, options) {
     const version = String(++generation);
     objects.set(name, { bytes: options.body, generation: version });
     const md5Hash = createHash("md5").update(options.body).digest("base64");
-    return Response.json({ name, generation: version, md5Hash });
+    return Response.json({ bucket: "pbos-genesis-staging-mb03-execution-state", name, generation: version, md5Hash });
 }
 
 stateRequest({ object, op: "replace", generation: expected, bytes, token: "fixture" },

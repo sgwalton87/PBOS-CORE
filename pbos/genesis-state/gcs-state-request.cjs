@@ -55,9 +55,9 @@ async function stateRequest({ object, op, generation, bytes, token, recovery }, 
     async function put(name, expected, body) {
         const url = new URL("https://storage.googleapis.com/upload/storage/v1/b/" + bucket + "/o");
         url.search = new URLSearchParams({ uploadType: "media", name: physicalName(name), ifGenerationMatch: expected,
-            fields: "generation,name,md5Hash" }).toString();
+            fields: "bucket,generation,name,md5Hash" }).toString();
         const receipt = await (await request(url, "POST", body)).json();
-        if (!validGeneration(receipt.generation) || receipt.name !== physicalName(name) ||
+        if (receipt?.bucket !== bucket || !validGeneration(receipt.generation) || receipt.name !== physicalName(name) ||
             receipt.md5Hash !== createHash("md5").update(body).digest("base64")) throw Error("STATE_RECEIPT");
         return receipt.generation;
     }

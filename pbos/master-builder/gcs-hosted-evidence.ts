@@ -1,8 +1,30 @@
+import { createHash } from "node:crypto";
 import { evidenceDigest } from "./remote-attestation";
 import { encodeRetainedEvidence, RemoteEvidenceArchive } from "./remote-evidence-archive";
 
 const { storageRoutes }: { storageRoutes(): { bucket: string; evidencePrefix: string } } =
     require("../genesis-state/mb03-storage-routes.cjs");
+
+// An existing object must match the candidate directly at the provider even if the FUSE cache is warm.
+async function verifyExisting(response: Response, bytes: Buffer): Promise<void> {
+    const reader = response.body?.getReader();
+    try {
+        if (!reader || response.status !== 200 || !/^[1-9][0-9]*$/.test(response.headers.get("x-goog-generation") ?? "")) {
+            throw Error("Existing evidence object unavailable.");
+        }
+        let offset = 0;
+        for (;;) {
+            const part = await reader.read();
+            if (part.done) break;
+            const end = offset + part.value.byteLength;
+            if (end > bytes.length || !bytes.subarray(offset, end).equals(part.value)) throw Error("Existing evidence bytes differ.");
+            offset = end;
+        }
+        if (offset !== bytes.length) throw Error("Existing evidence is incomplete.");
+    } finally {
+        await reader?.cancel();
+    }
+}
 
 /** Write through the GCS create-only API and verify through the actual evidence mount. */
 export class GcsHostedEvidence {
@@ -18,15 +40,28 @@ export class GcsHostedEvidence {
         const digest = evidenceDigest(bytes);
         const { bucket, evidencePrefix } = storageRoutes();
         const endpoint = new URL("https://storage.googleapis.com/upload/storage/v1/b/" + bucket + "/o");
-        endpoint.search = new URLSearchParams({ uploadType: "media", name: evidencePrefix + "/" + digest,
-            ifGenerationMatch: "0" }).toString();
+        const name = evidencePrefix + "/" + digest;
+        endpoint.search = new URLSearchParams({ uploadType: "media", name, ifGenerationMatch: "0",
+            fields: "bucket,name,generation,size,md5Hash" }).toString();
         const signal = AbortSignal.timeout(10_000);
         const bearer = await this.token(signal);
         if (!bearer || /\s/.test(bearer)) throw new Error("Evidence storage identity unavailable.");
+        const authorization = "Bearer " + bearer;
+        const md5 = createHash("md5").update(bytes).digest("base64");
         const response = await this.http(endpoint, { method: "POST", signal, redirect: "error",
-            headers: { authorization: "Bearer " + bearer, "content-type": "application/json" }, body: bytes.toString("utf8") });
-        await response.body?.cancel();
-        if (response.status !== 200 && response.status !== 412) throw new Error("Evidence object creation refused.");
+            headers: { authorization, "content-type": "application/json", "content-md5": md5 }, body: bytes.toString("utf8") });
+        if (response.status === 200) {
+            const receipt = await response.json().catch(() => null);
+            if (receipt?.bucket !== bucket || receipt.name !== name || typeof receipt.generation !== "string" ||
+                !/^[1-9][0-9]*$/.test(receipt.generation) || receipt.size !== String(bytes.length) ||
+                (receipt.md5Hash !== undefined && receipt.md5Hash !== md5)) throw Error("Invalid evidence storage receipt.");
+        } else {
+            await response.body?.cancel();
+            if (response.status !== 412) throw Error("Evidence object creation refused.");
+            const url = new URL("https://storage.googleapis.com/storage/v1/b/" + bucket + "/o/" + encodeURIComponent(name));
+            url.searchParams.set("alt", "media");
+            await verifyExisting(await this.http(url, { method: "GET", headers: { authorization }, signal, redirect: "error" }), bytes);
+        }
         this.mounted.read(digest);
         return digest;
     }

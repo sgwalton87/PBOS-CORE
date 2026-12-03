@@ -24,7 +24,7 @@ it("routes a generation-fenced replacement, its lock and retained evidence to on
         expect(url.pathname).toContain("/b/" + bucket + "/");
         requests.push([init.method, name, url.searchParams.get("ifGenerationMatch")].join(" "));
         if (init.method === "DELETE") return new Response(null, {status: 204});
-        return Response.json({name, generation: "51", md5Hash: createHash("md5").update(String(init.body)).digest("base64")});
+        return Response.json({bucket, name, generation: "51", md5Hash: createHash("md5").update(String(init.body)).digest("base64")});
     });
     await stateRequest({object, op:"replace", generation:"49", bytes:"fixture", token:"fixture"}, http);
     const state = "rehearsals/" + id + "/state/genesis-state.json";
@@ -39,7 +39,7 @@ it("routes a generation-fenced replacement, its lock and retained evidence to on
             expect(url.searchParams.get("name")).toBe("rehearsals/" + id + "/evidence/" + hash);
             expect(url.searchParams.get("ifGenerationMatch")).toBe("0");
             writeFileSync(join(dir, hash), bytes, {mode: 0o600});
-            return new Response(null, {status: 200});
+            return Response.json({bucket, name:url.searchParams.get("name"), generation:"71", size:String(Buffer.byteLength(bytes))});
         });
         expect(await archive.preserve({fixture:true})).toMatch(/^[a-f0-9]{64}$/);
     } finally { rmSync(dir, {recursive:true, force:true}); }
@@ -97,4 +97,16 @@ it("checks the rehearsal task and service account before issuing a scratch crede
         expect(http).toHaveBeenCalledTimes(1);
         expect(http.mock.calls[0]).toContain("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email");
     } finally { vi.unstubAllGlobals(); }
+});
+
+it("holds a state update at the lock when the write receipt names another bucket", async () => {
+    vi.stubEnv("CLOUD_RUN_JOB", job);
+    vi.stubEnv("PBOS_REHEARSAL_STORAGE_ID", id);
+    const http = vi.fn(async (url: URL, init: RequestInit) => Response.json({
+        name:url.searchParams.get("name"), bucket:"unrelated", generation:"51",
+        md5Hash:createHash("md5").update(String(init.body)).digest("base64")
+    }));
+    await expect(stateRequest({object:"synthetic/genesis-state.json", op:"replace", generation:"49", bytes:"fixture", token:"fixture"}, http))
+        .rejects.toThrow("STATE_RECEIPT");
+    expect(http).toHaveBeenCalledTimes(1);
 });

@@ -21,7 +21,7 @@ export function fixture() {
         }
         const bytes = String(init.body);
         objects.set(name, { bytes, generation: String(++generation) });
-        return Response.json({ generation: String(generation), name, md5Hash: createHash("md5").update(bytes).digest("base64") });
+        return Response.json({ bucket: "pbos-genesis-staging-mb03-execution-state", generation: String(generation), name, md5Hash: createHash("md5").update(bytes).digest("base64") });
     });
     const wait = vi.fn(async (_delay: number) => {});
     const call = (op: string, ver?: string, bytes?: string, name = object) =>
