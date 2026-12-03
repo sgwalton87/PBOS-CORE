@@ -230,6 +230,10 @@ function matchesSandboxImage(reported: string | undefined | null, requested: str
 export class SandboxCreateError extends Error {
     // The SDK treats AbortError as final, including for transient HTTP responses.
     override readonly name = "AbortError";
+
+    constructor(message: string, readonly status?: number) {
+        super(message);
+    }
 }
 
 // Retain provider identifiers for support without logging response text or request headers.
@@ -276,7 +280,7 @@ function singleSandboxCreate(bootToken?: string): typeof fetch {
         if (!response.ok) {
             if (bootToken) {
                 const details = await bootCreateDiagnostic(response, bootToken);
-                throw new SandboxCreateError(`Sandbox create returned HTTP ${response.status}. ${details}`);
+                throw new SandboxCreateError(`Sandbox create returned HTTP ${response.status}. ${details}`, response.status);
             }
             await response.body?.cancel().catch(() => undefined);
             throw new SandboxCreateError(`Sandbox create returned HTTP ${response.status}.`);
@@ -354,15 +358,43 @@ async function verifySessionStopped(stopped: Awaited<ReturnType<Vm["stop"]>> | u
     if (!confirmed) throw new Error(`${failure} reason=readback-mismatch`);
 }
 
+async function stopReadinessSandbox(vm: Pick<Vm, "stop">, api: SandboxApi, input: ImageIdentity, name: string,
+    sessionId: string | undefined, requireReadback = false) {
+    const stopped = await vm.stop({ signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+    await verifySessionStopped(stopped, sessionId, `Readiness sandbox teardown was not confirmed. sandbox=${name}`,
+        id => confirmSandboxStop(api, input, name, id), requireReadback);
+}
+
 async function withReadinessSandbox(input: ImageIdentity, signal: AbortSignal, api: SandboxApi,
     bootDiagnostics: boolean, check: (vm: Vm) => Promise<void>,
     options: { timeout?: number; requireStopReadback?: boolean } = {}) {
     signal.throwIfAborted();
     const sandboxName = `pbos-readiness-${randomUUID()}`;
-    const vm = await createSandbox(api, input, sandboxName, options.timeout ?? 60_000, signal, bootDiagnostics).catch(error => {
+    const vm = await createSandbox(api, input, sandboxName, options.timeout ?? 60_000, signal, bootDiagnostics).catch(async error => {
         if (!bootDiagnostics) throw error;
         const reason = error instanceof SandboxCreateError ? error.message : "Sandbox create outcome unknown.";
-        throw new Error(`${reason} sandbox=${sandboxName}`);
+        const failure = `${reason} sandbox=${sandboxName}`;
+        const rejected = error instanceof SandboxCreateError && error.status !== undefined &&
+            [400, 401, 403, 404, 422, 429].includes(error.status);
+        if (!options.requireStopReadback || rejected) throw new Error(failure);
+
+        // The provider may have committed the create. Find the one requested
+        // sandbox without resuming it. A recovered session is only for teardown.
+        let recoveredSessionId: string;
+        try {
+            const { token, teamId, projectId } = input;
+            const observed = await api.get({ name: sandboxName, token, teamId, projectId, resume: false,
+                signal: AbortSignal.timeout(5000) });
+            requireSandboxName(observed, sandboxName);
+            if (observed.persistent !== false || !matchesSandboxImage(observed.image, input.image) ||
+                observed.currentSnapshotId !== undefined) throw new Error("Unexpected recovered rehearsal sandbox.");
+            recoveredSessionId = observed.currentSession().sessionId;
+            if (!recoveredSessionId) throw new Error("Missing recovered rehearsal session.");
+            await stopReadinessSandbox(observed, api, input, sandboxName, recoveredSessionId, true);
+        } catch {
+            throw new Error(`${failure} teardown=unconfirmed`);
+        }
+        throw new Error(`${failure} session=${recoveredSessionId} teardown=stopped`);
     });
     requireSandboxName(vm, sandboxName);
     let sessionId: string | undefined;
@@ -377,10 +409,7 @@ async function withReadinessSandbox(input: ImageIdentity, signal: AbortSignal, a
         failure = error instanceof Error ? error : new Error("Worker probe failed");
     } finally {
         try {
-            const stopped = await vm.stop({ signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
-            await verifySessionStopped(stopped, sessionId,
-                `Readiness sandbox teardown was not confirmed. sandbox=${sandboxName}`,
-                id => confirmSandboxStop(api, input, sandboxName, id), options.requireStopReadback);
+            await stopReadinessSandbox(vm, api, input, sandboxName, sessionId, options.requireStopReadback);
         } catch (cleanup) {
             if (!failure) throw cleanup;
             const detail = cleanup instanceof Error ? cleanup.message : "teardown unconfirmed";
