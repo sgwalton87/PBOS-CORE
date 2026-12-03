@@ -254,10 +254,23 @@ class RehearsalGateTest(unittest.TestCase):
         with self.assertRaisesRegex(gate.HandoffError, "separate disposable"):
             gate.inspect_deployed_storage(gate.JOB, Mock(side_effect=AssertionError("unexpected GET")))
         lookup = Mock(return_value=execution)
+        source = "b2c2259d67f30ca068f32cd1889542991f294e42"
+        receipt["plannedDeployment"]["playbookSource"] = source
+        source_env = {"name": "PBOS_PLAYBOOK_SOURCE_SHA", "value": source}
+        container["env"].append(source_env)
         gate.verify_execution(receipt, lookup)
         lookup.assert_called_once_with("pbos-mb03-playbook-rehearsal-abc")
+        container["env"].remove(source_env)
+        for overrides in ([], [dict(source_env, value="a" * 40)], [source_env, source_env]):
+            with self.subTest(overrides=overrides), patch.dict(container, env=[*container["env"], *overrides]), \
+                    self.assertRaisesRegex(gate.HandoffError, "Playbook source"):
+                gate.verify_execution(receipt, lookup)
+        container["env"].append(source_env)
+        with patch.dict(receipt["plannedDeployment"], playbookSource="b" * 40), self.assertRaisesRegex(gate.HandoffError, "Playbook source"):
+            gate.verify_execution(receipt, lookup)
         # A different protected bucket is still distinct from the mission's state and journal.
-        with patch.dict(container["env"][-1], value="pbos-genesis-staging-mb03-observation-state"), self.assertRaisesRegex(gate.HandoffError, "journal"):
+        journal = next(e for e in container["env"] if e["name"] == "PBOS_DISPATCH_JOURNAL_BUCKET")
+        with patch.dict(journal, value="pbos-genesis-staging-mb03-observation-state"), self.assertRaisesRegex(gate.HandoffError, "journal"):
             gate.inspect_deployed_storage("pbos-mb03-playbook-rehearsal", get)
         with patch.dict(task["volumes"][1]["csi"]["volumeAttributes"], bucketName="other-fixture-bucket"), self.assertRaisesRegex(gate.HandoffError, "direct write"):
             gate.verify_execution(receipt, lookup)
@@ -269,7 +282,7 @@ class RehearsalGateTest(unittest.TestCase):
             with self.subTest(prefix=prefix), patch.dict(task["volumes"][0]["csi"]["volumeAttributes"], mountOptions=prefix), \
                     self.assertRaisesRegex(gate.HandoffError, "overlaps|Ambiguous|direct write"):
                 gate.verify_execution(receipt, lookup)
-        with patch.dict(container["env"][-1], value="pbos-genesis-staging-mb03-dispatch-journal"), self.assertRaisesRegex(gate.HandoffError, "overlaps"):
+        with patch.dict(journal, value="pbos-genesis-staging-mb03-dispatch-journal"), self.assertRaisesRegex(gate.HandoffError, "overlaps"):
             gate.verify_execution(receipt, lookup)
         with patch.dict(receipt["observedContract"], evidenceDestination="gs://another/prefix"), \
                 self.assertRaisesRegex(gate.HandoffError, "differs from Cloud Run mount"):

@@ -125,6 +125,15 @@ def inspect_deployed_storage(name, read=describe):
             "generation": generation, "bindings": observed}
 
 
+def reviewed_playbook_source(container):
+    decision = Path(__file__).resolve().parents[2] / "infra/mb03/mission-001-continuation-review.json"
+    expected = json.loads(decision.read_text())["decision"]["originalSource"]
+    values = [e.get("value") for e in container["env"] if e["name"] == "PBOS_PLAYBOOK_SOURCE_SHA"]
+    require(isinstance(expected, str) and re.fullmatch(r"[a-f0-9]{40}", expected) and values == [expected],
+            "Playbook source differs from the reviewed Mission 001 revision or is ambiguous")
+    return expected
+
+
 def deployment(controller_mode, read=describe):
     job = read("jobs", JOB)
     service = read("services", BROKER)
@@ -160,7 +169,7 @@ def deployment(controller_mode, read=describe):
     require(model == env["PBOS_WORKER_MODEL"], "Deployed worker and broker select different models")
     mounted = storage_bindings(task)
     verify_write_routes(JOB, task, mounted)
-    return {"storageBindings": mounted, "controllerEntrypoint": entrypoint, "controllerImage": container["image"], "workerImage": env["PBOS_PLAYBOOK_IMAGE"],
+    return {"storageBindings": mounted, "playbookSource": reviewed_playbook_source(container), "controllerEntrypoint": entrypoint, "controllerImage": container["image"], "workerImage": env["PBOS_PLAYBOOK_IMAGE"],
             "codexBinary": env["PBOS_CODEX_BINARY_SHA256"], "controllerIdentity": task["serviceAccountName"],
             "brokerIdentity": broker["serviceAccountName"], "upstreamVersion": upstream_version, "model": model,
             "modelOrigin": env["PBOS_MODEL_ORIGIN"], "sandboxProject": env["PBOS_VERCEL_SANDBOX_PROJECT_ID"],
@@ -263,6 +272,8 @@ def verify_execution(receipt, read=describe_execution):
     contract = receipt["observedContract"]
     task = spec["template"]["spec"]
     container, = task["containers"]
+    require(reviewed_playbook_source(container) == receipt["plannedDeployment"]["playbookSource"],
+            "Executed Playbook source differs from the planned deployment")
     planned_storage = receipt["plannedDeployment"]["storageBindings"]
     observed_storage = storage_bindings(task)
     verify_isolated_storage(planned_storage, observed_storage)
