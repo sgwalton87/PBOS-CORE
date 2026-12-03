@@ -1,4 +1,5 @@
 """Read-only Mission 001 rehearsal attestation check. The reviewed Core commit pins the packet."""
+import argparse
 import base64
 import hashlib
 import json
@@ -6,6 +7,7 @@ import re
 import runpy
 import subprocess
 import time
+from urllib.parse import urlencode
 from pathlib import Path
 
 from writer_handoff import HandoffError, REPO, gh_json, require, timestamp
@@ -89,6 +91,12 @@ def load_packet():
     return json.loads(result.stdout)
 
 
+def require_disposable_execution(execution):
+    require(isinstance(execution, str) and re.fullmatch(
+        r"projects/(pbos-genesis-staging|211508256780)/locations/us-west1/jobs/([a-z][a-z0-9-]*)/executions/\2-[a-z0-9]+",
+        execution) and f"/jobs/{JOB}/" not in execution, "Disposable Cloud Run execution mismatch")
+
+
 def check(packet, review, current, now):
     receipt = packet["receipt"]
     require(receipt["schema"] == "pbos.mb03.disposable-rehearsal.v1" and
@@ -99,9 +107,7 @@ def check(packet, review, current, now):
             "Independently verified MB-03 rehearsal PASS " + digest(receipt),
             "Independent review of this exact rehearsal receipt is missing or changed")
     execution = receipt["execution"]
-    require(isinstance(execution, str) and re.fullmatch(
-        r"projects/(pbos-genesis-staging|211508256780)/locations/us-west1/jobs/([a-z][a-z0-9-]*)/executions/\2-[a-z0-9]+",
-        execution) and f"/jobs/{JOB}/" not in execution, "Disposable Cloud Run execution mismatch")
+    require_disposable_execution(execution)
     require(set(receipt["checks"]) == CHECKS, "Missing required rehearsal evidence")
     for name, evidence in receipt["checks"].items():
         require(evidence["execution"] == execution and re.fullmatch(HASH, evidence["evidenceSha256"]),
@@ -198,33 +204,71 @@ def verify_execution(receipt, read=describe_execution):
                 f"Executed rehearsal configuration differs: {field}")
 
 
-def verify_github(receipt, api=gh_json):
-    head = receipt["draftHead"]
-    run_id = receipt["ciRunId"]
-    require(type(run_id) is int and run_id > 0 and receipt["observedContract"]["repositoryId"] == str(FIXTURE_ID)
-            and receipt["missionContract"]["repositoryId"] == "1273877600", "GitHub rehearsal target mismatch")
+# Tree of FIXTURE_BASE with only the reviewed 100644 document replaced.
+FIXTURE_OUTPUT_TREE = "02f46083edff6ae70e76b913b5f8b41cc6aaf7e8"
+FIXTURE_BRANCH = "pbos/mission-MB03-MISSION-001"
+CI_WORKFLOW_ID = 439358392
+
+
+def read_fixture_draft(execution, worker_digest, bot_id, api):
+    require_disposable_execution(execution)
+    require(type(bot_id) is int and bot_id > 0 and isinstance(worker_digest, str)
+            and re.fullmatch(HASH, worker_digest), "Invalid disposable publication identity")
     root = f"repos/{FIXTURE_REPO}"
     require(api(root)["id"] == FIXTURE_ID, "Disposable GitHub repository identity changed")
-    branch = "pbos/mission-MB03-MISSION-001"
-    drafts = api(root + "/pulls?state=all&head=sgwalton87%3Apbos%2Fmission-MB03-MISSION-001&per_page=2")
-    require(len(drafts) == 1, "Expected exactly one disposable proposal")
+    drafts = api(root + "/pulls?" + urlencode({"state": "all", "head": "sgwalton87:" + FIXTURE_BRANCH, "per_page": 2}))
+    require(isinstance(drafts, list) and len(drafts) == 1, "Expected exactly one disposable proposal")
     pr, = drafts
-    require(pr["number"] == receipt["draftNumber"] and pr["draft"] is True and pr["state"] == "open"
+    head = pr["head"]["sha"]
+    require(type(pr["number"]) is int and pr["number"] > 0 and pr["draft"] is True and pr["state"] == "open"
             and pr["head"]["repo"]["id"] == pr["base"]["repo"]["id"] == FIXTURE_ID
             and pr["base"]["ref"] == "main" and pr["base"]["sha"] == FIXTURE_BASE
-            and pr["head"]["sha"] == head and pr["head"]["ref"] == branch,
+            and pr["head"]["ref"] == FIXTURE_BRANCH and re.fullmatch(r"[a-f0-9]{40}", head),
             "Disposable draft lineage changed")
+    expected_body = f"Disposable rehearsal execution {execution}\nWorker evidence SHA-256 {worker_digest}"
     author = pr.get("user") or {}
-    expected_body = (f"Disposable rehearsal execution {receipt['execution']}\n"
-                     f"Worker evidence SHA-256 {receipt['checks']['workerEdit']['evidenceSha256']}")
-    require(type(receipt.get("writerBotId")) is int and receipt["writerBotId"] > 0 and
-            author.get("id") == receipt["writerBotId"] and author.get("type") == "Bot" and pr.get("body") == expected_body,
+    require(author.get("id") == bot_id and author.get("type") == "Bot" and pr.get("body") == expected_body,
             "Disposable draft writer, execution or worker evidence mismatch")
+    commit = api(f"{root}/git/commits/{head}")
+    require(commit["sha"] == head and [parent["sha"] for parent in commit["parents"]] == [FIXTURE_BASE]
+            and commit["tree"]["sha"] == FIXTURE_OUTPUT_TREE, "Disposable head tree or parent differs from reviewed edit")
+    return pr["number"], head
+
+
+def inspect_fixture_ci(execution, worker_digest, bot_id, api=gh_json):
+    """Recover a candidate run ID by reading GitHub when a dispatch acknowledgment is unavailable."""
+    number, head = read_fixture_draft(execution, worker_digest, bot_id, api)
+    root = f"repos/{FIXTURE_REPO}"
+    query = urlencode({"head_sha": head, "branch": FIXTURE_BRANCH, "event": "workflow_dispatch", "per_page": 2})
+    listing = api(f"{root}/actions/workflows/{CI_WORKFLOW_ID}/runs?{query}")
+    runs = listing["workflow_runs"]
+    require(type(listing["total_count"]) is int and isinstance(runs, list)
+            and listing["total_count"] == len(runs) <= 1, "No unique CI candidate in exact-head inventory")
+    if not runs:
+        return {"status": "NO_CI_RUN_VISIBLE", "draftNumber": number, "draftHead": head}
+    run, = runs
+    require(type(run["id"]) is int and run["id"] > 0 and run["repository"]["id"] == FIXTURE_ID
+            and run["head_sha"] == head and run["head_branch"] == FIXTURE_BRANCH and run["workflow_id"] == CI_WORKFLOW_ID
+            and run["event"] == "workflow_dispatch" and run["path"] == CI_FILE, "Unrelated CI candidate")
+    require(read_fixture_draft(execution, worker_digest, bot_id, api) == (number, head),
+            "Disposable draft changed during CI discovery")
+    return {"status": "CI_RUN_LOCATED", "draftNumber": number, "draftHead": head, "ciRunId": run["id"],
+            "runStatus": run["status"], "conclusion": run["conclusion"]}
+
+
+def verify_github(receipt, api=gh_json):
+    head, run_id = receipt["draftHead"], receipt["ciRunId"]
+    require(type(run_id) is int and run_id > 0 and receipt["observedContract"]["repositoryId"] == str(FIXTURE_ID)
+            and receipt["missionContract"]["repositoryId"] == "1273877600", "GitHub rehearsal target mismatch")
+    identity = (receipt["execution"], receipt["checks"]["workerEdit"]["evidenceSha256"], receipt["writerBotId"])
+    published = read_fixture_draft(*identity, api)
+    require(published == (receipt["draftNumber"], head), "Disposable draft lineage changed")
+    root = f"repos/{FIXTURE_REPO}"
     endpoint = f"{root}/actions/runs/{run_id}"
     run = api(endpoint)
     require(run["id"] == run_id and run["repository"]["id"] == FIXTURE_ID and run["event"] == "workflow_dispatch"
-            and run["workflow_id"] == 439358392 and run["path"] == CI_FILE and run["head_sha"] == head
-            and run["head_branch"] == branch and run["status"] == "completed" and run["conclusion"] == "success"
+            and run["workflow_id"] == CI_WORKFLOW_ID and run["path"] == CI_FILE and run["head_sha"] == head
+            and run["head_branch"] == FIXTURE_BRANCH and run["status"] == "completed" and run["conclusion"] == "success"
             and type(receipt["ciRunAttempt"]) is int and receipt["ciRunAttempt"] == run["run_attempt"] > 0, "Disposable exact-head CI mismatch")
     require(api(f"{root}/contents/{CI_FILE}?ref={head}")["sha"] == CI_BLOB, "Disposable checkout workflow changed")
     jobs = api(f"{root}/actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs")
@@ -232,6 +276,7 @@ def verify_github(receipt, api=gh_json):
             and jobs["jobs"][0]["conclusion"] == "success" and jobs["jobs"][0]["status"] == "completed"
             and jobs["jobs"][0]["run_id"] == run_id and jobs["jobs"][0]["run_attempt"] == run["run_attempt"]
             and jobs["jobs"][0]["head_sha"] == head, "Missing exact checkout verification job")
+    require(read_fixture_draft(*identity, api) == published, "Disposable draft changed during CI verification")
     latest = api(endpoint)
     require(all(latest.get(k) == run[k] for k in ("id", "head_sha", "run_attempt", "status", "conclusion")),
             "Disposable CI attempt changed during verification")
@@ -252,3 +297,16 @@ def require_passing_rehearsal():
         raise
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         raise HandoffError("Rehearsal receipt, independent review or live deployment metadata unavailable or malformed") from exc
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Read-only discovery of CI for an existing disposable worker result")
+    parser.add_argument("--execution", required=True)
+    parser.add_argument("--worker-sha256", required=True)
+    parser.add_argument("--writer-bot-id", required=True, type=int)
+    args = parser.parse_args()
+    try:
+        print(json.dumps(inspect_fixture_ci(args.execution, args.worker_sha256, args.writer_bot_id)))
+    except HandoffError as exc:
+        parser.exit(1, f"Inspection held: {exc}\n")
+    except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
+        parser.exit(1, "Inspection held: missing or unreadable provider evidence\n")

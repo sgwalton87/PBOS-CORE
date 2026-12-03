@@ -96,25 +96,57 @@ class RehearsalGateTest(unittest.TestCase):
                "conclusion": "success", "run_attempt": 1}
         jobs = {"total_count": 1, "jobs": [{"id": 20, "name": "Verify exact disposable proposal", "status": "completed",
             "conclusion": "success", "run_id": 10, "run_attempt": 1, "head_sha": head}]}
-        evidence = [repo, [pr], run, {"sha": gate.CI_BLOB}, jobs, run]
-        gate.verify_github(receipt, Mock(side_effect=evidence))
-        for index, value in ((1, [pr, pr]), (1, [dict(pr, body="different execution")]),
-                             (1, [dict(pr, user={"id": 456, "type": "Bot"})]), (2, dict(run, head_sha="b"*40)), (3, {"sha": "b"*40}),
-                             (4, {"total_count": 0, "jobs": []}), (4, {"total_count": 1, "jobs": [dict(jobs["jobs"][0], run_attempt=2)]}),
-                             (5, dict(run, run_attempt=2))):
-            altered = list(evidence)
-            altered[index] = value
-            with self.subTest(index=index), self.assertRaises(gate.HandoffError):
-                gate.verify_github(receipt, Mock(side_effect=altered))
+        commit = {"sha": head, "parents": [{"sha": gate.FIXTURE_BASE}], "tree": {"sha": gate.FIXTURE_OUTPUT_TREE}}
+        root = f"repos/{gate.FIXTURE_REPO}"
+        draft_url = root + "/pulls?state=all&head=sgwalton87%3Apbos%2Fmission-MB03-MISSION-001&per_page=2"
+        commit_url = root + "/git/commits/" + head
+        run_url = root + "/actions/runs/10"
+        workflow_url = root + "/contents/" + gate.CI_FILE + "?ref=" + head
+        jobs_url = run_url + "/attempts/1/jobs"
+        list_url = (root + "/actions/workflows/439358392/runs?head_sha=" + head +
+                    "&branch=pbos%2Fmission-MB03-MISSION-001&event=workflow_dispatch&per_page=2")
+        github = {root: repo, draft_url: [pr], commit_url: commit, run_url: run, workflow_url: {"sha": gate.CI_BLOB},
+                  jobs_url: jobs, list_url: {"total_count": 1, "workflow_runs": [run]}}
+        gate.verify_github(receipt, github.__getitem__)
+        for key, value in ((draft_url, [pr, pr]), (draft_url, [dict(pr, body="different execution")]),
+                           (draft_url, [dict(pr, user={"id": 456, "type": "Bot"})]),
+                           (commit_url, dict(commit, parents=[])),
+                           (commit_url, dict(commit, tree={"sha": "2c6ae89b8f0476c6ee22413b5b011f60ab105604"})),
+                           (run_url, dict(run, head_sha="b"*40)), (workflow_url, {"sha": "b"*40}),
+                           (jobs_url, {"total_count": 0, "jobs": []}),
+                           (jobs_url, {"total_count": 1, "jobs": [dict(jobs["jobs"][0], run_attempt=2)]})):
+            with self.subTest(key=key, value=value), self.assertRaises(gate.HandoffError):
+                gate.verify_github(receipt, (github | {key: value}).__getitem__)
 
-        def hidden_draft(endpoint):
-            if "/pulls?" in endpoint:
-                return [pr] if "base=main" in endpoint else [pr, dict(pr, number=2)]
-            return next(responses)
+        for key, changed in ((draft_url, []), (run_url, dict(run, run_attempt=2))):
+            replies = iter([github[key], changed])
+            with self.subTest(changed=key), self.assertRaises(gate.HandoffError):
+                gate.verify_github(receipt, lambda url: next(replies) if url == key else github[url])
 
-        responses = iter([repo, run, {"sha": gate.CI_BLOB}, jobs, run])
+        identity = (receipt["execution"], receipt["checks"]["workerEdit"]["evidenceSha256"], 123)
+        located = gate.inspect_fixture_ci(*identity, github.__getitem__)
+        self.assertEqual((located["status"], located["draftHead"], located["ciRunId"]), ("CI_RUN_LOCATED", head, 10))
+        empty = github | {list_url: {"total_count": 0, "workflow_runs": []}}
+        self.assertEqual(gate.inspect_fixture_ci(*identity, empty.__getitem__)["status"], "NO_CI_RUN_VISIBLE")
+        for listing in ({"total_count": 2, "workflow_runs": [run, dict(run, id=11)]},
+                        {"total_count": 2, "workflow_runs": [run]}, {"total_count": 1, "workflow_runs": [dict(run, head_sha="c"*40)]}):
+            with self.subTest(listing=listing), self.assertRaises(gate.HandoffError):
+                gate.inspect_fixture_ci(*identity, (github | {list_url: listing}).__getitem__)
+        in_progress = dict(run, status="in_progress", conclusion=None)
+        live = github | {list_url: {"total_count": 1, "workflow_runs": [in_progress]}}
+        self.assertIsNone(gate.inspect_fixture_ci(*identity, live.__getitem__)["conclusion"])
+        with self.assertRaises(gate.HandoffError):
+            gate.verify_github(receipt, (live | {run_url: in_progress}).__getitem__)
+
+    def test_ci_discovery_stops_on_real_mission_or_missing_draft(self):
+        api = Mock(side_effect=[{"id": gate.FIXTURE_ID}, []])
+        signed = "projects/pbos-genesis-staging/locations/us-west1/jobs/" + gate.JOB + "/executions/" + gate.JOB + "-abc"
+        with self.assertRaisesRegex(gate.HandoffError, "execution mismatch"):
+            gate.inspect_fixture_ci(signed, "b" * 64, 123, api)
+        api.assert_not_called()
         with self.assertRaisesRegex(gate.HandoffError, "exactly one"):
-            gate.verify_github(receipt, hidden_draft)
+            gate.inspect_fixture_ci(self.receipt["execution"], "b" * 64, 123, api)
+        self.assertEqual(api.call_count, 2)
 
     def test_pin_change_during_github_readback_blocks_signature(self):
         packet = {"receipt": self.receipt, "reviewComment": 12}
