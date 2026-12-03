@@ -27,6 +27,10 @@ DEPLOYED_IMAGE_SOURCE = "87fffbf53221cf4d6dc567d9a3f3803150a68137"
 DEPLOYED_DIGEST = "sha256:5e45b6e393dba7ecb666fc7a7d9236b933731d3f13e9c0777fd085b14621e94f"
 PRE_ROLLOUT_GENERATION, DEPLOYED_GENERATION, EXECUTIONS = 39, 40, 33
 PREDECESSOR_PATH = h.promotion["ENDPOINT"].rsplit("/jobs/", 1)[0] + "/executions/" + continuation.EXECUTION
+REHEARSAL_WORKER_IMAGE = ("vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker"
+                          "@sha256:d3e2be0f9ca1b27e5fc839bef3f42fdafed1a04a4c227b600faf5110cae87b52")
+TRANSITION_SCHEMA = "pbos.mb03.rehearsal-image-transition.v1"
+TWO_IMAGE_TRANSITION_SCHEMA = "pbos.mb03.rehearsal-controller-and-worker-transition.v1"
 
 
 def checksum(value):
@@ -52,7 +56,7 @@ def approved(bound, reserve=0, *, return_deadline=False):
                          window=12 * 60 - reserve, return_deadline=return_deadline)
 
 
-def check_configuration(job, generation, image):
+def check_signed_job_identity(job, generation):
     meta, status = job["metadata"], job["status"]
     require(meta.get("labels", {}).get("cloud.googleapis.com/location") == REGION,
             "Signed controller region differs")
@@ -60,6 +64,10 @@ def check_configuration(job, generation, image):
             and meta.get("resourceVersion") and int(meta["generation"]) == int(status["observedGeneration"]) == generation
             and [c["status"] for c in status["conditions"] if c["type"] == "Ready"] == ["True"],
             "Signed controller identity, generation or readiness changed")
+
+
+def check_configuration(job, generation, image):
+    check_signed_job_identity(job, generation)
     spec = copy.deepcopy(job["spec"])
     container = h.promotion["container"](spec)
     require(container["image"] == image, "Controller image differs")
@@ -111,7 +119,25 @@ def inspect_deployed_rollout(cloud=terminal.cloud):
             "currentCount": count, "latestExecution": latest["name"], "missionAuthorized": False}
 
 
-def preview_rehearsal_image_transition(job, execution, candidate_core, candidate_digest):
+def worker_image_pin(spec):
+    c = h.promotion["container"](spec)
+    entries = [entry for entry in c["env"] if entry["name"] == "PBOS_PLAYBOOK_IMAGE"]
+    require(len(entries) == 1 and set(entries[0]) == {"name", "value"}
+            and isinstance(entries[0]["value"], str), "Expected one literal signed worker image pin")
+    return entries[0]
+
+
+def candidate_spec(before, controller_image, update_worker):
+    spec = copy.deepcopy(before)
+    h.promotion["container"](spec)["image"] = controller_image
+    if update_worker:
+        pin = worker_image_pin(spec)
+        require(pin["value"] == PACKET["decision"]["laterBoot"]["image"], "Worker image is not the reviewed predecessor")
+        pin["value"] = REHEARSAL_WORKER_IMAGE
+    return spec
+
+
+def preview_rehearsal_image_transition(job, execution, candidate_core, candidate_digest, *, update_worker=False):
     """Bind an image-only proposal to local provider snapshots for independent review."""
     before = checked_image(DEPLOYED_DIGEST)
     after = checked_image(candidate_digest)
@@ -148,10 +174,9 @@ def preview_rehearsal_image_transition(job, execution, candidate_core, candidate
     else:
         require(name != continuation.EXECUTION, "Execution count advanced without a new execution identity")
 
-    desired_spec = copy.deepcopy(job["spec"])
-    h.promotion["container"](desired_spec)["image"] = after
+    desired_spec = candidate_spec(job["spec"], after, update_worker)
     plan = {
-        "schema": "pbos.mb03.rehearsal-image-transition.v1",
+        "schema": TWO_IMAGE_TRANSITION_SCHEMA if update_worker else TRANSITION_SCHEMA,
         "project": terminal.PROJECT, "region": REGION, "job": terminal.JOB, "jobUid": meta["uid"],
         "generation": DEPLOYED_GENERATION, "resourceVersion": meta["resourceVersion"],
         "executionCount": count, "latestExecution": name, "latestExecutionUid": execution_meta["uid"],
@@ -160,7 +185,64 @@ def preview_rehearsal_image_transition(job, execution, candidate_core, candidate
         "currentImage": before, "candidateImage": after, "candidateCore": candidate_core,
         "currentSpecSha256": checksum(job["spec"]), "candidateSpecSha256": checksum(desired_spec),
     }
+    if update_worker:
+        plan.update(currentWorkerImage=worker_image_pin(job["spec"])["value"],
+                    candidateWorkerImage=REHEARSAL_WORKER_IMAGE)
     return {"status": "IMAGE_TRANSITION_PREVIEW", "plan": plan, "planSha256": checksum(plan), "missionAuthorized": False}
+
+
+def reviewed_transition(preview, reviewed_sha, before, execution, index_bytes):
+    plan = preview["plan"]
+    schema = plan["schema"]
+    require(schema in (TRANSITION_SCHEMA, TWO_IMAGE_TRANSITION_SCHEMA), "Unrecognized image transition plan")
+    update_worker = schema == TWO_IMAGE_TRANSITION_SCHEMA
+    image_digest = plan["candidateImage"].rsplit("@", 1)[-1]
+    expected = preview_rehearsal_image_transition(before, execution, plan["candidateCore"], image_digest,
+                                                  update_worker=update_worker)
+    require(reviewed_sha == expected["planSha256"] and checksum(preview) == checksum(expected),
+            "Image transition differs from the independently reviewed plan SHA-256")
+    require(0 < len(index_bytes) <= 1024 * 1024, "Expected the local published controller OCI index")
+    image = expected["plan"]["candidateImage"]
+    amd64 = h.readiness["common"]["execution_image_from_index"](image, index_bytes)
+    return candidate_spec(before["spec"], image, update_worker), amd64
+
+
+def verify_rehearsal_image_transition(preview, reviewed_sha, before, execution, after, index_bytes):
+    desired_spec, amd64 = reviewed_transition(preview, reviewed_sha, before, execution, index_bytes)
+    check_signed_job_identity(after, DEPLOYED_GENERATION + 1)
+    before_meta, after_meta = before["metadata"], after["metadata"]
+    before_status, after_status = before["status"], after["status"]
+    require(after_meta["resourceVersion"] != before_meta["resourceVersion"]
+            and checksum(after_status["latestCreatedExecution"]) == checksum(before_status["latestCreatedExecution"])
+            and type(after_status["executionCount"]) is int
+            and after_status["executionCount"] == before_status["executionCount"],
+            "Signed controller execution history or revision changed")
+    # The provider can stamp a replacement's client, last modifier, and operation.
+    controller_metadata = {
+        "labels": {"run.googleapis.com/lastUpdatedTime"},
+        "annotations": {"run.googleapis.com/client-name", "run.googleapis.com/client-version",
+                        "run.googleapis.com/lastModifier", "run.googleapis.com/operation-id"},
+    }
+    for field, provider_keys in controller_metadata.items():
+        preserved = [{k: v for k, v in meta.get(field, {}).items() if k not in provider_keys} for meta in (before_meta, after_meta)]
+        require(checksum(preserved[0]) == checksum(preserved[1]), "Signed controller metadata changed beyond provider bookkeeping")
+    effective = h.promotion["effective_spec"]
+    require(checksum(effective(after["spec"])) == checksum(effective(desired_spec)),
+            "Signed controller export differs from the reviewed image changes")
+    return {"status": "IMAGE_TRANSITION_EXPORTS_VERIFIED", "planSha256": reviewed_sha,
+            "generation": DEPLOYED_GENERATION + 1, "executionCount": after_status["executionCount"],
+            "controllerAmd64Image": amd64, "missionAuthorized": False}
+
+
+def prospective_rehearsal_image_parity(preview, reviewed_sha, before, execution, index_bytes):
+    desired_spec, amd64 = reviewed_transition(preview, reviewed_sha, before, execution, index_bytes)
+    worker = worker_image_pin(desired_spec)["value"]
+    result = {"status": "REHEARSAL_IMAGE_PINS_MATCH_PROPOSAL", "planSha256": reviewed_sha,
+              "controllerAmd64Image": amd64, "candidateWorkerImage": worker, "missionAuthorized": False}
+    if worker != REHEARSAL_WORKER_IMAGE:
+        result.update(status="BLOCKED", reason="Candidate signed job lacks the reviewed rehearsal worker image",
+                      requiredWorkerImage=REHEARSAL_WORKER_IMAGE)
+    return result
 
 
 def rollout(request, image, mode):
@@ -210,19 +292,44 @@ def inspect_before_signing(image, read=terminal.gh):
     require(observed == PACKET, "Terminal successor packet changed")
 
 
+def local_transition_command(mode, args):
+    def load(path):
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+
+    if mode == "--preview-rehearsal-image-transition":
+        update_worker = args[:1] == ["--with-reviewed-worker"]
+        if update_worker:
+            args = args[1:]
+        require(len(args) == 4, "Usage: --preview-rehearsal-image-transition [--with-reviewed-worker] "
+                                "<job.json> <execution.json> <core-sha> <image-digest>")
+        job, execution, core, digest = args
+        return preview_rehearsal_image_transition(load(job), load(execution), core, digest, update_worker=update_worker)
+
+    verify = mode == "--verify-rehearsal-image-transition"
+    after_example = " <after-job.json>" if verify else ""
+    require(len(args) == (6 if verify else 5), f"Usage: {mode} <preview.json> <reviewed-sha> "
+                                              f"<before-job.json> <execution.json>{after_example} <controller-index.json>")
+    plan_path, reviewed_sha, before_path, execution_path, *extra_paths, index_path = args
+    preview, before, execution = (load(path) for path in (plan_path, before_path, execution_path))
+    with Path(index_path).open("rb") as index_file:
+        index_bytes = index_file.read(1024 * 1024 + 1)
+    if verify:
+        return verify_rehearsal_image_transition(preview, reviewed_sha, before, execution, load(extra_paths[0]), index_bytes)
+    return prospective_rehearsal_image_parity(preview, reviewed_sha, before, execution, index_bytes)
+
+
 def main():
-    if sys.argv[1:2] == ["--preview-rehearsal-image-transition"]:
-        args = sys.argv[2:]
-        if len(args) != 4:
-            sys.exit("Usage: --preview-rehearsal-image-transition <job.json> <execution.json> <core-sha> <image-digest>")
-        job_path, execution_path, candidate_core, candidate_digest = args
+    if sys.argv[1:2] and sys.argv[1] in ("--preview-rehearsal-image-transition", "--verify-rehearsal-image-transition",
+                                        "--check-rehearsal-image-parity"):
         try:
-            job, execution = (json.loads(Path(path).read_text(encoding="utf-8")) for path in (job_path, execution_path))
-            print(json.dumps(preview_rehearsal_image_transition(job, execution, candidate_core, candidate_digest), sort_keys=True))
+            result = local_transition_command(sys.argv[1], sys.argv[2:])
         except HandoffError as error:
             sys.exit(str(error))
         except (KeyError, OSError, TypeError, ValueError, AttributeError):
-            sys.exit("Image transition preview requires valid local job and execution exports")
+            sys.exit("Image transition requires valid local job, execution, and registry evidence")
+        print(json.dumps(result, sort_keys=True))
+        if result["status"] == "BLOCKED":
+            sys.exit(2)
         return
     mode, = sys.argv[1:]
     if mode == "--inspect-deployed-rollout":

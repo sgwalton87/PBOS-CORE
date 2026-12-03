@@ -314,6 +314,98 @@ class SuccessorHandoff(unittest.TestCase):
             self.assertEqual(result.stdout, "")
             self.assertEqual(result.stderr.strip(), "Exact controller digest required")
 
+    def reviewed_transition_fixture(self, *, update_worker=False):
+        before, execution = self.rehearsal_transition_exports()
+        predecessor = s.PACKET["decision"]["laterBoot"]["image"]
+        s.h.promotion["container"](before["spec"])["env"] = [{"name": "PBOS_PLAYBOOK_IMAGE", "value": predecessor}]
+        baseline_spec = copy.deepcopy(before["spec"])
+        s.h.promotion["container"](baseline_spec)["image"] = s.h.IMAGE
+        self.enterContext(patch.object(s.h, "SPEC_HASH", s.checksum(baseline_spec)))
+        children = [{"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": "sha256:" + "d" * 64,
+                     "platform": {"os": "linux", "architecture": "amd64"}}]
+        index = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": children}
+        preview = s.preview_rehearsal_image_transition(before, execution, "a" * 40, "sha256:" + s.checksum(index),
+                                                       update_worker=update_worker)
+        # Registry digests hash the exact serialized bytes, including whitespace.
+        index_bytes = json.dumps(index, sort_keys=True, separators=(",", ":")).encode()
+        after = copy.deepcopy(before)
+        after["metadata"].update(generation=41, resourceVersion="different")
+        after["status"]["observedGeneration"] = 41
+        container = s.h.promotion["container"](after["spec"])
+        container["image"] = preview["plan"]["candidateImage"]
+        if update_worker:
+            container["env"][0]["value"] = s.REHEARSAL_WORKER_IMAGE
+        return before, execution, after, index_bytes, preview
+
+    def test_image_only_readback_verifies_but_prospective_parity_requires_repaired_worker(self):
+        before, execution, after, index_bytes, preview = self.reviewed_transition_fixture()
+        sha = preview["planSha256"]
+        after["metadata"]["labels"]["run.googleapis.com/lastUpdatedTime"] = "provider-replacement-time"
+        after["metadata"]["annotations"] = {"run.googleapis.com/lastModifier": "provider-updater@example.invalid"}
+        after["spec"]["template"]["metadata"]["annotations"]["run.googleapis.com/client-name"] = "provider-client"
+        evidence = s.verify_rehearsal_image_transition(preview, sha, before, execution, after, index_bytes)
+        self.assertEqual(evidence, {"status": "IMAGE_TRANSITION_EXPORTS_VERIFIED", "planSha256": sha, "generation": 41,
+                                    "executionCount": 34, "controllerAmd64Image": s.checked_image("sha256:" + "d" * 64),
+                                    "missionAuthorized": False})
+        parity = s.prospective_rehearsal_image_parity(preview, sha, before, execution, index_bytes)
+        self.assertEqual((parity["status"], parity["requiredWorkerImage"], parity["missionAuthorized"]),
+                         ("BLOCKED", s.REHEARSAL_WORKER_IMAGE, False))
+
+    def test_explicit_two_image_proposal_and_readback_preserve_all_other_bindings(self):
+        before, execution, after, index_bytes, preview = self.reviewed_transition_fixture(update_worker=True)
+        plan = preview["plan"]
+        sha = preview["planSha256"]
+        self.assertEqual(plan["schema"], s.TWO_IMAGE_TRANSITION_SCHEMA)
+        self.assertEqual(plan["candidateWorkerImage"], s.REHEARSAL_WORKER_IMAGE)
+        self.assertEqual(plan["currentSpecSha256"], s.checksum(before["spec"]))
+        self.assertEqual(plan["candidateSpecSha256"], s.checksum(after["spec"]))
+        self.assertNotEqual(plan["currentWorkerImage"], plan["candidateWorkerImage"])
+        self.assertEqual(s.prospective_rehearsal_image_parity(preview, sha, before, execution, index_bytes)["status"],
+                         "REHEARSAL_IMAGE_PINS_MATCH_PROPOSAL")
+        self.assertEqual(s.verify_rehearsal_image_transition(preview, sha, before, execution, after, index_bytes)["status"],
+                         "IMAGE_TRANSITION_EXPORTS_VERIFIED")
+        pin = s.worker_image_pin(after["spec"])
+        with patch.dict(pin, value=plan["currentWorkerImage"]), self.assertRaisesRegex(gate.HandoffError, "reviewed image changes"):
+            s.verify_rehearsal_image_transition(preview, sha, before, execution, after, index_bytes)
+
+    def test_transition_refuses_packet_drift_history_changes_and_unverified_index(self):
+        before, execution, after, index_bytes, preview = self.reviewed_transition_fixture()
+        sha = preview["planSha256"]
+        for receipt, pin, raw in ((dict(preview, missionAuthorized=0), sha, index_bytes),
+                                  (dict(preview, extraField=True), sha, index_bytes),
+                                  (preview, "f" * 64, index_bytes), (preview, sha, index_bytes + b"\n")):
+            with self.subTest(pin=pin, fields=list(receipt), size=len(raw)), self.assertRaises(ValueError):
+                s.verify_rehearsal_image_transition(receipt, pin, before, execution, after, raw)
+        for target, changes in (
+                (after["metadata"], {"resourceVersion": before["metadata"]["resourceVersion"]}),
+                (after["metadata"], {"uid": "different-job"}),
+                (after["metadata"], {"generation": 42}),
+                (after["metadata"]["labels"], {"unreviewed": "changed"}),
+                (after["metadata"], {"annotations": {"run.googleapis.com/launch-stage": "ALPHA"}}),
+                (after["status"], {"executionCount": 35}),
+                (after["status"], {"observedGeneration": 40}),
+                (after["status"]["latestCreatedExecution"], {"name": s.terminal.JOB + "-other"}),
+                (s.h.promotion["container"](after["spec"]), {"env": [{"name": "UNREVIEWED"}]}),
+                (execution["metadata"], {"uid": "31d1550a-15be-442c-9d3b-90c5911774a5"})):
+            with self.subTest(changes=changes), patch.dict(target, changes), self.assertRaises(ValueError):
+                s.verify_rehearsal_image_transition(preview, sha, before, execution, after, index_bytes)
+
+    def test_verified_transition_cli_uses_local_exports_and_index_without_cloud_access(self):
+        before, execution, after, index_bytes, preview = self.reviewed_transition_fixture()
+        with tempfile.TemporaryDirectory() as directory:
+            files = [Path(directory) / f"{name}.json" for name in ("preview", "before", "execution", "after", "index")]
+            for path, value in zip(files, (preview, before, execution, after)):
+                path.write_text(json.dumps(value), encoding="utf-8")
+            files[-1].write_bytes(index_bytes)
+            args = [str(s.__file__), "--verify-rehearsal-image-transition", str(files[0]), preview["planSha256"],
+                    *map(str, files[1:])]
+            with patch.object(sys, "argv", args), patch.dict(s.os.environ, clear=True), patch("builtins.print") as output, \
+                    patch.object(s.h, "request_cloud") as request, patch.object(s.terminal, "cloud") as cloud:
+                s.main()
+                request.assert_not_called()
+                cloud.assert_not_called()
+                self.assertEqual(json.loads(output.call_args.args[0])["status"], "IMAGE_TRANSITION_EXPORTS_VERIFIED")
+
     def test_predecessor_digest_cannot_be_reused_for_the_continuation(self):
         digest = s.continuation.IMAGE.split("@")[1]
         with self.assertRaisesRegex(ValueError, "Unreviewed successor"):
