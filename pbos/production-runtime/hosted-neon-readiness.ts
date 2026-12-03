@@ -40,7 +40,7 @@ export async function verifyHostedNeonRehearsalReadiness(
     ('execution_lease', 'SELECT'), ('execution_lease', 'INSERT'), ('execution_lease', 'UPDATE'),
     ('mission_checkpoint', 'SELECT'), ('mission_checkpoint', 'INSERT'), ('mission_checkpoint', 'UPDATE'),
     ('mission_approval_nonce', 'INSERT')
-  ), protected_tables(name) AS (VALUES ('canonical_state'), ('mb03_disposable_namespace'), ('mb03_disposable_event'))
+  ), protected_tables(name) AS (VALUES ('mb03_disposable_namespace'), ('mb03_disposable_event'))
   SELECT (
     current_database() = $1 AND current_user::text = $2 AND session_user::text = $2
     AND current_setting('transaction_read_only') = 'on'
@@ -51,6 +51,7 @@ export async function verifyHostedNeonRehearsalReadiness(
         'pg_read_server_files', 'pg_write_server_files', 'pg_execute_server_program', 'pg_maintain')))
     AND has_schema_privilege(current_user, 'pbos_runner', 'USAGE')
     AND NOT has_schema_privilege(current_user, 'pbos_runner', 'CREATE')
+    AND to_regclass('pbos_runner.canonical_state') IS NULL
     AND to_regclass('pbos_runner.mb03_disposable_namespace') IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text($3::jsonb) AS f(signature)
       WHERE to_regprocedure('pbos_runner.' || f.signature) IS NULL

@@ -180,21 +180,24 @@ def broker_scaling_pin(service, revision):
     return digest({"mode": mode, "serviceMax": service_max, "revisionMax": revision_max, "manualCount": manual_count})
 
 
-def broker_mounted_secret_version(broker, container, file_env, secret_name):
+def broker_mounted_secret_version(broker, container, file_env, secret_name, aliases):
     path = literal_env(container, file_env)
-    versions = [item["key"] for mount in container["volumeMounts"] for volume in broker["volumes"]
-                if mount["name"] == volume["name"] and volume.get("secret", {}).get("secretName") == secret_name
-                for item in volume["secret"]["items"] if mount["mountPath"].rstrip("/") + "/" + item["path"] == path]
-    require(len(versions) == 1 and isinstance(versions[0], str) and re.fullmatch(SECRET_VERSION, versions[0]),
+    refs = [(volume["secret"]["secretName"], item["key"]) for mount in container["volumeMounts"]
+            for volume in broker["volumes"] if mount["name"] == volume["name"] and "secret" in volume
+            for item in volume["secret"]["items"] if mount["mountPath"].rstrip("/") + "/" + item["path"] == path]
+    require(len(refs) == 1,
             f"Expected one numbered broker secret version for {file_env}")
-    return versions[0]
+    name, version = refs[0]
+    actual = cloud_run_secret_version(name, version, aliases, file_env)
+    require(actual == f"projects/{STAGING_PROJECT_NUMBER}/secrets/{secret_name}/versions/{version}",
+            f"Cloud Run broker {file_env} differs from the reviewed staging secret")
+    return version
 
 
-def require_broker_admin_reference(container, version):
-    name = "PBOS_MODEL_ADMIN_CREDENTIAL"
-    expected = {"name": name, "valueFrom": {"secretKeyRef": {"name": BROKER_ADMIN_SECRET, "key": version}}}
-    require(isinstance(version, str) and re.fullmatch(SECRET_VERSION, version)
-            and [entry for entry in container["env"] if entry["name"] == name] == [expected],
+def require_broker_admin_reference(container, version, aliases):
+    expected = f"projects/{STAGING_PROJECT_NUMBER}/secrets/{BROKER_ADMIN_SECRET}/versions/{version}"
+    require(isinstance(version, str) and re.fullmatch(SECRET_VERSION, version) and
+            cloud_run_env_secret_version(container, "PBOS_MODEL_ADMIN_CREDENTIAL", aliases) == expected,
             "Controller and broker administer leases with different numbered secret references")
 
 
@@ -227,10 +230,12 @@ def deployment(controller_mode, read=describe):
     pins = {field: literal_env(container, name) for field, name in CONTROLLER_ENV_PINS.items()}
     broker = revision["spec"]
     broker_container, = broker["containers"]
+    broker_aliases = cloud_run_secret_aliases(revision)
     upstream_version = broker_mounted_secret_version(broker, broker_container, "PBOS_MODEL_UPSTREAM_KEY_FILE",
-                                                     "mb03-model-upstream-api-key")
-    admin_version = broker_mounted_secret_version(broker, broker_container, "PBOS_MODEL_BROKER_ADMIN_FILE", BROKER_ADMIN_SECRET)
-    require_broker_admin_reference(container, admin_version)
+                                                     "mb03-model-upstream-api-key", broker_aliases)
+    admin_version = broker_mounted_secret_version(broker, broker_container, "PBOS_MODEL_BROKER_ADMIN_FILE",
+                                                  BROKER_ADMIN_SECRET, broker_aliases)
+    require_broker_admin_reference(container, admin_version, cloud_run_secret_aliases(job))
     require(literal_env(broker_container, "PBOS_WORKER_MODEL") == pins["model"],
             "Deployed worker and broker select different models")
     for field, expected_origin in BROKER_ORIGINS.items():
@@ -428,9 +433,9 @@ def staging_secret_version(resource):
     return f"projects/{STAGING_PROJECT_NUMBER}/secrets/{parts[1]}/versions/{parts[2]}"
 
 
-def execution_credential_versions(obj, container):
+def cloud_run_secret_aliases(obj):
     aliases = {}
-    for meta in (obj["metadata"], obj["spec"]["template"].get("metadata", {})):
+    for meta in (obj["metadata"], obj["spec"].get("template", {}).get("metadata", {})):
         annotations = meta.get("annotations", {}) if isinstance(meta, dict) else None
         require(isinstance(annotations, dict), "Malformed Cloud Run secret annotations")
         raw = annotations.get("run.googleapis.com/secrets")
@@ -441,20 +446,35 @@ def execution_credential_versions(obj, container):
             parts = re.fullmatch(rf"({SECRET_NAME}):(projects/[a-zA-Z0-9-]+/secrets/{SECRET_NAME})", entry)
             require(parts is not None, "Malformed Cloud Run secret alias")
             alias, secret = parts.groups()
+            stage_prefix = f"projects/{PROJECT}/"
+            if secret.startswith(stage_prefix):
+                secret = f"projects/{STAGING_PROJECT_NUMBER}/" + secret.removeprefix(stage_prefix)
             require(alias not in aliases or aliases[alias] == secret, "Conflicting Cloud Run secret aliases")
             aliases[alias] = secret
-    versions = {}
-    for name in EPHEMERAL_CREDENTIAL_ENV:
-        entries = [entry for entry in container["env"] if entry["name"] == name]
-        require(len(entries) == 1 and set(entries[0]) == {"name", "valueFrom"}
-                and isinstance(entries[0]["valueFrom"], dict) and set(entries[0]["valueFrom"]) == {"secretKeyRef"},
-                f"Expected exactly one numbered secret reference for {name}")
-        ref = entries[0]["valueFrom"]["secretKeyRef"]
-        require(isinstance(ref, dict) and set(ref) == {"name", "key"} and isinstance(ref["name"], str)
-                and re.fullmatch(SECRET_NAME, ref["name"]) and isinstance(ref["key"], str)
-                and re.fullmatch(SECRET_VERSION, ref["key"]), f"Expected a numbered secret reference for {name}")
-        path = aliases.get(ref["name"], f"projects/{STAGING_PROJECT_NUMBER}/secrets/{ref['name']}")
-        versions[name] = staging_secret_version(f"{path}/versions/{ref['key']}")
+    return aliases
+
+
+def cloud_run_secret_version(name, version, aliases, label):
+    require(isinstance(name, str) and re.fullmatch(SECRET_NAME, name)
+            and isinstance(version, str) and re.fullmatch(SECRET_VERSION, version),
+            f"Expected a numbered secret reference for {label}")
+    path = aliases.get(name, f"projects/{STAGING_PROJECT_NUMBER}/secrets/{name}")
+    return staging_secret_version(f"{path}/versions/{version}")
+
+
+def cloud_run_env_secret_version(container, name, aliases):
+    entries = [entry for entry in container["env"] if entry["name"] == name]
+    require(len(entries) == 1 and set(entries[0]) == {"name", "valueFrom"}
+            and isinstance(entries[0]["valueFrom"], dict) and set(entries[0]["valueFrom"]) == {"secretKeyRef"},
+            f"Expected exactly one numbered secret reference for {name}")
+    ref = entries[0]["valueFrom"]["secretKeyRef"]
+    require(isinstance(ref, dict) and set(ref) == {"name", "key"}, f"Expected a numbered secret reference for {name}")
+    return cloud_run_secret_version(ref["name"], ref["key"], aliases, name)
+
+
+def execution_credential_versions(obj, container):
+    aliases = cloud_run_secret_aliases(obj)
+    versions = {name: cloud_run_env_secret_version(container, name, aliases) for name in EPHEMERAL_CREDENTIAL_ENV}
     require(len(set(versions.values())) == len(versions), "Rehearsal credentials share a Secret Manager version")
     return versions
 
@@ -659,7 +679,7 @@ def verify_execution(receipt, read=describe_execution):
     for field, name in CONTROLLER_ENV_PINS.items():
         require(literal_env(container, name) == contract[field],
                 f"Executed rehearsal configuration differs: {field}")
-    require_broker_admin_reference(container, receipt["plannedDeployment"]["brokerAdminVersion"])
+    require_broker_admin_reference(container, receipt["plannedDeployment"]["brokerAdminVersion"], cloud_run_secret_aliases(obj))
     require(evidence_time(receipt["brokerStreamProof"]["executionCompletedAt"]) == evidence_time(completed),
             "Rehearsal broker stream proof differs from provider execution completion")
     retired = receipt["secretVersionRetirementProof"]["versions"]

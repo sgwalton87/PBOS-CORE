@@ -128,9 +128,8 @@ async function main() {
             CREATE TABLE pbos_runner.canonical_state (fixture text);`);
         await assert.rejects(applyMigration("mb03-rehearsal-executor-grants", database), /without canonical state/);
         await assert.rejects(asRehearsal("SELECT * FROM pbos_runner.canonical_state;"), /permission denied/);
-        await admin(`GRANT SELECT (fixture) ON pbos_runner.canonical_state TO ${role};`);
-        assert.equal(await ready(), false);
-        await admin(`REVOKE SELECT (fixture) ON pbos_runner.canonical_state FROM ${role};
+        assert.equal(await ready(), false, "canonical state exists even though the rehearsal role cannot read it");
+        await admin(`DROP TABLE pbos_runner.canonical_state;
             GRANT pbos_mb03_staging_executor TO ${role};`);
         assert.equal(await ready(), false);
         await admin(`REVOKE pbos_mb03_staging_executor FROM ${role};`);

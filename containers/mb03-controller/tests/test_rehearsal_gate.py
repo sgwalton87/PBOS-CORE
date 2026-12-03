@@ -368,7 +368,45 @@ class RehearsalGateTest(unittest.TestCase):
                 with self.subTest(origin=name), patch.dict(broker, env=other), self.assertRaisesRegex(gate.HandoffError, "reviewed .*Origin"):
                     gate.deployment("--terminal-successor", read)
             for wrong_version in ("2", "latest"):
-                with patch.dict(admin_key, key=wrong_version), self.assertRaisesRegex(gate.HandoffError, "different numbered secret"):
+                with patch.dict(admin_key, key=wrong_version), self.assertRaisesRegex(gate.HandoffError, "numbered secret"):
+                    gate.deployment("--terminal-successor", read)
+
+            alias_annotation = "run.googleapis.com/secrets"
+            signed_template = read("jobs", gate.JOB)["spec"]["template"]
+            revision_annotations = read("revisions", revision)["metadata"]["annotations"]
+            broker_upstream_mount, broker_admin_mount = (volume["secret"] for volume in read("revisions", revision)["spec"]["volumes"])
+            upstream_secret = broker_upstream_mount["secretName"]
+            with (
+                patch.dict(admin_key, name="controller-admin-alias"),
+                patch.dict(signed_template, metadata={"annotations": {
+                    alias_annotation: f"controller-admin-alias:projects/{gate.PROJECT}/secrets/{admin_secret}"
+                }}),
+                patch.dict(broker_upstream_mount, secretName="upstream-alias"),
+                patch.dict(broker_admin_mount, secretName="broker-admin-alias"),
+                patch.dict(revision_annotations, {alias_annotation:
+                    f"upstream-alias:projects/{gate.STAGING_PROJECT_NUMBER}/secrets/{upstream_secret},"
+                    f"broker-admin-alias:projects/{gate.STAGING_PROJECT_NUMBER}/secrets/{admin_secret}"}),
+            ):
+                alias_pins = gate.deployment("--terminal-successor", read)
+                self.assertEqual((alias_pins["upstreamVersion"], alias_pins["brokerAdminVersion"]), ("3", "1"))
+            for alias in (upstream_secret, admin_secret):
+                for project, resolved_secret, reason in (("other-project", alias, "numbered staging"),
+                                                         (gate.PROJECT, "other-secret", "reviewed staging secret")):
+                    with (
+                        self.subTest(broker_alias=alias, project=project, resolved_secret=resolved_secret),
+                        patch.dict(revision_annotations, {alias_annotation: f"{alias}:projects/{project}/secrets/{resolved_secret}"}),
+                        self.assertRaisesRegex(gate.HandoffError, reason),
+                    ):
+                        gate.deployment("--terminal-successor", read)
+            for project, resolved_secret, reason in (("other-project", admin_secret, "numbered staging"),
+                                                     (gate.PROJECT, "other-secret", "different numbered secret")):
+                with (
+                    self.subTest(job_alias=admin_secret, project=project, resolved_secret=resolved_secret),
+                    patch.dict(signed_template, metadata={"annotations": {
+                        alias_annotation: f"{admin_secret}:projects/{project}/secrets/{resolved_secret}"
+                    }}),
+                    self.assertRaisesRegex(gate.HandoffError, reason),
+                ):
                     gate.deployment("--terminal-successor", read)
 
         controller["env"].append({"name": "PBOS_DISPATCH_JOURNAL_BUCKET", "value": "pbos-genesis-staging-mb03-dispatch-journal"})
@@ -670,6 +708,27 @@ class RehearsalGateTest(unittest.TestCase):
         lookup.assert_called_once_with("pbos-mb03-playbook-rehearsal-abc")
         with patch.dict(broker_admin_key, key="2"), self.assertRaisesRegex(gate.HandoffError, "different numbered secret"):
             gate.verify_execution(receipt, lookup)
+        template = execution["spec"]["template"]
+        with (
+            patch.dict(broker_admin_key, name="execution-admin-alias"),
+            patch.dict(template, metadata={"annotations": {
+                "run.googleapis.com/secrets": f"execution-admin-alias:projects/{gate.PROJECT}/secrets/{gate.BROKER_ADMIN_SECRET}"
+            }}),
+            patch.dict(execution["metadata"], annotations={
+                "run.googleapis.com/secrets": f"execution-admin-alias:projects/{gate.STAGING_PROJECT_NUMBER}/secrets/{gate.BROKER_ADMIN_SECRET}"
+            }),
+        ):
+            gate.verify_execution(receipt, lookup)
+        for project, resolved_secret, reason in (("other-project", gate.BROKER_ADMIN_SECRET, "numbered staging"),
+                                                 (gate.PROJECT, "other-secret", "different numbered secret")):
+            with (
+                self.subTest(execution_alias=resolved_secret, project=project),
+                patch.dict(template, metadata={"annotations": {
+                    "run.googleapis.com/secrets": f"{gate.BROKER_ADMIN_SECRET}:projects/{project}/secrets/{resolved_secret}"
+                }}),
+                self.assertRaisesRegex(gate.HandoffError, reason),
+            ):
+                gate.verify_execution(receipt, lookup)
         with patch.dict(seed_state, value="f" * 64), self.assertRaisesRegex(gate.HandoffError, "seed state digest"):
             gate.verify_execution(receipt, lookup)
         writer = next(e["valueFrom"]["secretKeyRef"] for e in container["env"] if e["name"] == "PBOS_REHEARSAL_WRITER_GRANT_JSON")
