@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import recovery_handoff as h
+from rehearsal_gate import require_passing_rehearsal
 import writer_custodian as writer
 from writer_handoff import HandoffError, require, timestamp
 
@@ -76,6 +77,7 @@ class RecoveryCustody:
         return h.approved(bound, reserve, return_deadline=return_deadline)
 
     def preflight(self):
+        require_passing_rehearsal()
         require(sys.stdin.isatty() and sys.stderr.isatty(), "Custodians need their interactive local terminal")
         for name in (self.private, self.public):
             path = Path(name)
@@ -102,6 +104,8 @@ class RecoveryCustody:
                 "Protected preflight or writer lifetime changed")
         access = writer.preflight_access_token()
         require(self.approved(bound, reserve=self.signing_budget), "Too late to start signing")
+        require_passing_rehearsal()
+        require(self.approved(bound, reserve=self.signing_budget), "Too late after rehearsal receipt verification")
         print("Writer scope and protected preflight passed. Viveca may now review the recovery signer.", flush=True)
         raw = subprocess.check_output([*SIGNER, self.sign_mode, "MB03-MISSION-001", "viveca-walton",
                                        self.private, self.public], cwd=ROOT, timeout=self.signer_timeout)

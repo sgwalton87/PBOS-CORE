@@ -1,0 +1,60 @@
+import copy
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import rehearsal_gate as gate
+import recovery_custodian as custody
+
+
+class RehearsalGateTest(unittest.TestCase):
+    def setUp(self):
+        run = "projects/pbos-genesis-staging/locations/us-west1/jobs/fixture/executions/fixture-abc"
+        self.pins = {"jobGeneration": "41", "jobSpecSha256": "a" * 64}
+        self.receipt = {"schema": "pbos.mb03.disposable-rehearsal.v1", "missionId": "MB03-MISSION-001",
+            "status": "PASS", "execution": run, "verifiedAt": "2026-12-03T00:00:00Z",
+            "expiresAt": "2026-12-04T00:00:00Z", "checks": {
+                name: {"execution": run, "evidenceSha256": "b" * 64} for name in gate.CHECKS},
+            "draftHead": "a" * 40, "checkoutSha": "a" * 40, "draftCount": 1, "changedFileCount": 1,
+            "lostAcknowledgmentEvidenceSha256": "b" * 64, "differences": [], "plannedDeployment": self.pins}
+        self.now = gate.timestamp("2026-12-03T01:00:00Z")
+
+    def verify(self, receipt, pins=None, author=gate.REVIEWER, body=None):
+        review = {"id": 12, "user": {"id": author}, "issue_url": gate.ISSUE,
+                  "body": body or "Independently verified MB-03 rehearsal PASS " + gate.digest(receipt)}
+        gate.check({"receipt": receipt, "reviewComment": 12}, review, pins or self.pins, self.now)
+
+    def test_pass_and_change_after_pass(self):
+        self.verify(self.receipt)
+        with self.assertRaisesRegex(gate.HandoffError, "jobGeneration"):
+            self.verify(self.receipt, dict(self.pins, jobGeneration="42"))
+
+    def test_fail_closed(self):
+        for changes, error in (({"status": "FAIL"}, "PASS"), ({"expiresAt": "2026-12-02T00:00:00Z"}, "expired"),
+            ({"draftCount": 2}, "draft"), ({"checkoutSha": "c" * 40}, "commit"),
+            ({"checks": {}}, "Missing"), ({"differences": [{"kind": "command"}]}, "difference")):
+            with self.subTest(changes=changes), self.assertRaisesRegex(gate.HandoffError, error):
+                self.verify(dict(self.receipt, **changes))
+        other = copy.deepcopy(self.receipt)
+        other["checks"]["brokerStream"]["execution"] += "-other"
+        with self.assertRaisesRegex(gate.HandoffError, "brokerStream"):
+            self.verify(other)
+        for args in ({"author": 1}, {"body": "PASS"}):
+            with self.assertRaisesRegex(gate.HandoffError, "Independent review"):
+                self.verify(self.receipt, **args)
+
+    def test_missing_receipt_before_key_check(self):
+        with patch.object(gate.subprocess, "run", return_value=Mock(returncode=128)), \
+                self.assertRaisesRegex(gate.HandoffError, "Missing independently verified"):
+            custody.RecoveryCustody(None, None).preflight()
+
+    def test_change_between_preflight_and_signer(self):
+        c = custody.RecoveryCustody(None, None)
+        with patch.object(c, "preflight"), patch.object(c, "check_publication"), patch.object(c, "approved", return_value=True), \
+                patch.object(custody.writer, "preflight_access_token"), \
+                patch.object(custody, "require_passing_rehearsal", side_effect=gate.HandoffError("brokerRevision changed")), \
+                patch.object(custody.subprocess, "check_output") as signer, self.assertRaisesRegex(gate.HandoffError, "brokerRevision"):
+            c.confirm({}, {"expires_at": "2099-12-01T00:00:00Z"}, "fixture")
+        signer.assert_not_called()

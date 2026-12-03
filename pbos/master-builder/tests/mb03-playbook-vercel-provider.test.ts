@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import type { Sandbox } from "@vercel/sandbox";
@@ -7,7 +8,7 @@ import {
 } from "../playbook-remote-mission";
 import type { PlaybookMb03MissionId, PlaybookRemoteTarget } from "../playbook-remote-mission";
 import { CodexModelLeaseBroker } from "../codex-model-lease-broker";
-import { VercelPlaybookProvider } from "../vercel-remote-provider";
+import { VercelPlaybookProvider, probeWorkerEdit, rehearsalWorker } from "../vercel-remote-provider";
 import { fixtureDispatchBucket } from "./fixture-dispatch-journal";
 import { evidenceDigest, evidenceJson, requireRemoteSignature } from "../remote-attestation";
 import { REMOTE_DISPOSAL_DOMAIN, verifyProvision, verifyRemoteReturn, verifyRemoteDisposal } from "../trusted-remote-worker";
@@ -297,6 +298,31 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
     });
 });
 
+describe("disposable live-probe routing (simulated Vercel transport)", () => {
+    const before = readFileSync("pbos/production-runtime/tests/fixtures/mission-001-reviewed-input.md", "utf8");
+    it.each(["verified", "wrong bytes", "missing tool turn", "namespace denied"])("requires all evidence: %s", async outcome => {
+        const f = setup();
+        f.vm.image = rehearsalWorker.image;
+        const after = "# Disposable MB-03 worker edit verified\n";
+        f.vm.runCommand.mockImplementation(async command => {
+            const denied = outcome === "namespace denied" && command.args?.includes("sandbox");
+            const output = command.cmd === "cat" ? (outcome === "missing tool turn" ? "" : "call_mb03_fixture")
+                : Buffer.from(outcome === "wrong bytes" ? "-" : after).toString("base64");
+            return { exitCode: denied ? 1 : 0, stderr: async () => "bwrap: No permissions to create new namespace",
+                stdout: async () => output };
+        });
+        const result = probeWorkerEdit("fixture-token", before, "fixture", f.signal, f.api as unknown as Pick<typeof Sandbox, "create" | "get">);
+        if (outcome === "verified") await expect(result).resolves.toMatchObject({ image: rehearsalWorker.image, teardown: "stopped",
+            outputSha256: evidenceDigest(after), verifiedChangedFiles: 1 });
+        else await expect(result).rejects.toThrow(outcome === "namespace denied" ? "bwrap: No permissions" :
+            outcome === "wrong bytes" ? "unexpected" : "tool turn");
+        expect(f.vm.stop).toHaveBeenCalledOnce();
+        expect(f.api.create).toHaveBeenCalledWith(expect.objectContaining({persistent: false, networkPolicy: "deny-all", ports: []}));
+        expect(f.vm.updateNetworkPolicy).not.toHaveBeenCalled();
+        expect(f.policy.dispatch.reserve).not.toHaveBeenCalled();
+    });
+});
+
 // The image workflow sets this only on a disposable Linux runner. Real guest
 // processes run with no external network, host mounts, tokens, or model service.
 it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider commands inside the built Playbook image", async () => {
@@ -321,7 +347,7 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
     // The fixture supplies a tool call. Only the unprivileged Codex process may make the edit.
     run("python3", "-I", "-c",
         "import subprocess,sys; subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)",
-        "python3", "-I", "/tmp/mb03-tool-fixture.py", path, Buffer.from(after).toString("base64"));
+        "python3", "-I", "/tmp/mb03-tool-fixture.py", path, Buffer.from(after).toString("base64"), Buffer.from(f.target.before).toString("base64"));
     f.vm.runCommand.mockImplementation(async command => {
         const prefix = command.sudo ? ["sudo", "-n", "--"] : [];
         const cwd = command.cwd ?? "/";

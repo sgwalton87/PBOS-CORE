@@ -1,17 +1,19 @@
 """Loopback Responses fixture for the pinned CLI. Runs in the network-isolated CI image."""
+import base64
 import json
 import shlex
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-target, encoded = sys.argv[1:]
+target, encoded, original = sys.argv[1:]
 call_id = "call_mb03_fixture"
-sentinel = "mb03-fixture-edit-completed"
-command = (
-    "printf %s " + shlex.quote(encoded) + " | base64 -d > " + shlex.quote(target)
-    + " && printf %s " + shlex.quote(sentinel)
-)
+before, after = (base64.b64decode(value, validate=True).decode().splitlines() for value in (original, encoded))
+patch = "\n".join(["*** Begin Patch", "*** Update File: " + target, "@@",
+                   *("-" + line for line in before), *("+" + line for line in after), "*** End Patch"])
+# Some CLI model profiles expose patching via exec_command instead of a named tool.
+# In both cases Codex must run its patch tool inside the real worker boundary.
+command = "apply_patch " + shlex.quote(patch)
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -25,7 +27,11 @@ class Fixture(BaseHTTPRequestHandler):
         if not capture.exists():
             capture.write_text(json.dumps(body))
             tools = {tool.get("name") for tool in body["tools"] if tool["type"] == "function"}
-            if "exec_command" in tools:
+            custom = any(tool.get("name") == "apply_patch" and tool["type"] == "custom" for tool in body["tools"])
+            if custom:
+                item = {"type": "custom_tool_call", "id": "ctc_1", "call_id": call_id,
+                        "name": "apply_patch", "input": patch, "status": "completed"}
+            elif "exec_command" in tools:
                 name, args = "exec_command", {"cmd": command}
             elif "shell" in tools:
                 name, args = "shell", {"command": ["/bin/sh", "-c", command]}
@@ -33,13 +39,14 @@ class Fixture(BaseHTTPRequestHandler):
                 name, args = "shell_command", {"command": command}
             else:
                 return self.send_error(400, "No shell tool in CLI request")
-            item = {"type": "function_call", "id": "fc_1", "call_id": call_id,
-                    "name": name, "arguments": json.dumps(args), "status": "completed"}
+            if not custom:
+                item = {"type": "function_call", "id": "fc_1", "call_id": call_id,
+                        "name": name, "arguments": json.dumps(args), "status": "completed"}
             turn = 1
         else:
             results = [entry for entry in body["input"] if isinstance(entry, dict)
-                       and entry.get("type") == "function_call_output" and entry.get("call_id") == call_id]
-            if len(results) != 1 or sentinel not in str(results[0]["output"]):
+                       and entry.get("type") in ("function_call_output", "custom_tool_call_output") and entry.get("call_id") == call_id]
+            if len(results) != 1 or "Success" not in str(results[0]["output"]) or target not in str(results[0]["output"]):
                 return self.send_error(400, "CLI did not return the edit receipt")
             Path("/tmp/mb03-tool-receipt").write_text(call_id)
             item = {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
