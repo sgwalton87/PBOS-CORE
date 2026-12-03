@@ -92,8 +92,13 @@ export class GcsRemoteDispatchJournal {
     }
 
     async reserve(binding: RemoteWorkerBinding, signal: AbortSignal): Promise<void> {
+        if (this.bucket === storagePolicy.rehearsalJournalBucket) throw Error("REHEARSAL_JOURNAL_BINDING_REQUIRED");
         const { mission } = binding;
-        const name = this.reservationName(mission.repository, mission.missionId);
+        await this.reserveObject(this.reservationName(mission.repository, mission.missionId), binding, signal);
+    }
+
+    private async reserveObject(name: string, binding: RemoteWorkerBinding, signal: AbortSignal): Promise<void> {
+        const { mission } = binding;
         const response = await this.createOnly(name, {
             bindingDigest: evidenceDigest(evidenceJson(binding)), sourceSha: mission.sourceSha
         }, signal);
@@ -104,9 +109,11 @@ export class GcsRemoteDispatchJournal {
 
     forRehearsal(): Pick<GcsRemoteDispatchJournal, "reserve"> {
         if (this.bucket !== storagePolicy.rehearsalJournalBucket) throw Error("REHEARSAL_JOURNAL_BUCKET");
-        return { reserve: (binding, signal) => {
-            if (!isPlaybookRehearsalScope(binding.mission)) throw Error("REHEARSAL_JOURNAL_BINDING");
-            return this.reserve(binding, signal);
+        return { reserve: async (binding, signal) => {
+            const { mission } = binding;
+            if (mission.environment !== "DISPOSABLE" || !isPlaybookRehearsalScope(mission)) throw Error("REHEARSAL_JOURNAL_BINDING");
+            const name = "pbos-dispatch/rehearsals/" + mission.attemptId;
+            await this.reserveObject(name, binding, signal);
         } };
     }
 

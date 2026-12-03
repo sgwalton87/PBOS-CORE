@@ -14,6 +14,7 @@ import { HttpsModelLeaseIssuer } from "../remote-model-credential";
 import { verifyProvision, verifyRemoteDisposal, verifyRemoteReturn } from "../trusted-remote-worker";
 import type { RemoteWorkerBinding } from "../trusted-remote-worker";
 import { probeVercelWorkerBoot, probeVercelCanary, VercelCanaryProvider } from "../vercel-remote-provider";
+import storagePolicy from "../../genesis-state/mb03-storage-routes.json";
 
 const sha = "a".repeat(40);
 const modelOrigin = "https://model.example.test";
@@ -377,6 +378,24 @@ describe("independent replay anchor and narrow model leases", () => {
         await expect(lookup()).rejects.toThrow("RECOVERY_DISPATCH_RESERVED");
         await expect(restored.reserve({ ...input, authorityId: randomUUID(), fence: randomUUID() }, signal)).rejects.toThrow(/already reserved/);
         expect(bucket.objects.size).toBe(1);
+    });
+
+    it("reserves each rehearsal nonce once across controllers", async () => {
+        const bucket = fixtureDispatchBucket(undefined, storagePolicy.rehearsalJournalBucket);
+        const original = makeBinding();
+        const withAttempt = (attemptId: string): RemoteWorkerBinding => ({ ...original, fence: randomUUID(),
+            mission: createRemotePlaybookMission(sha, "fixture-worker", "mb03-rehearsal-" + attemptId, attemptId,
+                { missionId: "MB03-MISSION-001", before: "reviewed input", after: "fixture output" }) });
+        const first = withAttempt(randomUUID());
+        const second = withAttempt(randomUUID());
+        const signal = new AbortController().signal;
+        await expect(bucket.open().reserve(first, signal)).rejects.toThrow("REHEARSAL_JOURNAL_BINDING_REQUIRED");
+        expect(() => fixtureDispatchBucket().open().forRehearsal()).toThrow("REHEARSAL_JOURNAL_BUCKET");
+        await expect(bucket.open().forRehearsal().reserve(original, signal)).rejects.toThrow("REHEARSAL_JOURNAL_BINDING");
+        await bucket.open().forRehearsal().reserve(first, signal);
+        await expect(bucket.open().forRehearsal().reserve(withAttempt(first.mission.attemptId), signal)).rejects.toThrow(/already reserved/);
+        await bucket.open().forRehearsal().reserve(second, signal);
+        expect([...bucket.objects.keys()]).toEqual([first, second].map(input => "pbos-dispatch/rehearsals/" + input.mission.attemptId));
     });
 
     it("issues bounded fence credentials, rejects wrong routes and model and aborts a request on revocation", async () => {
