@@ -46,6 +46,57 @@ def describe(kind, name):
         raise HandoffError(f"Cannot read staging {kind} {name}") from None
 
 
+def storage_bindings(task):
+    container, = task["containers"]
+    result = {}
+    for key, path in (("stateDestination", "/var/lib/pbos-missions"), ("evidenceDestination", "/var/lib/pbos-evidence")):
+        mounts = [m for m in container.get("volumeMounts", []) if m["mountPath"] == path]
+        require(len(mounts) == 1, f"Missing or duplicate {key} mount")
+        volumes = [v.get("csi", {}) for v in task["volumes"] if v["name"] == mounts[0]["name"]]
+        require(len(volumes) == 1 and volumes[0].get("driver") == "gcsfuse.run.googleapis.com",
+                f"Unexpected {key} volume")
+        attributes = volumes[0]["volumeAttributes"]
+        bucket = attributes["bucketName"]
+        require(re.fullmatch(r"[a-z0-9][a-z0-9.-]+[a-z0-9]", bucket), f"Invalid {key} bucket")
+        options = attributes.get("mountOptions", "").split(",")
+        prefixes = [item[len("only-dir="):] for item in options if item.startswith("only-dir=")]
+        require(len(prefixes) <= 1 and all(re.fullmatch(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", v) for v in prefixes),
+                f"Ambiguous {key} mount prefix")
+        result[key] = "gs://" + bucket + ("/" + prefixes[0] if prefixes else "")
+    journal = [e.get("value") for e in container["env"] if e["name"] == "PBOS_DISPATCH_JOURNAL_BUCKET"]
+    require(len(journal) == 1 and isinstance(journal[0], str) and re.fullmatch(r"[a-z0-9][a-z0-9.-]+[a-z0-9]", journal[0]),
+            "Missing or ambiguous dispatch journal bucket")
+    result["dispatchJournal"] = "gs://" + journal[0]
+    return result
+
+
+def verify_isolated_storage(planned, observed):
+    for name, dest in observed.items():
+        for protected in planned.values():
+            require(dest != protected and not dest.startswith(protected + "/") and not protected.startswith(dest + "/"),
+                    f"Disposable {name} overlaps protected storage")
+
+
+def inspect_deployed_storage(name, read=describe):
+    require(isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9-]*", name) and name != JOB,
+            "Expected a separate disposable staging job")
+    def get(job_name):
+        obj = read("jobs", job_name)
+        meta, status = obj["metadata"], obj["status"]
+        require(meta["name"] == job_name and meta["namespace"] == "211508256780" and
+                meta["labels"]["cloud.googleapis.com/location"] == REGION and
+                str(status["observedGeneration"]) == str(meta["generation"]) and
+                [c["status"] for c in status["conditions"] if c["type"] == "Ready"] == ["True"],
+                "Storage inspection requires the current ready staging job")
+        return meta["uid"], str(meta["generation"]), storage_bindings(obj["spec"]["template"]["spec"]["template"]["spec"])
+    signed_uid, _, planned = get(JOB)
+    uid, generation, observed = get(name)
+    require(signed_uid != uid, "Rehearsal storage inspection found the signed job")
+    verify_isolated_storage(planned, observed)
+    return {"status": "MOUNT_AND_JOURNAL_BINDINGS_VERIFIED", "job": name, "uid": uid,
+            "generation": generation, "bindings": observed}
+
+
 def deployment(read=describe):
     job = read("jobs", JOB)
     service = read("services", BROKER)
@@ -75,7 +126,7 @@ def deployment(read=describe):
                          if mounts[volume["name"]] + "/" + item["path"] == upstream]
     model, = [e["value"] for e in broker_container["env"] if e["name"] == "PBOS_WORKER_MODEL"]
     require(model == env["PBOS_WORKER_MODEL"], "Deployed worker and broker select different models")
-    return {"controllerImage": container["image"], "workerImage": env["PBOS_PLAYBOOK_IMAGE"],
+    return {"storageBindings": storage_bindings(task), "controllerImage": container["image"], "workerImage": env["PBOS_PLAYBOOK_IMAGE"],
             "codexBinary": env["PBOS_CODEX_BINARY_SHA256"], "controllerIdentity": task["serviceAccountName"],
             "brokerIdentity": broker["serviceAccountName"], "upstreamVersion": upstream_version, "model": model,
             "modelOrigin": env["PBOS_MODEL_ORIGIN"], "sandboxProject": env["PBOS_VERCEL_SANDBOX_PROJECT_ID"],
@@ -177,6 +228,13 @@ def verify_execution(receipt, read=describe_execution):
     contract = receipt["observedContract"]
     task = spec["template"]["spec"]
     container, = task["containers"]
+    planned_storage = receipt["plannedDeployment"]["storageBindings"]
+    observed_storage = storage_bindings(task)
+    verify_isolated_storage(planned_storage, observed_storage)
+    for key in ("stateDestination", "evidenceDestination"):
+        require(planned_storage[key] == receipt["missionContract"][key] and observed_storage[key] == contract[key],
+                f"Rehearsal receipt differs from Cloud Run mount: {key}")
+    require(receipt["executionStorageBindings"] == observed_storage, "Attested disposable storage bindings differ")
     require(task["serviceAccountName"] == contract["controllerIdentity"], "Executed controller identity changed")
     require(digest({"command": container["command"], "args": container["args"]}) == contract["controllerEntrypoint"],
             "Executed controller command or arguments changed")
@@ -300,12 +358,19 @@ def require_passing_rehearsal():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Read-only discovery of CI for an existing disposable worker result")
-    parser.add_argument("--execution", required=True)
-    parser.add_argument("--worker-sha256", required=True)
-    parser.add_argument("--writer-bot-id", required=True, type=int)
+    commands = parser.add_subparsers(dest="operation", required=True)
+    inspect = commands.add_parser("inspect-ci", help="Locate the CI run for an existing reviewed disposable draft")
+    inspect.add_argument("--execution", required=True)
+    inspect.add_argument("--worker-sha256", required=True)
+    inspect.add_argument("--writer-bot-id", required=True, type=int)
+    storage = commands.add_parser("inspect-storage", help="Compare deployed GCS mounts and journal before running a rehearsal")
+    storage.add_argument("--job", required=True)
     args = parser.parse_args()
     try:
-        print(json.dumps(inspect_fixture_ci(args.execution, args.worker_sha256, args.writer_bot_id)))
+        if args.operation == "inspect-storage":
+            print(json.dumps(inspect_deployed_storage(args.job)))
+        else:
+            print(json.dumps(inspect_fixture_ci(args.execution, args.worker_sha256, args.writer_bot_id)))
     except HandoffError as exc:
         parser.exit(1, f"Inspection held: {exc}\n")
     except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):

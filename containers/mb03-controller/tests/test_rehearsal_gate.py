@@ -181,13 +181,52 @@ class RehearsalGateTest(unittest.TestCase):
         labels = {"cloud.googleapis.com/location": "us-west1", "run.googleapis.com/job": "fixture",
                   "run.googleapis.com/jobUid": "rehearsal-uid", "run.googleapis.com/jobGeneration": "2"}
         task = {"serviceAccountName": "fixture", "maxRetries": 0, "containers": [container]}
+        container["volumeMounts"] = [{"name":"state","mountPath":"/var/lib/pbos-missions"},
+                                     {"name":"evidence","mountPath":"/var/lib/pbos-evidence"}]
+        container["env"].append({"name":"PBOS_DISPATCH_JOURNAL_BUCKET","value":"test-journal"})
+        task["volumes"] = [{"name": name, "csi": {"driver": "gcsfuse.run.googleapis.com", "volumeAttributes":
+            {"bucketName": "runner-data", "mountOptions": "only-dir=test/" + name + ",uid=1000"}}}
+            for name in ("state", "evidence")]
+        observed = gate.storage_bindings(task)
+        planned = {"stateDestination":"gs://runner-data/synthetic", "evidenceDestination":"gs://runner-data/synthetic/evidence",
+                   "dispatchJournal":"gs://mission-journal"}
+        receipt["executionStorageBindings"] = observed
+        receipt["plannedDeployment"]["storageBindings"] = planned
+        for key in ("stateDestination", "evidenceDestination"):
+            receipt["missionContract"][key] = planned[key]
+            receipt["observedContract"][key] = observed[key]
         status = {"succeededCount": 1, "conditions": [{"type": "Completed", "status": "True"}],
                   "startTime": "2026-12-02T23:58:30Z", "completionTime": "2026-12-02T23:59:00Z"}
         execution = {"kind":"Execution", "metadata":{"name": "fixture-abc", "namespace":"211508256780",
                      "uid":"exec-uid", "labels":labels}, "spec": {"parallelism":1, "taskCount":1, "template":{"spec":task}}, "status":status}
+        def job(name, runtime_task):
+            return {"metadata":{"uid":name + "-uid","name":name,"namespace":"211508256780","generation":"3",
+                    "labels":{"cloud.googleapis.com/location":gate.REGION}}, "status":{"observedGeneration":3,
+                    "conditions":[{"type":"Ready","status":"True"}]},
+                    "spec":{"template":{"spec":{"template":{"spec":runtime_task}}}}}
+        protected = copy.deepcopy(task)
+        protected["containers"][0]["env"][-1]["value"] = "mission-journal"
+        for volume in protected["volumes"]:
+            volume["csi"]["volumeAttributes"]["mountOptions"] = "only-dir=synthetic/" + volume["name"]
+        get = lambda kind, name: job(name, protected if name == gate.JOB else task)
+        bindings = gate.inspect_deployed_storage("fixture", get)
+        self.assertEqual(bindings["bindings"], observed)
+        with self.assertRaisesRegex(gate.HandoffError, "overlaps"):
+            gate.inspect_deployed_storage("fixture", lambda _kind, name: job(name, protected))
+        with self.assertRaisesRegex(gate.HandoffError, "separate disposable"):
+            gate.inspect_deployed_storage(gate.JOB, Mock(side_effect=AssertionError("unexpected GET")))
         lookup = Mock(return_value=execution)
         gate.verify_execution(receipt, lookup)
         lookup.assert_called_once_with("fixture-abc")
+        for prefix in ("only-dir=synthetic", "only-dir=synthetic/evidence/child", "", "only-dir=a,only-dir=b"):
+            with self.subTest(prefix=prefix), patch.dict(task["volumes"][0]["csi"]["volumeAttributes"], mountOptions=prefix), \
+                    self.assertRaisesRegex(gate.HandoffError, "overlaps|Ambiguous"):
+                gate.verify_execution(receipt, lookup)
+        with patch.dict(container["env"][-1], value="mission-journal"), self.assertRaisesRegex(gate.HandoffError, "overlaps"):
+            gate.verify_execution(receipt, lookup)
+        with patch.dict(receipt["observedContract"], evidenceDestination="gs://another/prefix"), \
+                self.assertRaisesRegex(gate.HandoffError, "differs from Cloud Run mount"):
+            gate.verify_execution(receipt, lookup)
         for obj, change, error in ((execution["metadata"], {"uid":"another"}, "UID"),
                 (labels, {"run.googleapis.com/job": "pbos-mb03-playbook-readiness"}, "resource"),
                 (receipt["plannedDeployment"], {"jobUid":"rehearsal-uid"}, "resource"),
