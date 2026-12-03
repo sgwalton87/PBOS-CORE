@@ -3,18 +3,52 @@
  * No merge, workflow dispatch, or arbitrary repository writes are exposed.
  */
 import type { FencedPrInput, GithubDraftReference, GitHubPrApi } from "./fenced-playbook-pr-executor";
+import { createFencedRehearsalPr, rehearsalBase, rehearsalRepository } from "./fenced-playbook-pr-executor";
+import type { HostedExecutionLease } from "./hosted-approved-mission";
 type Json = Record<string,unknown>;
 export class GitHubAppPlaybookPrApi implements GitHubPrApi {
+  private repository: FencedPrInput["repository"] = "sgwalton87/playbook-platform";
+  private rehearsalDraft?: { body: string; writerBotId: number };
   constructor(private readonly token: string, private readonly request: typeof fetch = fetch) {
     if (!token.trim()) throw new Error("Missing GitHub App installation token.");
   }
   /** The protected binding contains the provider's token issuance response. Keep it out of logs.
    * Confirm live installation repository selection before the controller touches the interrupted state. */
   static async fromRecoveryWriterGrant(raw: string, requiredUntil: string, request: typeof fetch = fetch) {
+    return this.fromGrant(raw, requiredUntil, "sgwalton87/playbook-platform", 1273877600, request);
+  }
+
+  /** The fixture client is never returned. This operation accepts only the reviewed test bytes.
+   * A subsequent call may adopt a draft only for the same recorded execution and worker receipt. */
+  static async publishRehearsalOutput(raw: string, requiredUntil: string, lease: HostedExecutionLease,
+    current: (lease: HostedExecutionLease) => Promise<boolean>, output: {
+      content: string; execution: string; workerEvidenceSha256: string; writerBotId: number;
+    }, operation: "publish" | "reconcile", request: typeof fetch = fetch) {
+    if ((operation !== "publish" && operation !== "reconcile") ||
+        !Number.isSafeInteger(output.writerBotId) || output.writerBotId < 1 ||
+        !/^projects\/(?:pbos-genesis-staging|211508256780)\/locations\/us-west1\/jobs\/([a-z][a-z0-9-]+)\/executions\/\1-[a-z0-9]+$/.test(output.execution) ||
+        output.execution.includes("/jobs/pbos-mb03-playbook-codex/") || !/^[0-9a-f]{64}$/.test(output.workerEvidenceSha256)) {
+      throw Error("Disposable publication evidence identity invalid.");
+    }
+    const client = await this.fromGrant(raw, requiredUntil, rehearsalRepository, 1481857849, request);
+    const body = `Disposable rehearsal execution ${output.execution}\nWorker evidence SHA-256 ${output.workerEvidenceSha256}`;
+    client.rehearsalDraft = { body, writerBotId: output.writerBotId };
+    const guard = async (fence: HostedExecutionLease) => await current(fence) && Date.now() < Date.parse(requiredUntil);
+    const draft = await createFencedRehearsalPr(client, lease, guard, {
+      repository: rehearsalRepository, baseSha: rehearsalBase, missionId: "MB03-MISSION-001",
+      branch: "pbos/mission-MB03-MISSION-001", path: "docs/pbos-missions/MB03-MISSION-001.md",
+      content: output.content, title: "Review disposable Mission 001 edit", body
+    }, operation);
+    if (!await guard(lease)) throw Error("Disposable publication authority expired or lost; reconcile the draft.");
+    return draft;
+  }
+
+  private static async fromGrant(raw: string, requiredUntil: string, repository: FencedPrInput["repository"],
+    repositoryId: number, request: typeof fetch) {
     if (!raw || Buffer.byteLength(raw) > 65536) throw Error("RECOVERY_WRITER_GRANT");
     let grant;
     try { grant = JSON.parse(raw); } catch { throw Error("RECOVERY_WRITER_GRANT"); }
-    const repo = (r: Json) => r?.id === 1273877600 && r.full_name === "sgwalton87/playbook-platform";
+    const repo = (r: Json) => r?.id === repositoryId && r.full_name === repository;
     const until = Date.parse(requiredUntil);
     const expiry = Date.parse(grant?.expires_at);
     const permissions = grant?.permissions;
@@ -24,6 +58,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
         Object.keys(permissions).length !== 3 || !Array.isArray(grant.repositories) ||
         grant.repositories.length !== 1 || !repo(grant.repositories[0])) throw Error("RECOVERY_WRITER_GRANT");
     const client = new GitHubAppPlaybookPrApi(grant.token, request);
+    client.repository = repository;
     const live = await client.api("GET", "/installation/repositories?per_page=2");
     if (live.total_count !== 1 || !Array.isArray(live.repositories) ||
         live.repositories.length !== 1 || !repo(live.repositories[0])) throw Error("RECOVERY_WRITER_REPOSITORY");
@@ -42,8 +77,8 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     return response.status===204?{}:await response.json() as Json;
   }
   private repo(repository:string):string {
-    if(repository!=="sgwalton87/playbook-platform")throw new Error("GitHub App repository not allowlisted.");
-    return "/repos/sgwalton87/playbook-platform";
+    if(repository!==this.repository)throw new Error("GitHub App repository not allowlisted.");
+    return "/repos/" + this.repository;
   }
   async readPinnedProposalSource(path: string, sha: string): Promise<string> {
     if (!/^[a-f0-9]{40}$/.test(sha) ||
@@ -170,7 +205,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     if(base!=="main"||!/^pbos\/mission-[a-zA-Z0-9_-]{1,90}$/.test(branch))throw new Error("PR lookup invalid.");
     const state = /^pbos\/mission-MB03-MISSION-(001|002)$/.test(branch) ? "all" : "open";
     const response=await this.request(`https://api.github.com${this.repo(repository)}/pulls?state=${state}&head=sgwalton87%3A${encodeURIComponent(branch)}&base=main&per_page=2`,{
-      headers:{"Authorization":`Bearer ${this.token}`,"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"},signal:AbortSignal.timeout(15000)});
+      redirect:"error",headers:{"Authorization":`Bearer ${this.token}`,"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"},signal:AbortSignal.timeout(15000)});
     if(!response.ok)throw new Error(`GitHub PR lookup failed ${response.status}`);
     const list=await response.json() as Json[];
     if(!Array.isArray(list))throw new Error("Invalid GitHub PR lookup response.");
@@ -185,11 +220,16 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   }
   private validPr(j:Json, repository:string, branch:string):GithubDraftReference{
     const url=j.html_url,number=j.number;
-    if(typeof url!=="string"||!/^https:\/\/github\.com\/sgwalton87\/playbook-platform\/pull\/\d+$/.test(url)||
+    if(typeof url!=="string"||url!==`https://github.com/${this.repository}/pull/${number}`||
       typeof number!=="number"||!Number.isSafeInteger(number)||number<1)throw new Error("Untrusted GitHub PR response.");
     if (/^pbos\/mission-MB03-MISSION-(001|002)$/.test(branch)) {
       const head = j.head as Json | undefined;
       const base = j.base as Json | undefined;
+      if (this.repository === rehearsalRepository && (!this.rehearsalDraft || j.body !== this.rehearsalDraft.body ||
+          (j.user as Json | undefined)?.id !== this.rehearsalDraft.writerBotId || (j.user as Json | undefined)?.type !== "Bot" ||
+          (head?.repo as Json | undefined)?.id !== 1481857849 || (base?.repo as Json | undefined)?.id !== 1481857849)) {
+        throw Error("Disposable draft evidence or repository identity mismatch.");
+      }
       if (url !== `https://github.com/${repository}/pull/${number}` || j.state !== "open" || j.draft !== true ||
           head?.ref !== branch || typeof head.sha !== "string" || !/^[a-f0-9]{40}$/.test(head.sha) ||
           (head.repo as Json | undefined)?.full_name !== repository ||

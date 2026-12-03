@@ -30,8 +30,10 @@ export interface FencedPrResult extends GithubDraftReference {
   readonly branch: string;
   readonly fileOperation: "added" | "modified";
 }
+export const rehearsalRepository = "sgwalton87/mb03-staging-rehearsal";
+export const rehearsalBase = "9546f69fc79905f636958fd6f6d96b0a1925bd1a";
 export interface FencedPrInput {
-  readonly repository: "sgwalton87/playbook-platform";
+  readonly repository: "sgwalton87/playbook-platform" | typeof rehearsalRepository;
   readonly baseSha: string;
   readonly missionId: string;
   readonly branch: string;
@@ -47,8 +49,25 @@ export async function createFencedPlaybookPr(
   input: FencedPrInput,
   successor?: { verifyHeadTree: (head: string) => Promise<void> }
 ): Promise<FencedPrResult> {
-  if (input.repository !== "sgwalton87/playbook-platform" ||
-      !/^[a-f0-9]{40}$/i.test(input.baseSha) ||
+  if (input.repository !== "sgwalton87/playbook-platform") throw Error("Bounded Playbook PR repository invalid.");
+  return publish(api, lease, assertLease, input, successor);
+}
+
+/** Test-only destination, base, input and output. The same fenced GitHub operations
+ * run below for both destinations. Authority and evidence are supplied by the host. */
+export function createFencedRehearsalPr(api: GitHubPrApi, lease: HostedExecutionLease,
+  assertLease: (lease: HostedExecutionLease) => Promise<boolean>, input: FencedPrInput, operation: "publish" | "reconcile") {
+  if ((operation !== "publish" && operation !== "reconcile") || input.repository !== rehearsalRepository || input.baseSha !== rehearsalBase ||
+      input.missionId !== "MB03-MISSION-001" || input.content !== "# Disposable MB-03 worker edit verified\n") {
+    throw Error("Disposable rehearsal publication scope mismatch.");
+  }
+  return publish(api, lease, assertLease, input, undefined, operation === "reconcile");
+}
+
+async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
+  assertLease: (lease: HostedExecutionLease) => Promise<boolean>, input: FencedPrInput,
+  successor?: { verifyHeadTree: (head: string) => Promise<void> }, reconcileOnly = false): Promise<FencedPrResult> {
+  if (!/^[a-f0-9]{40}$/i.test(input.baseSha) ||
       !/^[a-zA-Z0-9_-]{1,90}$/.test(input.missionId) ||
       input.branch !== `pbos/mission-${input.missionId}` ||
       !/^docs\/pbos-missions\/[a-zA-Z0-9_-]+\.md$/.test(input.path) ||
@@ -70,6 +89,9 @@ export async function createFencedPlaybookPr(
   const outputBlob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
   await fence();
   const previousBlob = tracked ? await api.getTrackedFileBlob(input.repository, base, input.path) : undefined;
+  if (input.repository === rehearsalRepository && previousBlob !== "7e046b0a3b1526a8a683eef2e3a9991c40325094") {
+    throw Error("Disposable rehearsal input blob changed.");
+  }
   if (tracked && previousBlob === outputBlob) throw new Error("Tracked mission proposes no change.");
   const verifyHead = async () => {
     const head = await api.getBranchSha(input.repository, input.branch);
@@ -90,6 +112,7 @@ export async function createFencedPlaybookPr(
     return {...existing, branch: input.branch, fileOperation: tracked ? "modified" : "added"};
   }
   await fence();
+  if (reconcileOnly) throw Error("Disposable draft absent during read-only reconciliation.");
   // An existing branch without a PR is NOT reused: unknown content could be overwritten.
   let branchExists = false;
   try { await api.getBranchSha(input.repository,input.branch); branchExists=true; }
@@ -113,7 +136,7 @@ export async function createFencedPlaybookPr(
   if (successor && verifiedHead) await successor.verifyHeadTree(verifiedHead);
   await fence();
   const pr=await api.createPullRequest(input.repository,input.branch,"main",input.title,input.body);
-  if (!/^https:\/\/github\.com\/sgwalton87\/playbook-platform\/pull\/\d+$/.test(pr.url)) {
+  if (!Number.isSafeInteger(pr.number) || pr.number < 1 || pr.url !== `https://github.com/${input.repository}/pull/${pr.number}`) {
     throw new Error("GitHub returned untrusted Playbook PR URL.");
   }
   if (tracked && (pr.headSha !== verifiedHead || pr.baseSha !== base)) throw new Error("New draft PR head differs from the verified edit.");
