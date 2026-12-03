@@ -1,6 +1,7 @@
 """One image-only rollout or one separate, owner-confirmed terminal successor. No retry."""
 import copy
 import hashlib
+from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 import writer_custodian as writer
@@ -13,7 +14,7 @@ import time
 import recovery_handoff as h
 import continuation_review as continuation
 import terminal_successor as terminal
-from writer_handoff import require, approved_step, recovery_controller_args
+from writer_handoff import HandoffError, require, approved_step, recovery_controller_args, timestamp
 
 PACKET = json.loads((h.HERE.parents[1] / "infra/mb03/mission-001-continuation-review.json").read_text())
 DECISION = "a237997d338592f635826878c3b9b7763adbaf90ca68429175e3a89f92e56ec4"
@@ -110,6 +111,58 @@ def inspect_deployed_rollout(cloud=terminal.cloud):
             "currentCount": count, "latestExecution": latest["name"], "missionAuthorized": False}
 
 
+def preview_rehearsal_image_transition(job, execution, candidate_core, candidate_digest):
+    """Bind an image-only proposal to local provider snapshots for independent review."""
+    before = checked_image(DEPLOYED_DIGEST)
+    after = checked_image(candidate_digest)
+    require(isinstance(candidate_core, str) and re.fullmatch(r"[0-9a-f]{40}", candidate_core)
+            and candidate_core != DEPLOYED_IMAGE_SOURCE and after not in (before, h.IMAGE, continuation.IMAGE),
+            "New candidate Core commit and controller image are required")
+    check_configuration(job, DEPLOYED_GENERATION, before)
+    meta, status = job["metadata"], job["status"]
+    latest, count = status["latestCreatedExecution"], status["executionCount"]
+    name, outcome = latest["name"], latest["completionStatus"]
+    require(type(count) is int and count >= EXECUTIONS
+            and re.fullmatch(re.escape(terminal.JOB) + r"-[a-z0-9]+", name)
+            and outcome in ("EXECUTION_SUCCEEDED", "EXECUTION_FAILED", "EXECUTION_CANCELLED"),
+            "Latest signed controller execution is missing or still active")
+    execution_meta, execution_status = execution["metadata"], execution["status"]
+    labels = execution_meta["labels"]
+    expected_generation = PRE_ROLLOUT_GENERATION if count == EXECUTIONS else DEPLOYED_GENERATION
+    require(execution["kind"] == "Execution" and execution_meta["name"] == name
+            and execution_meta["namespace"] == meta["namespace"]
+            and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", execution_meta["uid"])
+            and labels["run.googleapis.com/job"] == terminal.JOB and labels["run.googleapis.com/jobUid"] == meta["uid"]
+            and labels["cloud.googleapis.com/location"] == REGION
+            and labels["run.googleapis.com/jobGeneration"] == str(expected_generation),
+            "Execution export does not match the signed controller's latest execution")
+    expected_status = "True" if outcome == "EXECUTION_SUCCEEDED" else "False"
+    completed_at = execution_status.get("completionTime")
+    require(isinstance(completed_at, str) and bool(completed_at) and int(execution_status.get("runningCount", 0)) == 0
+            and [c["status"] for c in execution_status["conditions"] if c["type"] == "Completed"] == [expected_status],
+            "Latest signed controller execution has no matching terminal status")
+    timestamp(completed_at)
+    if count == EXECUTIONS:
+        check_job(job, DEPLOYED_GENERATION, before)
+        continuation.check_closed_execution(execution)
+    else:
+        require(name != continuation.EXECUTION, "Execution count advanced without a new execution identity")
+
+    desired_spec = copy.deepcopy(job["spec"])
+    h.promotion["container"](desired_spec)["image"] = after
+    plan = {
+        "schema": "pbos.mb03.rehearsal-image-transition.v1",
+        "project": terminal.PROJECT, "region": REGION, "job": terminal.JOB, "jobUid": meta["uid"],
+        "generation": DEPLOYED_GENERATION, "resourceVersion": meta["resourceVersion"],
+        "executionCount": count, "latestExecution": name, "latestExecutionUid": execution_meta["uid"],
+        "latestExecutionStatus": outcome, "latestExecutionCompletedAt": completed_at,
+        "latestExecutionSha256": checksum(execution),
+        "currentImage": before, "candidateImage": after, "candidateCore": candidate_core,
+        "currentSpecSha256": checksum(job["spec"]), "candidateSpecSha256": checksum(desired_spec),
+    }
+    return {"status": "IMAGE_TRANSITION_PREVIEW", "plan": plan, "planSha256": checksum(plan), "missionAuthorized": False}
+
+
 def rollout(request, image, mode):
     desired = checked_image(image)
     require(desired not in (h.IMAGE, continuation.IMAGE) and mode in ("--preview", "--apply"), "Successor rollout scope")
@@ -158,6 +211,19 @@ def inspect_before_signing(image, read=terminal.gh):
 
 
 def main():
+    if sys.argv[1:2] == ["--preview-rehearsal-image-transition"]:
+        args = sys.argv[2:]
+        if len(args) != 4:
+            sys.exit("Usage: --preview-rehearsal-image-transition <job.json> <execution.json> <core-sha> <image-digest>")
+        job_path, execution_path, candidate_core, candidate_digest = args
+        try:
+            job, execution = (json.loads(Path(path).read_text(encoding="utf-8")) for path in (job_path, execution_path))
+            print(json.dumps(preview_rehearsal_image_transition(job, execution, candidate_core, candidate_digest), sort_keys=True))
+        except HandoffError as error:
+            sys.exit(str(error))
+        except (KeyError, OSError, TypeError, ValueError, AttributeError):
+            sys.exit("Image transition preview requires valid local job and execution exports")
+        return
     mode, = sys.argv[1:]
     if mode == "--inspect-deployed-rollout":
         print(json.dumps(inspect_deployed_rollout()))

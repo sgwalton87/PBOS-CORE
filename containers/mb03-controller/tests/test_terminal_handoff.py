@@ -1,6 +1,8 @@
 import copy
 import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -235,6 +237,82 @@ class SuccessorHandoff(unittest.TestCase):
                             (s.h.promotion["container"](current["spec"]), {"image": s.h.IMAGE})):
             with self.subTest(fields=fields), patch.dict(obj, fields), self.assertRaises(ValueError):
                 inspect([record])
+
+    def rehearsal_transition_exports(self):
+        job = copy.deepcopy(self.v1)
+        execution = failed_execution()
+        execution["kind"] = "Execution"
+        execution["metadata"].update(name=s.terminal.JOB + "-later",
+                                     uid="7d7bd458-3c37-4c8d-b346-e772af5c1b1d", namespace="211508256780")
+        execution["metadata"]["labels"]["run.googleapis.com/jobGeneration"] = "40"
+        job["status"]["latestCreatedExecution"]["name"] = execution["metadata"]["name"]
+        job["status"]["executionCount"] = 34
+        return job, execution
+
+    def test_local_transition_preview_binds_only_image_change_and_latest_execution(self):
+        job, execution = self.rehearsal_transition_exports()
+        core, candidate = "a" * 40, "sha256:" + "b" * 64
+        original = copy.deepcopy(job)
+        candidate_spec = copy.deepcopy(job["spec"])
+        s.h.promotion["container"](candidate_spec)["image"] = s.checked_image(candidate)
+        before = s.checksum(execution)
+        preview = s.preview_rehearsal_image_transition(job, execution, core, candidate)
+        plan = preview["plan"]
+        self.assertEqual(preview["status"], "IMAGE_TRANSITION_PREVIEW")
+        self.assertFalse(preview["missionAuthorized"])
+        self.assertEqual(preview["planSha256"], s.checksum(plan))
+        self.assertEqual((plan["executionCount"], plan["latestExecutionUid"], plan["latestExecutionSha256"]),
+                         (34, execution["metadata"]["uid"], before))
+        self.assertEqual((plan["generation"], plan["resourceVersion"], plan["currentImage"], plan["candidateImage"]),
+                         (40, "r", self.image, s.checked_image(candidate)))
+        self.assertEqual(plan["candidateCore"], core)
+        self.assertEqual(plan["currentSpecSha256"], s.checksum(original["spec"]))
+        self.assertEqual(plan["candidateSpecSha256"], s.checksum(candidate_spec))
+        self.assertEqual(job, original)
+        self.assertEqual(s.checksum(execution), before)
+        self.assertNotIn("PBOS_SUCCESSOR_OWNER_NONCE", json.dumps(preview))
+
+    def test_local_transition_preview_refuses_active_unrelated_or_changed_exports(self):
+        job, execution = self.rehearsal_transition_exports()
+        core, candidate = "a" * 40, "sha256:" + "b" * 64
+        for target, changes in (
+                (job["metadata"], {"generation": 41}),
+                (job["status"], {"executionCount": 32}),
+                (job["status"]["latestCreatedExecution"], {"completionStatus": "EXECUTION_RUNNING"}),
+                (job["status"]["latestCreatedExecution"], {"name": s.terminal.JOB + "-other"}),
+                (s.h.promotion["container"](job["spec"]), {"env": [{"name": "UNREVIEWED"}]}),
+                (execution["metadata"], {"namespace": "wrong-project"}),
+                (execution["metadata"]["labels"], {"run.googleapis.com/jobUid": "wrong-job"}),
+                (execution["metadata"]["labels"], {"run.googleapis.com/jobGeneration": "39"}),
+                (execution["metadata"]["labels"], {"cloud.googleapis.com/location": "us-east1"}),
+                (execution["status"], {"runningCount": 1}),
+                (execution["status"], {"conditions": [{"type": "Completed", "status": "Unknown"}]}),
+                (execution["status"], {"completionTime": ""})):
+            with self.subTest(changes=changes), patch.dict(target, changes), self.assertRaises(ValueError):
+                s.preview_rehearsal_image_transition(job, execution, core, candidate)
+        for new_core, new_image in ((core, DIGEST), (s.DEPLOYED_IMAGE_SOURCE, candidate), (core, "latest")):
+            with self.subTest(candidate=new_image), self.assertRaises(gate.HandoffError):
+                s.preview_rehearsal_image_transition(job, execution, new_core, new_image)
+
+    def test_transition_preview_cli_uses_only_local_files(self):
+        job, execution = self.rehearsal_transition_exports()
+        with tempfile.TemporaryDirectory() as directory:
+            files = [Path(directory) / name for name in ("job.json", "execution.json")]
+            for path, value in zip(files, (job, execution)):
+                path.write_text(json.dumps(value), encoding="utf-8")
+            args = [str(s.__file__), "--preview-rehearsal-image-transition", *map(str, files),
+                    "a" * 40, "sha256:" + "b" * 64]
+            with patch.object(sys, "argv", args), patch.dict(s.os.environ, clear=True), patch("builtins.print") as output, \
+                    patch.object(s.h, "request_cloud") as request, patch.object(s.terminal, "cloud") as cloud:
+                s.main()
+                request.assert_not_called()
+                cloud.assert_not_called()
+                self.assertEqual(json.loads(output.call_args.args[0])["plan"]["executionCount"], 34)
+            result = subprocess.run([sys.executable, *args[:-1], "latest"], capture_output=True,
+                                    text=True, env={}, timeout=10)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(result.stderr.strip(), "Exact controller digest required")
 
     def test_predecessor_digest_cannot_be_reused_for_the_continuation(self):
         digest = s.continuation.IMAGE.split("@")[1]
