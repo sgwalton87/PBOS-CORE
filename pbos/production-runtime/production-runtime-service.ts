@@ -913,6 +913,13 @@ export class ProductionRuntimeService {
             latestPreview: this.state.previewManifests(activeRun?.runId).at(-1) ?? this.state.previewManifests().at(-1),
             applicationPreviews: this.applicationPreviews(), applicationDeliveries: this.applicationDeliveryProofs(),
             nextMission: queue.next(items),
+            queueHolds: items.flatMap(item => {
+                if (!item.executionBlocker) return [];
+                const run = history.find(candidate => candidate.runId === item.blockedRunId &&
+                    candidate.systemId === item.systemId);
+                return [{ missionId: item.missionId, systemId: item.systemId, runId: item.blockedRunId,
+                    operatorId: run?.actorId, reason: this.redact(item.executionBlocker) }];
+            }),
             recentEvents: this.state.productionEvents(activeRun?.runId).slice(-100), health: this.health(), metrics: this.metrics(),
             generatedAt: this.now().toISOString(), sourceVersion: "PBOS-PRODUCTION-RUNTIME-1" };
     }

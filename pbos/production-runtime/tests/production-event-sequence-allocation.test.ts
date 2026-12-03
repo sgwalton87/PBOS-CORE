@@ -37,6 +37,23 @@ describe("PBOS production event sequence allocation", () => {
         expect(first.productionEvents().map(item => item.sequence)).toEqual([1, 2]);
     });
 
+    it("accepts the same stored JSON and rejects conflicting replays after reopening", () => {
+        const { first, path } = fixture();
+        const original = { ...event("once"), payload: { change: { state: "ready", count: 1 } } };
+        first.appendProductionEvent(original);
+        const reopened = new GenesisStateRepository(path);
+        reopened.appendProductionEvent({ ...original, payload: { change: { count: 1, state: "ready" } } });
+        const snapshot = readFileSync(path, "utf8");
+        for (const change of [{ commit: "changed" }, { actorId: "another-actor" }, { payload: { change: null } }]) {
+            expect(() => reopened.appendProductionEvent({ ...original, ...change })).toThrow(/conflicting.*event/i);
+            expect(readFileSync(path, "utf8")).toBe(snapshot);
+        }
+        reopened.appendProductionEvent({ ...event("late"), timestamp: "2026-11-18T00:00:00.000Z" });
+        expect(reopened.productionEvents().map(e => [e.eventId, e.sequence, e.timestamp])).toEqual([
+            ["once", 1, original.timestamp], ["late", 2, "2026-11-18T00:00:00.000Z"]
+        ]);
+    });
+
     it("preserves legacy duplicates and appends after the highest existing sequence", () => {
         const { path, first, second } = fixture();
         first.appendProductionEvent(event("a"));

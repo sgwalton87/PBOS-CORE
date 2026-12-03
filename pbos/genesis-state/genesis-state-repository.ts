@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { GovernedMissionQueue } from "../production-runtime/mission-queue";
 import { AutonomousBuildGrant } from "../autonomous-authority";
 import { GenesisBuildSession } from "../genesis-console/genesis-control-plane";
@@ -352,7 +353,15 @@ export class GenesisStateRepository {
     appendProductionEvent(event: Omit<ProductionEvent, "sequence">): void {
         this.store.update(state => {
             const events = state.productionEvents ?? [];
-            if (events.some(item => item.eventId === event.eventId)) return state;
+            const prior = events.filter(item => item.eventId === event.eventId);
+            if (prior.length) {
+                // Compare the wire representation, including optional fields omitted by JSON storage.
+                const expected = JSON.parse(JSON.stringify(event));
+                for (const { sequence: _sequence, ...stored } of prior) {
+                    if (!isDeepStrictEqual(stored, expected)) throw new Error("Conflicting replay of production event.");
+                }
+                return state;
+            }
             const lastSequence = events.reduce((maximum, item) => Math.max(maximum, item.sequence), 0);
             return { ...state, productionEvents: [...events, { ...event, sequence: lastSequence + 1 }] };
         });

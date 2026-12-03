@@ -68,6 +68,29 @@ describe("delegated autonomous build authority", () => {
         }).allowed).toBe(true);
     });
 
+    it("rejects a request received during the grant but decided after expiry", () => {
+        const authority = new BuildAuthorityService();
+        const issued = new Date(Date.now() - 120_000);
+        const grant = authority.issue({
+            systemId: "PLAYBOOK-SYSTEM-001", repository: "sgwalton87/playbook-platform",
+            branchPattern: "agent/*", mode: "DELEGATED_AUTONOMY", allowedActions: buildActions,
+            maximumRisk: "LOW", issuedBy: "operator", issuanceApprovalId: "approval", durationMinutes: 1
+        }, issued);
+        const decision = authority.authorize({ ...request(grant.grantId, "INSPECT_REPOSITORY"), requestedAt: issued });
+        expect(decision.allowed).toBe(false);
+        expect(decision.reason).toMatch(/expired/i);
+        expect(authority.audit(grant.grantId)).toHaveLength(1);
+    });
+
+    it.each([NaN, Infinity, 0, -1, Number.MAX_VALUE])("rejects unusable grant duration %s", durationMinutes => {
+        const authority = new BuildAuthorityService();
+        expect(() => authority.issue({
+            systemId: "PLAYBOOK-SYSTEM-001", repository: "sgwalton87/playbook-platform", branchPattern: "agent/*",
+            mode: "READ_ONLY", allowedActions: ["INSPECT_REPOSITORY"], maximumRisk: "LOW", issuedBy: "operator",
+            issuanceApprovalId: "approval", durationMinutes
+        })).toThrow(/duration/);
+    });
+
     it("denies expired, revoked, wrong-repository, and wrong-branch requests", () => {
         const authority = new BuildAuthorityService();
         const grant = authority.issue({

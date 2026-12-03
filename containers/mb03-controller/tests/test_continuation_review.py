@@ -78,7 +78,9 @@ class ContinuationReviewTests(unittest.TestCase):
         for change in ({"executionCount": 34}, {"latestCreatedExecution": {"name": "other"}}):
             job = {"metadata": meta, "status": {**status, **change}}
             with self.subTest(change=change), patch.object(review, "check_record"), \
-                    patch.object(review.old, "verify_terminal_state"), self.assertRaisesRegex(ValueError, "controller"):
+                    patch.object(review.old, "verify_terminal_state"), self.assertRaisesRegex(ValueError, f"expected 33 executions, latest {review.EXECUTION}; "
+                                                   f"observed {job['status']['executionCount']}, latest "
+                                                   f"{job['status']['latestCreatedExecution']['name']}"):
                 review.inspect(storage=lambda *_: json.dumps(claim).encode(), get_comment=lambda _: {},
                                gcp=lambda *_: json.dumps(job).encode(), deployed_job_check=lambda _: None)
 

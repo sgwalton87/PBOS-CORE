@@ -24,6 +24,11 @@ on:
       - package.json
   pull_request:
     paths:
+      - infra/neon/**
+      - pbos/production-runtime/neon-fenced-lease-provider.ts
+      - pbos/production-runtime/neon-fenced-mission-checkpoint.ts
+      - pbos/production-runtime/neon-mission-approval-nonce-ledger.ts
+      - tests/hosted-postgres-persistence.ts
       - infra/mb03/hosted-lease-controller.index.json
       - Dockerfile.mb03-playbook-controller
       - containers/mb03-playbook/controller-smoke.sh
@@ -108,6 +113,8 @@ jobs:
           node-version: 22
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
+      - name: Verify lease contention, checkpoint fencing and restore on isolated PostgreSQL
+        run: node --import tsx tests/hosted-postgres-persistence.ts
       - name: Verify the custodian and signer display the same continuation
         shell: bash
         env:
