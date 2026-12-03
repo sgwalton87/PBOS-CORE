@@ -347,18 +347,28 @@ async function withReadinessSandbox(input: ImageIdentity, signal: AbortSignal, a
         throw new Error(`${reason} sandbox=${sandboxName}`);
     });
     let sessionId: string | undefined;
+    let failure: Error | undefined;
     try {
         sessionId = vm.currentSession().sessionId;
         if (!sessionId || vm.persistent !== false || !matchesSandboxImage(vm.image, input.image) || vm.status !== "running") {
             throw new Error("Readiness sandbox returned an unexpected image or persistence state.");
         }
         await check(vm);
+    } catch (error) {
+        failure = error instanceof Error ? error : new Error("Worker probe failed");
     } finally {
-        const stopped = await vm.stop({ signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
-        await verifySessionStopped(stopped, sessionId,
-            `Readiness sandbox teardown was not confirmed. sandbox=${sandboxName}`,
-            id => confirmSandboxStop(api, input, sandboxName, id));
+        try {
+            const stopped = await vm.stop({ signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+            await verifySessionStopped(stopped, sessionId,
+                `Readiness sandbox teardown was not confirmed. sandbox=${sandboxName}`,
+                id => confirmSandboxStop(api, input, sandboxName, id));
+        } catch (cleanup) {
+            if (!failure) throw cleanup;
+            const detail = cleanup instanceof Error ? cleanup.message : "teardown unconfirmed";
+            throw new Error(`${failure.message}; ${detail} session=${sessionId ?? "unknown"}`);
+        }
     }
+    if (failure) throw new Error(`${failure.message} sandbox=${sandboxName} session=${sessionId ?? "unknown"} teardown=stopped`);
     return { sandboxName, sessionId, image: input.image, teardown: "stopped" } as const;
 }
 

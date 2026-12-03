@@ -300,20 +300,25 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
 
 describe("disposable live-probe routing (simulated Vercel transport)", () => {
     const before = readFileSync("pbos/production-runtime/tests/fixtures/mission-001-reviewed-input.md", "utf8");
-    it.each(["verified", "wrong bytes", "missing tool turn", "namespace denied"])("requires all evidence: %s", async outcome => {
+    it.each(["verified", "wrong bytes", "missing tool turn", "namespace denied", "command and teardown failed"])("requires all evidence: %s", async outcome => {
         const f = setup();
         f.vm.image = rehearsalWorker.image;
         const after = "# Disposable MB-03 worker edit verified\n";
         f.vm.runCommand.mockImplementation(async command => {
-            const denied = outcome === "namespace denied" && command.args?.includes("sandbox");
+            const denied = (outcome === "namespace denied" || outcome === "command and teardown failed") && command.args?.includes("sandbox");
             const output = command.cmd === "cat" ? (outcome === "missing tool turn" ? "" : "call_mb03_fixture")
                 : Buffer.from(outcome === "wrong bytes" ? "-" : after).toString("base64");
             return { exitCode: denied ? 1 : 0, stderr: async () => "bwrap: No permissions to create new namespace",
                 stdout: async () => output };
         });
+        if (outcome === "command and teardown failed") {
+            f.vm.stop.mockRejectedValueOnce(new Error("lost acknowledgment"));
+            f.api.get.mockRejectedValueOnce(new Error("readback unavailable"));
+        }
         const result = probeWorkerEdit("fixture-token", before, "fixture", f.signal, f.api as unknown as Pick<typeof Sandbox, "create" | "get">);
         if (outcome === "verified") await expect(result).resolves.toMatchObject({ image: rehearsalWorker.image, teardown: "stopped",
             outputSha256: evidenceDigest(after), verifiedChangedFiles: 1 });
+        else if (outcome === "command and teardown failed") await expect(result).rejects.toThrow(/bwrap: No permissions.*teardown.*readback-unavailable/);
         else await expect(result).rejects.toThrow(outcome === "namespace denied" ? "bwrap: No permissions" :
             outcome === "wrong bytes" ? "unexpected" : "tool turn");
         expect(f.vm.stop).toHaveBeenCalledOnce();
