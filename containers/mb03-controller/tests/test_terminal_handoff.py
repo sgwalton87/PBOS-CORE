@@ -337,6 +337,59 @@ class SuccessorHandoff(unittest.TestCase):
             container["env"][0]["value"] = s.REHEARSAL_WORKER_IMAGE
         return before, execution, after, index_bytes, preview
 
+    def generation_41_fixture(self):
+        _, execution, job, index, previous = self.reviewed_transition_fixture(update_worker=True)
+        name = s.terminal.JOB + "-gj87g"
+        execution["metadata"]["name"] = name
+        job["status"]["latestCreatedExecution"]["name"] = name
+        s.h.promotion["container"](job["spec"])["image"] = s.checked_image(s.REHEARSAL_CONTROLLER_DIGEST)
+        self.enterContext(patch.object(s, "REHEARSAL_SPEC_SHA", s.checksum(job["spec"])))
+        self.enterContext(patch.object(s, "REHEARSAL_EXECUTION_SHA", s.checksum(execution)))
+        digest = previous["plan"]["candidateImage"].split("@")[1]
+        return job, execution, index, digest
+
+    def test_generation_41_refresh_preserves_worker_and_execution_even_after_lost_replace_response(self):
+        job, execution, index, digest = self.generation_41_fixture()
+        preview = s.preview_rehearsal_image_transition(job, execution, "a" * 40, digest)
+        sha = preview["planSha256"]
+        self.assertEqual(preview["plan"]["schema"], s.REFRESH_SCHEMA)
+        parity = s.prospective_rehearsal_image_parity(preview, sha, job, execution, index)
+        self.assertEqual(parity["status"], "REHEARSAL_IMAGE_PINS_MATCH_PROPOSAL")
+
+        after = copy.deepcopy(job)
+        after["metadata"].update(generation=42, resourceVersion="new-revision")
+        after["status"]["observedGeneration"] = 42
+        s.h.promotion["container"](after["spec"])["image"] = s.checked_image(digest)
+        provider = Mock(side_effect=[job, execution, {"spec": after["spec"]}, OSError("response lost"), after])
+        report = s.rollout_reviewed_rehearsal_transition(provider, "--apply", preview, sha, index, pause=self.fail)
+        endpoint = s.h.promotion["ENDPOINT"]
+        execution_path = endpoint.rsplit("/jobs/", 1)[0] + "/executions/" + execution["metadata"]["name"]
+        self.assertEqual([call.args[:2] for call in provider.call_args_list],
+                         [("GET", endpoint), ("GET", execution_path), ("PUT", endpoint + "?dryRun=all"),
+                          ("PUT", endpoint), ("GET", endpoint)])
+        for call in provider.call_args_list[2:4]:
+            self.assertEqual(call.args[2]["spec"], after["spec"])
+            self.assertEqual(call.args[2]["metadata"]["resourceVersion"], job["metadata"]["resourceVersion"])
+        self.assertEqual((report["generation"], report["executionCount"], report["missionAuthorized"]), (42, 34, False))
+        with self.assertRaises(ValueError):
+            s.preview_rehearsal_image_transition(after, execution, "a" * 40, digest)
+
+    def test_generation_41_refresh_rejects_changed_baseline_execution_or_candidate(self):
+        job, execution, _, digest = self.generation_41_fixture()
+        for mapping, change in (
+                (s.worker_image_pin(job["spec"]), {"value": "different-worker"}),
+                (job["status"], {"executionCount": 35}),
+                (job["status"]["latestCreatedExecution"], {"name": s.terminal.JOB + "-other"}),
+                (job["metadata"]["labels"], {"cloud.googleapis.com/location": "us-central1"}),
+                (execution["status"], {"extra": "changed"})):
+            with self.subTest(change=change), patch.dict(mapping, change), self.assertRaises(ValueError):
+                s.preview_rehearsal_image_transition(job, execution, "a" * 40, digest)
+        for core, image, worker in ((s.REHEARSAL_SOURCE, digest, False),
+                                    ("a" * 40, s.REHEARSAL_CONTROLLER_DIGEST, False),
+                                    ("a" * 40, s.DEPLOYED_DIGEST, False), ("a" * 40, digest, True)):
+            with self.subTest(core=core, image=image, worker=worker), self.assertRaises(ValueError):
+                s.preview_rehearsal_image_transition(job, execution, core, image, update_worker=worker)
+
     def test_image_only_readback_verifies_but_prospective_parity_requires_repaired_worker(self):
         before, execution, after, index_bytes, preview = self.reviewed_transition_fixture()
         sha = preview["planSha256"]

@@ -17,7 +17,7 @@ REVIEWER = 359396399
 
 
 def approval_comment(plan_sha):
-    return f"I approve the MB-03 staging controller and worker image rollout for plan {plan_sha}."
+    return f"I approve the MB-03 staging generation-41 controller-only rollout for plan {plan_sha}."
 
 
 def check_run_scope(run_id, core, reviewed_plan_sha=None, api=gh_json):
@@ -48,7 +48,8 @@ def run(mode, run_id, core, digest, reviewed_sha, index, *, api=gh_json, request
     approval = reviewed_sha if apply else None
     check_run_scope(run_id, core, approval, api)
     before, execution = transition.read_rehearsal_transition_baseline(request)
-    preview = transition.preview_rehearsal_image_transition(before, execution, core, digest, update_worker=True)
+    preview = transition.preview_rehearsal_image_transition(before, execution, core, digest)
+    require(preview["plan"]["schema"] == transition.REFRESH_SCHEMA, "Expected the generation-41 controller-only plan")
     if not apply:
         outcome = transition.prospective_rehearsal_image_parity(preview, preview["planSha256"], before, execution, index)
         require(outcome["status"] == "REHEARSAL_IMAGE_PINS_MATCH_PROPOSAL", "The proposal does not pin the reviewed worker")
@@ -65,7 +66,7 @@ def run(mode, run_id, core, digest, reviewed_sha, index, *, api=gh_json, request
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Preview or apply a protected staging two-image controller rollout")
+    parser = argparse.ArgumentParser(description="Preview or apply a protected staging controller-only rollout from generation 41")
     parser.add_argument("--mode", choices=("plan", "apply"), required=True)
     parser.add_argument("--core", required=True)
     parser.add_argument("--candidate-digest", required=True)

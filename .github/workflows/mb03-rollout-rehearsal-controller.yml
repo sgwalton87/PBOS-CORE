@@ -38,7 +38,7 @@ jobs:
       - run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_terminal_handoff.py
 
   staging-rollout:
-    name: Preview or roll out the two pinned images (no job execution)
+    name: Preview or update the generation-41 controller image (no job execution)
     needs: verify
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'sgwalton87/PBOS-CORE' &&
