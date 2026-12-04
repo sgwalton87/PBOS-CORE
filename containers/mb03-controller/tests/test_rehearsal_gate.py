@@ -709,9 +709,48 @@ class RehearsalGateTest(unittest.TestCase):
         with patch.object(gate, "load_packet", return_value=packet), \
                 patch.object(gate, "gh_json", side_effect=[review, dict(review, body="Withdrawn")]), \
                 patch.object(gate, "deployment", return_value=self.pins), patch.object(gate.time, "time_ns", return_value=int(self.now) * 10**9), \
-                patch.object(gate, "verify_execution"), patch.object(gate, "verify_github"), \
+                patch.object(gate, "verify_execution"), patch.object(gate, "verify_github"), patch.object(gate, "check_credential_controls"), \
                 self.assertRaisesRegex(gate.HandoffError, "Independent review"):
             gate.require_passing_rehearsal("--terminal-successor")
+
+    def test_pre_signing_rechecks_numbered_version_states_after_github_verification(self):
+        self.pins["upstreamVersion"] = "3"
+        packet = {"receipt": self.receipt, "reviewComment": 12}
+        review = {"id": 12, "user": {"id": gate.REVIEWER}, "issue_url": gate.ISSUE,
+                  "body": "Independently verified MB-03 rehearsal PASS " + gate.digest(self.receipt)}
+        prefix = "projects/" + gate.STAGING_PROJECT_NUMBER + "/secrets/"
+        upstream, admin, writer, sandbox = [prefix + suffix for suffix in (
+            "mb03-model-upstream-api-key/versions/3", gate.BROKER_ADMIN_SECRET + "/versions/1",
+            "fixture-rehearsal-writer/versions/4", "fixture-rehearsal-vercel/versions/2")]
+        good = {upstream: "ENABLED", admin: "ENABLED", writer: "DISABLED", sandbox: "DESTROYED"}
+        for target, changed, reason in (
+                (writer, "ENABLED", "fixture-rehearsal-writer"), (upstream, "DISABLED", "mb03-model-upstream"),
+                (admin, "DESTROYED", gate.BROKER_ADMIN_SECRET), (sandbox, "DISABLED", "fixture-rehearsal-vercel"),
+                (upstream, "swap", "identity"), (writer, "unavailable", "unavailable"),
+                (writer, "DESTROYED", None), (writer, "DISABLED", None)):
+            current = dict(good)
+            def metadata(argv, **kwargs):
+                self.assertEqual(argv[:4], ["gcloud", "secrets", "versions", "describe"])
+                self.assertIn("--project=" + gate.PROJECT, argv)
+                self.assertIn("--format=json(name,state)", argv)
+                secret, = [arg[len("--secret="):] for arg in argv if arg.startswith("--secret=")]
+                resource = prefix + secret + "/versions/" + argv[4]
+                state = current[resource]
+                if state == "unavailable":
+                    raise subprocess.TimeoutExpired(argv, 15)
+                return json.dumps({"name": writer if state == "swap" else resource,
+                                   "state": "ENABLED" if state == "swap" else state}).encode()
+            with self.subTest(target=target, changed=changed), patch.object(gate, "load_packet", return_value=packet), \
+                    patch.object(gate, "gh_json", return_value=review), patch.object(gate, "deployment", return_value=self.pins), \
+                    patch.object(gate.time, "time_ns", return_value=int(self.now) * 10**9), patch.object(gate, "verify_execution"), \
+                    patch.object(gate, "verify_github", side_effect=lambda _: current.update({target: changed})), \
+                    patch.object(gate.subprocess, "check_output", side_effect=metadata) as reads:
+                if reason:
+                    with self.assertRaisesRegex(gate.HandoffError, reason):
+                        gate.require_passing_rehearsal("--terminal-successor")
+                else:
+                    gate.require_passing_rehearsal("--terminal-successor")
+                    self.assertEqual(reads.call_count, 4)
 
     def test_pin_change_during_github_readback_blocks_signature(self):
         packet = {"receipt": self.receipt, "reviewComment": 12}
@@ -724,7 +763,7 @@ class RehearsalGateTest(unittest.TestCase):
 
         with patch.object(gate, "load_packet", return_value=packet), patch.object(gate, "gh_json", return_value=review), \
                 patch.object(gate, "deployment", side_effect=lambda mode: dict(current)), patch.object(gate.time, "time_ns", return_value=int(self.now) * 10**9), \
-                patch.object(gate, "verify_execution"), patch.object(gate, "verify_github", side_effect=read_github), self.assertRaisesRegex(gate.HandoffError, "jobGeneration"):
+                patch.object(gate, "check_credential_controls"), patch.object(gate, "verify_execution"), patch.object(gate, "verify_github", side_effect=read_github), self.assertRaisesRegex(gate.HandoffError, "jobGeneration"):
             gate.require_passing_rehearsal("--terminal-successor")
 
     def test_execution_readback_binds_attempt_runtime_and_pinned_child_image(self):

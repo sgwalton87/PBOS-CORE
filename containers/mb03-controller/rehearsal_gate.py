@@ -8,6 +8,7 @@ import runpy
 import shutil
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from urllib.parse import urlencode
 from pathlib import Path
@@ -605,6 +606,37 @@ def check_secret_version_retirement(receipt):
         resources.add(version["resource"])
 
 
+def check_credential_controls(pins, retired=()):
+    """Read version metadata only. Provider authentication requires its own rehearsal evidence."""
+    expected = {staging_secret_version(f"projects/{STAGING_PROJECT_NUMBER}/secrets/{secret}/versions/{pins[field]}"): ("ENABLED",)
+                for secret, field in (("mb03-model-upstream-api-key", "upstreamVersion"),
+                                      (BROKER_ADMIN_SECRET, "brokerAdminVersion"))}
+    for item in retired:
+        resource = staging_secret_version(item["resource"])
+        require(resource not in expected and item["state"] in ("DISABLED", "DESTROYED"),
+                "Conflicting rehearsal credential version requirements")
+        expected[resource] = ("DESTROYED",) if item["state"] == "DESTROYED" else ("DISABLED", "DESTROYED")
+
+    def observe(resource):
+        secret, _, version = resource.split("/")[-3:]
+        try:
+            metadata = parse_evidence_json(subprocess.check_output(
+                ["gcloud", "secrets", "versions", "describe", version, "--secret=" + secret,
+                 "--project=" + PROJECT, "--format=json(name,state)"], timeout=20, stderr=subprocess.DEVNULL))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise HandoffError(f"Credential control metadata unavailable for {resource}") from None
+        require(isinstance(metadata, dict) and metadata.get("name") == resource,
+                f"Credential control identity mismatch for {resource}")
+        state = metadata.get("state")
+        require(state in expected[resource],
+                f"Credential control changed for {resource}: expected {' or '.join(expected[resource])}")
+        return {"name": resource, "state": state}
+
+    # Independent reads share a time budget in the protected handoff.
+    with ThreadPoolExecutor(max_workers=len(expected)) as pool:
+        return list(pool.map(observe, expected))
+
+
 def check(packet, review, current, now):
     receipt = packet["receipt"]
     require(receipt["schema"] == "pbos.mb03.disposable-rehearsal.v1" and
@@ -928,6 +960,7 @@ def require_passing_rehearsal(controller_mode):
         check(packet, gh_json(review_path), deployment(controller_mode), Decimal(time.time_ns()).scaleb(-9))
         verify_execution(packet["receipt"])
         verify_github(packet["receipt"])
+        check_credential_controls(packet["receipt"]["plannedDeployment"], packet["receipt"]["secretVersionRetirementProof"]["versions"])
         # Recheck both the serving pins and the reviewer’s decision after the provider queries.
         current = deployment(controller_mode)
         check(packet, gh_json(review_path), current, Decimal(time.time_ns()).scaleb(-9))
@@ -958,6 +991,8 @@ if __name__ == "__main__":
     inspect.add_argument("--writer-bot-id", required=True, type=int)
     storage = commands.add_parser("inspect-storage", help="Compare deployed GCS mounts and journal before running a rehearsal")
     storage.add_argument("--job", required=True)
+    controls = commands.add_parser("inspect-broker-credentials", help="Check the deployed staging broker credential version states without reading payloads")
+    controls.add_argument("--controller-mode", choices=("recover-plan-ready", "terminal-successor"), required=True)
     deployed = commands.add_parser("verify-deployment-exports", help="Check local Cloud Run controller and serving broker JSON exports")
     deployed.add_argument("--controller-mode", choices=("recover-plan-ready", "terminal-successor"), required=True)
     deployed.add_argument("--controller-job", type=Path, required=True)
@@ -978,6 +1013,12 @@ if __name__ == "__main__":
     try:
         if args.operation == "inspect-storage":
             print(json.dumps(inspect_deployed_storage(args.job)))
+        elif args.operation == "inspect-broker-credentials":
+            pins = deployment("--" + args.controller_mode)
+            versions = check_credential_controls(pins)
+            require(deployment("--" + args.controller_mode) == pins, "Staging deployment changed during credential inspection")
+            print(json.dumps({"status": "BROKER_SECRET_VERSIONS_ENABLED", "controllerGeneration": pins["jobGeneration"],
+                              "brokerRevision": pins["brokerRevision"], "versions": versions, "missionExecutionAuthorized": False}))
         elif args.operation == "verify-deployment-exports":
             print(json.dumps(verify_deployment_exports("--" + args.controller_mode, read_review_export(args.controller_job),
                 read_review_export(args.broker_service), read_review_export(args.broker_revision_export))))
