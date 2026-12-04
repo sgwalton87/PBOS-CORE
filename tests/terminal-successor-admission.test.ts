@@ -7,7 +7,7 @@ import { evidenceDigest, evidenceJson } from "../pbos/master-builder/remote-atte
 import { submitReviewedMission001Successor } from "../pbos/production-runtime/terminal-successor-admission";
 
 import { interruptedPlan } from "../pbos/production-runtime/hosted-plan-ready-inspection";
-import { verifyTerminalClaims } from "../pbos/tools/mb03-verify-terminal-delivery";
+import { verifyTerminalClaims, verifyTerminalExecutionOutcome } from "../pbos/tools/mb03-verify-terminal-delivery";
 
 const now = new Date("2026-01-01T00:00:00Z");
 const expires = new Date(now.getTime() + 15 * 60_000);
@@ -205,5 +205,26 @@ describe("independent terminal journal verification", () => {
     }
     expect(() => verify(claim, "39")).toThrow();
     expect(() => verify(claim, "41")).toThrow();
+  });
+});
+
+describe("independent terminal execution outcome", () => {
+  const completed = { type: "Completed", status: "True" };
+  const spec = { taskCount: 1, parallelism: 1, template: { spec: { maxRetries: 0 } } };
+  const status = { succeededCount: 1, conditions: [completed] };
+  it("accepts one completed task, including decimal-string provider counts", () => {
+    verifyTerminalExecutionOutcome({ spec, status });
+    verifyTerminalExecutionOutcome({ spec: { taskCount: "1", parallelism: "1", template: { spec: { maxRetries: "0" } } },
+      status: { ...status, succeededCount: "1", failedCount: "0" } });
+  });
+  it.each([{ failedCount: 1 }, { retriedCount: 1 }, { cancelledCount: 1 }, { runningCount: 1 },
+    { succeededCount: true }, { failedCount: null }, { conditions: [] },
+    { conditions: [{ type: "Completed", status: "False" }] }, { conditions: [completed, completed] }])(
+    "holds conflicting or malformed provider outcome %j", change => {
+      expect(() => verifyTerminalExecutionOutcome({ spec, status: { ...status, ...change } })).toThrow();
+    });
+  it("rejects unexpected parallelism and null retry limits", () => {
+    expect(() => verifyTerminalExecutionOutcome({ spec: { ...spec, parallelism: 2 }, status })).toThrow();
+    expect(() => verifyTerminalExecutionOutcome({ spec: { ...spec, template: { spec: { maxRetries: null } } }, status })).toThrow();
   });
 });
