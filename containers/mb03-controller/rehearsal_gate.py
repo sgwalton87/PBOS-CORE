@@ -23,7 +23,7 @@ REHEARSAL_JOB = "pbos-mb03-playbook-rehearsal"
 REHEARSAL_CONTROLLER_MODE = "--disposable-rehearsal"
 BROKER = "pbos-mb03-model-broker"
 BROKER_STREAM_EVENT = "pbos.mb03.rehearsal-broker-stream.v1"
-BROKER_STREAM_PROOF = "pbos.mb03.rehearsal-broker-proof.v1"
+BROKER_STREAM_PROOF = "pbos.mb03.rehearsal-broker-proof.v2"
 ISSUE = f"https://api.github.com/repos/{REPO}/issues/95"
 REVIEWER = 359396399
 HASH = r"[0-9a-f]{64}"
@@ -413,6 +413,8 @@ def derive_worker_archive_binding_sha256(worker_archive, result, container):
             and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z", binding["deadline"])
             and re.fullmatch(r"[a-zA-Z0-9._-]+", expected_mission["workerId"]),
             "Rehearsal worker archive binding does not match the executed worker attempt")
+    require(binding["authorityId"] == literal_env(container, "PBOS_PROVIDER_AUTHORITY_ID"),
+            "Worker archive authority differs from the executed provider authority")
     evidence_time(binding["deadline"])
     # The binding shape contains only ASCII strings and one path array, so the
     # controller's sorted canonical JSON and this verifier's digest match.
@@ -425,6 +427,23 @@ def derive_worker_archive_binding_sha256(worker_archive, result, container):
 def require_single_log_payload(entry):
     require(sum(entry.get(key) is not None for key in ("jsonPayload", "textPayload", "protoPayload")) <= 1,
             "Cloud Logging entry has multiple payload fields")
+
+
+def require_executed_writer(bot, container):
+    require(type(bot) is int and 0 < bot < 2**53 and literal_env(container, "PBOS_REHEARSAL_WRITER_BOT_ID") == str(bot),
+            "Rehearsal writer bot ID differs from the executed configuration")
+
+
+def controller_publication(result, container):
+    bot, draft = result.get("writerBotId"), result.get("draft")
+    require_executed_writer(bot, container)
+    require(isinstance(draft, dict) and type(draft.get("number")) is int and 0 < draft["number"] < 2**53
+            and draft.get("url") == f"https://github.com/{FIXTURE_REPO}/pull/{draft['number']}"
+            and draft.get("baseSha") == FIXTURE_BASE and draft.get("branch") == FIXTURE_BRANCH
+            and draft.get("fileOperation") == "modified" and isinstance(draft.get("headSha"), str)
+            and re.fullmatch(r"[a-f0-9]{40}", draft["headSha"]) and draft["headSha"] != FIXTURE_BASE,
+            "Controller result lacks the exact disposable draft publication")
+    return {"writerBotId": bot, "draftNumber": draft["number"], "draftHead": draft["headSha"]}
 
 
 def prepare_broker_stream_proof(result, execution, worker_archive, logs, revision):
@@ -452,6 +471,7 @@ def prepare_broker_stream_proof(result, execution, worker_archive, logs, revisio
     declared_binding = {key: result[key] for key in NEON_BINDING_FIELDS.intersection(result)}
     if declared_binding or neon_binding != LEGACY_NEON_BINDING:
         require(declared_binding == neon_binding, "Rehearsal controller Neon binding differs from the executed pins")
+    publication = controller_publication(result, container)
     binding_sha256 = derive_worker_archive_binding_sha256(worker_archive, result, container)
     labels = {"project_id": PROJECT, "location": REGION, "service_name": BROKER, "revision_name": revision}
     require(isinstance(logs, list) and len(logs) <= 1000, "Unexpected broker log export")
@@ -482,6 +502,7 @@ def prepare_broker_stream_proof(result, execution, worker_archive, logs, revisio
             "attemptNonce": nonce, "executionStartedAt": controller_start, "executionCompletedAt": completed,
             "seedStateSha256": seed_state,
             **({"neonBinding": neon_binding} if declared_binding else {}),
+            "publication": publication, "providerAuthorityId": literal_env(container, "PBOS_PROVIDER_AUTHORITY_ID"),
             "controllerResultSha256": digest(result), "modelBindingSha256": binding_sha256,
             "workerEvidenceSha256": result["workerEvidenceSha256"], "events": events}
 
@@ -490,7 +511,7 @@ def check_broker_stream_receipt(receipt):
     proof = receipt.get("brokerStreamProof")
     require(isinstance(proof, dict) and set(proof) - {"neonBinding"} == {"schema", "project", "region", "brokerService", "brokerRevision",
                 "execution", "executionUid", "attemptNonce", "executionStartedAt", "executionCompletedAt", "controllerResultSha256",
-                "modelBindingSha256", "workerEvidenceSha256", "seedStateSha256", "events"}
+                "modelBindingSha256", "workerEvidenceSha256", "seedStateSha256", "events", "publication", "providerAuthorityId"}
             and proof["schema"] == BROKER_STREAM_PROOF
             and (proof["project"], proof["region"], proof["brokerService"]) == (PROJECT, REGION, BROKER)
             and all(proof[key] == receipt[key] for key in ("execution", "executionUid", "attemptNonce", "executionStartedAt", "seedStateSha256"))
@@ -500,6 +521,13 @@ def check_broker_stream_receipt(receipt):
                     for key in ("controllerResultSha256", "modelBindingSha256", "seedStateSha256"))
             and digest(proof) == receipt["checks"]["brokerStream"]["evidenceSha256"],
             "Rehearsal broker stream proof is missing, changed or unrelated")
+    publication = proof["publication"]
+    require(isinstance(publication, dict) and set(publication) == {"writerBotId", "draftNumber", "draftHead"}
+            and all(exact_integer(publication[key], receipt.get(key)) and 0 < publication[key] < 2**53
+                    for key in ("writerBotId", "draftNumber"))
+            and publication["draftHead"] == receipt["draftHead"] and isinstance(proof["providerAuthorityId"], str)
+            and re.fullmatch(r"[a-zA-Z0-9._-]+", proof["providerAuthorityId"]),
+            "Reviewed draft or writer differs from the controller publication")
     if "neonBinding" in proof:
         check_rehearsal_neon_binding(proof["neonBinding"])
     require_broker_revision(proof["brokerRevision"])
@@ -806,6 +834,9 @@ def verify_execution(receipt, read=describe_execution):
     require_broker_admin_reference(container, receipt["plannedDeployment"]["brokerAdminVersion"], cloud_run_secret_aliases(obj))
     require(evidence_time(receipt["brokerStreamProof"]["executionCompletedAt"]) == evidence_time(completed),
             "Rehearsal broker stream proof differs from provider execution completion")
+    require_executed_writer(receipt.get("writerBotId"), container)
+    require(literal_env(container, "PBOS_PROVIDER_AUTHORITY_ID") == receipt["brokerStreamProof"]["providerAuthorityId"],
+            "Executed provider authority differs from the worker archive proof")
     retired = receipt["secretVersionRetirementProof"]["versions"]
     require({item["environmentVariable"]: item["resource"] for item in retired} == execution_credential_versions(obj, container),
             "Rehearsal Secret Manager retirement proof does not match the executed credential versions")
