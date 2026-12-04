@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { assertMissionQueueEntry, boundMissionId, GovernedMissionQueue } from "../production-runtime/mission-queue";
-import { AutonomousBuildGrant } from "../autonomous-authority";
+import { AutonomousBuildGrant, hasBuildGrantRevocation } from "../autonomous-authority";
 import { GenesisBuildSession } from "../genesis-console/genesis-control-plane";
 import { GenesisSystemDefinition } from "../genesis-console/system-definition";
 import { SystemBlueprint } from "../system-blueprint";
@@ -310,7 +310,14 @@ export class GenesisStateRepository {
 
     grants(): readonly AutonomousBuildGrant[] { return this.store.read().grants.map(value => revive<AutonomousBuildGrant>(value)); }
     saveGrant(grant: AutonomousBuildGrant): void {
-        this.store.update(state => ({ ...state, grants: [...state.grants.filter(item => (item as AutonomousBuildGrant).grantId !== grant.grantId), grant] }));
+        this.store.update(state => {
+            const current = state.grants.find(item => (item as AutonomousBuildGrant).grantId === grant.grantId) as AutonomousBuildGrant | undefined;
+            if (current && hasBuildGrantRevocation(current)) {
+                if (!hasBuildGrantRevocation(grant)) throw new Error("Cannot reopen a revoked build grant.");
+                return state;
+            }
+            return { ...state, grants: [...state.grants.filter(item => (item as AutonomousBuildGrant).grantId !== grant.grantId), grant] };
+        });
     }
     grant(grantId: string): AutonomousBuildGrant | undefined { return this.grants().find(grant => grant.grantId === grantId); }
 

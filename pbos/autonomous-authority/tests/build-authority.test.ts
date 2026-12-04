@@ -64,6 +64,15 @@ describe("delegated autonomous build authority", () => {
         expect(entry.decision.decidedAt.getTime()).toBe(decided);
     });
 
+    it("requires a valid revocation timestamp and meaningful reason", () => {
+        const authority = new BuildAuthorityService();
+        const grant = authority.issue(policy);
+        expect(() => authority.revoke(grant.grantId, "   ")).toThrow();
+        expect(() => authority.revoke(grant.grantId, "Operator stop", new Date(NaN))).toThrow();
+        const retired = authority.revoke(grant.grantId, "Operator stop");
+        expect(authority.revoke(grant.grantId, "Repeated request")).toEqual(retired);
+    });
+
     it("allows only observation and planning in read-only mode", () => {
         const authority = new BuildAuthorityService();
         const grant = authority.issue({

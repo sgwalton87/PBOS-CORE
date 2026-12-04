@@ -1,5 +1,5 @@
 import { randomUUID } from "crypto";
-import { AuthorityAuditRecord, AuthorityLedger, AutonomousBuildGrant, BuildGrantRegistry } from "../autonomous-authority";
+import { hasBuildGrantRevocation, AuthorityAuditRecord, AuthorityLedger, AutonomousBuildGrant, BuildGrantRegistry } from "../autonomous-authority";
 import { GenesisStateRepository } from "./genesis-state-repository";
 
 export class PersistentBuildGrantRegistry extends BuildGrantRegistry {
@@ -14,7 +14,7 @@ export class PersistentBuildGrantRegistry extends BuildGrantRegistry {
         this.state.saveGrant(grant);
     }
     override activeForSystem(systemId: string, at = new Date()): readonly AutonomousBuildGrant[] {
-        return this.state.grants().filter(grant => grant.systemId === systemId && !grant.revokedAt && grant.issuedAt <= at && grant.expiresAt > at);
+        return this.state.grants().filter(grant => grant.systemId === systemId && !hasBuildGrantRevocation(grant) && grant.issuedAt <= at && grant.expiresAt > at);
     }
 }
 
