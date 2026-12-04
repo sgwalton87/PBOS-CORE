@@ -149,8 +149,7 @@ export class BackgroundMonitor {
         let run = linkedRun;
         if (run.status === "BLOCKED") {
             if (!["READY_FOR_CERTIFICATION", "REMEDIATION_PUSHED"].includes(validation)) return;
-            const selectedMission = run.selectedMission;
-            const blockedMission = this.state.missionQueue(run.systemId).find(item => item.title === selectedMission);
+            const blockedMission = production.missionForRun(run);
             const replacementRevision = validation === "READY_FOR_CERTIFICATION"
                 ? remediation.headSha : remediation.remediationRevision;
             if (!replacementRevision || !/^[a-f0-9]{7,40}$/i.test(replacementRevision)) {
@@ -186,7 +185,7 @@ export class BackgroundMonitor {
                     throw new Error(`Validation lineage mismatch: PBOS built ${run.currentCommit}, but GitHub validated ${remediation.headSha}.`);
                 }
                 const checkNames = remediation.evidence.filter(item => item.state === "PASSED").map(item => item.name);
-                const mission = this.state.missionQueue(run.systemId).find(item => item.title === run.selectedMission);
+                const mission = production.missionForRun(run);
                 if (mission?.completionPolicy?.kind === "FUNCTIONAL_APPLICATION" && checkNames.length === 0) {
                     throw new Error("Functional completion requires at least one independent application check on the exact revision.");
                 }

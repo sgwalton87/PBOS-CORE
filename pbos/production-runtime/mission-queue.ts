@@ -1,4 +1,11 @@
-import { MissionQueueItem } from "./contracts";
+import { MissionQueueItem, ProductionRun } from "./contracts";
+
+export function boundMissionId(run: ProductionRun): string | undefined {
+    const ids = [run.selectedMissionId, run.disposableAttempt?.missionId, run.executionPlan?.missionId]
+        .filter((id): id is string => id !== undefined);
+    if (new Set(ids).size > 1) throw new Error(`Conflicting mission identities for run ${run.runId}.`);
+    return ids[0];
+}
 
 export class GovernedMissionQueue {
     reconcile(items: readonly MissionQueueItem[]): readonly MissionQueueItem[] {

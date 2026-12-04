@@ -38,6 +38,9 @@ describe("partner-ready CLI durable state", () => {
             ...overrides
         } as ProductionRun);
         const authoritative = run({});
+        expect(isUnstartedDuplicateProductionRun(run({ runId: "separate", status: "RUNNING",
+            currentCommit: "abcdef1", evidenceIds: [], selectedMissionId: "first" }),
+            run({ selectedMissionId: "second" }))).toBe(false);
         expect(isUnstartedDuplicateProductionRun(run({ runId: "duplicate", status: "RUNNING",
             currentCommit: "abcdef1", evidenceIds: [] }), authoritative)).toBe(true);
         expect(isUnstartedDuplicateProductionRun(run({ runId: "real-progress", status: "RUNNING",

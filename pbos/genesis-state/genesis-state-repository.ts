@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { GovernedMissionQueue } from "../production-runtime/mission-queue";
+import { boundMissionId, GovernedMissionQueue } from "../production-runtime/mission-queue";
 import { AutonomousBuildGrant } from "../autonomous-authority";
 import { GenesisBuildSession } from "../genesis-console/genesis-control-plane";
 import { GenesisSystemDefinition } from "../genesis-console/system-definition";
@@ -348,7 +348,17 @@ export class GenesisStateRepository {
     productionRuns(): readonly ProductionRun[] { return [...(this.store.read().productionRuns ?? [])]; }
     productionRun(runId: string): ProductionRun | undefined { return this.productionRuns().find(run => run.runId === runId); }
     saveProductionRun(run: ProductionRun): void {
-        this.store.update(state => ({ ...state, productionRuns: [...(state.productionRuns ?? []).filter(item => item.runId !== run.runId), run] }));
+        this.store.update(state => {
+            const runs = state.productionRuns ?? [];
+            const existing = runs.find(item => item.runId === run.runId);
+            const id = existing && boundMissionId(existing);
+            const supplied = boundMissionId(run);
+            if (id !== undefined && supplied !== undefined && id !== supplied) {
+                throw new Error(`Production run ${run.runId} cannot change mission identity.`);
+            }
+            const updated = id !== undefined && run.selectedMissionId === undefined ? { ...run, selectedMissionId: id } : run;
+            return { ...state, productionRuns: [...runs.filter(item => item.runId !== run.runId), updated] };
+        });
     }
     productionStages(runId?: string): readonly ProductionStage[] {
         return [...(this.store.read().productionStages ?? [])].filter(stage => !runId || stage.runId === runId);
@@ -427,7 +437,30 @@ export class GenesisStateRepository {
         return [...(this.store.read().missionQueue ?? [])].filter(item => !systemId || item.systemId === systemId);
     }
     saveMissionQueue(items: readonly MissionQueueItem[], systemId: string): void {
-        this.store.update(state => ({ ...state, missionQueue: [...(state.missionQueue ?? []).filter(item => item.systemId !== systemId), ...items] }));
+        this.store.update(state => {
+            const queue = state.missionQueue ?? [];
+            const holds = new Map<string, string>();
+            // A legacy hold can be the last record linking a run to its mission.
+            // Bind it in the same store transaction that replaces the queue.
+            for (const item of [...queue, ...items]) {
+                if (item.systemId !== systemId || !item.blockedRunId) continue;
+                const prior = holds.get(item.blockedRunId);
+                if (prior !== undefined && prior !== item.missionId) {
+                    throw new Error(`Conflicting mission holds for run ${item.blockedRunId}.`);
+                }
+                holds.set(item.blockedRunId, item.missionId);
+            }
+            const runs = state.productionRuns?.map(run => {
+                const held = holds.get(run.runId);
+                if (!held) return run;
+                const id = boundMissionId(run);
+                if (run.systemId !== systemId || (id !== undefined && id !== held)) {
+                    throw new Error(`Queue hold differs from run ${run.runId} mission identity.`);
+                }
+                return id === undefined ? { ...run, selectedMissionId: held } : run;
+            });
+            return { ...state, productionRuns: runs, missionQueue: [...queue.filter(item => item.systemId !== systemId), ...items] };
+        });
     }
     previewManifests(runId?: string): readonly PreviewManifest[] {
         return [...(this.store.read().previewManifests ?? [])].filter(item => !runId || item.runId === runId);
