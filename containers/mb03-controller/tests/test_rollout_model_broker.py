@@ -13,6 +13,7 @@ module.loader.exec_module(broker)
 class BrokerRolloutTests(unittest.TestCase):
     def setUp(self):
         self.live = json.loads((HERE / "fixtures/broker-generation-one.json").read_text())
+        self.transition = broker.INITIAL
         self.lost_response = False
         self.writes = 0
         self.serving_digest = broker.PACKAGE + "@sha256:607de14a8322795645fb7391c68cec6927409c92a53e9ddde35d50d7ef2cf1b6"
@@ -20,8 +21,8 @@ class BrokerRolloutTests(unittest.TestCase):
     def api(self, method, path, body=None):
         if method == "GET" and path == broker.SERVICE:
             return copy.deepcopy(self.live)
-        if path.endswith(broker.PREVIOUS):
-            return {"status": {"imageDigest": broker.OLD}}
+        if path.endswith(self.transition.previous_revision):
+            return {"status": {"imageDigest": self.transition.previous_runtime_image}}
         if method == "GET" and "/revisions/" in path:
             return {"metadata": {"name": path.rsplit("/", 1)[1]}, "status": {"imageDigest": self.serving_digest,
                     "conditions": [{"type": "Ready", "status": "True"}]},
@@ -32,10 +33,11 @@ class BrokerRolloutTests(unittest.TestCase):
             return copy.deepcopy(body)
         self.assertEqual(path, broker.SERVICE)
         self.writes += 1
-        self.live["metadata"]["generation"] = 2
+        generation = self.transition.generation + 1
+        self.live["metadata"]["generation"] = generation
         self.live["spec"] = copy.deepcopy(body["spec"])
-        name = broker.NAME + "-00002-example"
-        self.live["status"].update(observedGeneration=2, latestReadyRevisionName=name, latestCreatedRevisionName=name)
+        name = f"{broker.NAME}-{generation:05d}-example"
+        self.live["status"].update(observedGeneration=generation, latestReadyRevisionName=name, latestCreatedRevisionName=name)
         self.live["status"]["traffic"][0]["revisionName"] = name
         if self.lost_response:
             raise ConnectionResetError()
@@ -47,6 +49,35 @@ class BrokerRolloutTests(unittest.TestCase):
         spec["volumes"][1]["secret"]["items"][0]["key"] = "3"
         self.assertEqual(broker.manifest(self.live)["spec"], expected)
         self.assertEqual(broker.rollout(self.api)["serverPreview"], "passed")
+        self.assertEqual(self.writes, 0)
+
+    def use_generation_two(self):
+        self.transition = broker.STREAM_REFRESH
+        self.live["spec"] = broker.manifest(self.live)["spec"]
+        self.live["metadata"]["generation"] = 2
+        name = self.transition.previous_revision
+        self.live["status"].update(observedGeneration=2, latestReadyRevisionName=name, latestCreatedRevisionName=name)
+        self.live["status"]["traffic"][0]["revisionName"] = name
+        self.serving_digest = broker.PACKAGE + "@sha256:4ec4c0a68eb21b4a1ce75dd7805bb67e252ff725ff5974174461adfdfd974108"
+
+    def test_refresh_only_changes_image_and_confirms_lost_write(self):
+        self.use_generation_two()
+        expected = copy.deepcopy(self.live["spec"])
+        expected["template"]["spec"]["containers"][0]["image"] = self.transition.candidate_image
+        self.assertEqual(broker.manifest(self.live, self.transition)["spec"], expected)
+        self.lost_response = True
+        result = broker.rollout(self.api, apply=True, transition=self.transition)
+        self.assertEqual(result["generation"], 3)
+        self.assertEqual(result["servingImage"], self.serving_digest)
+        self.assertEqual(self.writes, 1)
+
+    def test_refresh_rejects_wrong_baseline_and_secret_version(self):
+        with self.assertRaisesRegex(ValueError, "generation"):
+            broker.rollout(self.api, apply=True, transition=broker.STREAM_REFRESH)
+        self.use_generation_two()
+        self.live["spec"]["template"]["spec"]["volumes"][1]["secret"]["items"][0]["key"] = "2"
+        with self.assertRaisesRegex(ValueError, "specification drift"):
+            broker.rollout(self.api, apply=True, transition=self.transition)
         self.assertEqual(self.writes, 0)
 
     def test_lost_ack_reads_existing_revision(self):
