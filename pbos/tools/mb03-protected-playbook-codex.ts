@@ -38,6 +38,7 @@ import { PLAYBOOK_REMOTE_REPOSITORY } from "../master-builder/playbook-remote-mi
 import { GcsRemoteDispatchJournal } from "../master-builder/remote-dispatch-journal";
 import { HttpsModelLeaseIssuer } from "../master-builder/remote-model-credential";
 import { GcsHostedEvidence } from "../master-builder/gcs-hosted-evidence";
+import { rehearsalDraftAckDrill } from "../production-runtime/rehearsal-draft-ack-drill";
 import { GitHubAppPlaybookPrApi } from "../production-runtime/github-app-playbook-pr-api";
 import { executeTerminalSuccessor } from "../production-runtime/hosted-terminal-successor";
 import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "../production-runtime/hosted-signed-mission-approval";
@@ -445,6 +446,10 @@ export async function runProtectedMb03PlaybookCodex(
     const startedAt = Date.now();
     const verifyOnly = mode !== false && mode !== "recover-plan-ready" && mode !== "terminal-successor" && mode !== "disposable-rehearsal";
     const rehearsalMode = mode === "disposable-rehearsal" || mode === "verify-rehearsal-bindings";
+    const ackDrill = env.PBOS_REHEARSAL_DRAFT_ACK_DRILL;
+    if (ackDrill !== undefined && (mode !== "disposable-rehearsal" || ackDrill !== "withhold-one-create-response")) {
+        throw Error("Draft acknowledgment drill requires the disposable rehearsal execution mode");
+    }
     const config = requireProtectedMb03Environment(env, verifyOnly, rehearsalMode);
     const rehearsal = rehearsalMode ? requireRehearsalSettings(config, verifyOnly) : undefined;
     const rehearsalWriter = mode === "disposable-rehearsal" ? requireRehearsalWriter(config) : undefined;
@@ -653,17 +658,19 @@ export async function runProtectedMb03PlaybookCodex(
     if (!mission) throw Error("Missing protected worker input.");
     if (rehearsal) {
         if (!rehearsalWriter || !isRehearsalFile(mission)) throw Error("REHEARSAL_SIGNED_SCOPE");
+        const drill = ackDrill ? rehearsalDraftAckDrill(fetch, rehearsalWriter.writerBotId) : undefined;
         const { sequence, draft, workerEvidenceSha256, checkpointSha256, modelBindingSha256 } = await executeHostedPlaybookCodexRehearsal(
             { ...worker, input: mission }, {
                 execution: rehearsal.execution, executionStartedAt: startedAt, ...rehearsalWriter,
                 journal: policy.dispatch, modelLeases: policy.modelLeases,
                 readEvidence: digest => trust.archive.readBytes(digest)
-            });
+            }, undefined, drill?.transport);
         return { schema: "pbos.mb03.disposable-rehearsal-result.v1", status: "REHEARSAL_DRAFT_PUBLISHED",
             execution: rehearsal.execution, executionStartedAt: new Date(startedAt).toISOString(),
             attemptNonce: rehearsal.nonce, seedStateSha256: rehearsal.seedStateSha256,
             ...rehearsal.neonEvidence,
             writerBotId: rehearsalWriter.writerBotId, draft, workerEvidenceSha256,
+            ...(drill ? {draftAckDrill: drill.evidence(draft)} : {}),
             checkpointSha256, modelBindingSha256,
             stopReason: sequence.stopReason, missionExecutionAuthorized: false, certificationGranted: false };
     }

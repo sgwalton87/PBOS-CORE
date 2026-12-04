@@ -7,7 +7,7 @@ from pathlib import Path
 
 from rehearsal_gate import (ATTEMPT_ID, HASH, PROJECT, REGION, REHEARSAL_JOB, STAGING_PROJECT_NUMBER,
                             cloud_run_secret_aliases, completed_rehearsal_execution, digest, evidence_time, exact_count,
-                            require_single_log_payload, literal_env, parse_evidence_json, read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source)
+                            rehearsal_stdout_marker, literal_env, read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source)
 from rehearsal_manifest import ARGS, COMMAND, REHEARSAL_ROLE, SERVICE_ACCOUNT
 from successor_handoff import h
 from writer_handoff import HandoffError, require
@@ -17,38 +17,10 @@ STATUS = "REHEARSAL_BINDINGS_VERIFIED"
 
 
 def readiness_stdout(logs, expected, execution_name, started, completed):
-    require(isinstance(logs, list) and len(logs) <= 1000, "Unexpected readiness log export")
-    markers = []
-    for entry in logs:
-        require(isinstance(entry, dict), "Malformed readiness log entry")
-        require_single_log_payload(entry)
-        payload = entry.get("jsonPayload")
-        if payload is None and isinstance(entry.get("textPayload"), str):
-            try:
-                payload = parse_evidence_json(entry["textPayload"])
-            except json.JSONDecodeError:
-                continue
-        if isinstance(payload, dict) and (payload.get("schema") == SCHEMA or payload.get("status") == STATUS):
-            markers.append((entry, payload))
-    require(len(markers) == 1, "Expected exactly one rehearsal readiness stdout marker")
-    entry, payload = markers[0]
-    resource, labels = entry.get("resource", {}), entry.get("labels", {})
-    require(resource.get("type") == "cloud_run_job" and all(resource.get("labels", {}).get(k) == v for k, v in
-            {"job_name": REHEARSAL_JOB, "location": REGION, "project_id": PROJECT}.items()) and
-            entry.get("logName") == f"projects/{PROJECT}/logs/run.googleapis.com%2Fstdout",
-            "Readiness marker does not come from staging job stdout")
-    for name, value in (("execution_name", execution_name), ("task_index", "0"), ("task_attempt", "0")):
-        actual = [labels[key] for key in (name, "run.googleapis.com/" + name) if key in labels]
-        require(actual and all(item == value for item in actual), "Readiness marker does not match the executed task")
-    timestamp = entry.get("timestamp")
-    require(evidence_time(started) <= evidence_time(timestamp) <= evidence_time(completed),
-            "Readiness marker is outside the Cloud Run execution window")
-    log_id = entry.get("insertId")
-    require(isinstance(log_id, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", log_id),
-            "Readiness marker has no valid Cloud Logging identifier")
+    entry, payload = rehearsal_stdout_marker(logs, SCHEMA, STATUS, execution_name, started, completed)
     require(set(payload) == set(expected) and all(type(payload[k]) is type(v) and payload[k] == v for k, v in expected.items()),
             "Readiness marker differs from the reviewed bindings")
-    return {"logInsertId": log_id, "timestamp": timestamp, "receiptSha256": digest(payload)}
+    return {"logInsertId": entry["insertId"], "timestamp": entry["timestamp"], "receiptSha256": digest(payload)}
 
 
 def verify_readiness_execution(manifest, reviewed_sha, job, execution, logs, controller_index=None):

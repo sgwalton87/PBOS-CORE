@@ -32,6 +32,7 @@ export interface FencedPrResult extends GithubDraftReference {
   readonly creationAcknowledgment?: "RECOVERED_BY_READ_BACK";
 }
 export const rehearsalRepository = "sgwalton87/mb03-staging-rehearsal";
+export const rehearsalRepositoryId = 1481857849;
 export const rehearsalBase = "9546f69fc79905f636958fd6f6d96b0a1925bd1a";
 export const rehearsalInputBlob = "7e046b0a3b1526a8a683eef2e3a9991c40325094";
 export interface FencedPrInput {

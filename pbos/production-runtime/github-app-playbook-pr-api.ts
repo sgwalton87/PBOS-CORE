@@ -6,8 +6,8 @@ import type { FencedPrInput, GithubDraftReference, GitHubPrApi } from "./fenced-
 import { createFencedRehearsalPr, rehearsalBase, rehearsalInputBlob, rehearsalRepository } from "./fenced-playbook-pr-executor";
 import { withRehearsalPublisherFence, type HostedExecutionLease, type RehearsalWorkerFence } from "./hosted-approved-mission";
 import { verifyRehearsalWorkerOutput, type RehearsalPublicationContext } from "./rehearsal-worker-output";
+import { rehearsalRepositoryId } from "./fenced-playbook-pr-executor";
 type Json = Record<string,unknown>;
-const rehearsalRepositoryId = 1481857849;
 const rehearsalBranch = "pbos/mission-MB03-MISSION-001";
 const rehearsalPath = "docs/pbos-missions/MB03-MISSION-001.md";
 export class GitHubAppPlaybookPrApi implements GitHubPrApi {
