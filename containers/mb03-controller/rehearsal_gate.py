@@ -586,7 +586,7 @@ def check(packet, review, current, now):
                 f"Missing or unrelated rehearsal evidence for {name}")
     require(re.fullmatch(HASH, receipt["lostAcknowledgmentEvidenceSha256"]),
             "Missing separate publication reconciliation evidence")
-    require(receipt["draftCount"] == 1 and receipt["changedFileCount"] == 1 and
+    require(exact_integer(receipt["draftCount"], 1) and exact_integer(receipt["changedFileCount"], 1) and
             re.fullmatch(r"[a-f0-9]{40}", receipt["draftHead"]) and receipt["checkoutSha"] == receipt["draftHead"],
             "Exact draft, changed file, or checked-out commit mismatch")
     planned, observed = receipt["missionContract"], receipt["observedContract"]
@@ -634,8 +634,12 @@ def describe_execution(name):
         raise HandoffError(f"Cannot read disposable Cloud Run execution {name}") from None
 
 
+def exact_integer(value, expected):
+    return type(value) is int and type(expected) is int and value == expected
+
+
 def exact_count(value, expected):
-    return (type(value) is int and value == expected) or (isinstance(value, str) and value == str(expected))
+    return exact_integer(value, expected) or (isinstance(value, str) and value == str(expected))
 
 
 def completed_rehearsal_execution(execution, obj):
@@ -831,19 +835,19 @@ def verify_github(receipt, api=gh_json):
             and receipt["missionContract"]["repositoryId"] == "1273877600", "GitHub rehearsal target mismatch")
     identity = (receipt["execution"], receipt["checks"]["workerEdit"]["evidenceSha256"], receipt["writerBotId"])
     published = read_fixture_draft(*identity, api)
-    require(published == (receipt["draftNumber"], head), "Disposable draft lineage changed")
+    require(exact_integer(receipt["draftNumber"], published[0]) and published[1] == head, "Disposable draft lineage changed")
     verify_fixture_workflow(head, api)
     root = f"repos/{FIXTURE_REPO}"
     endpoint = f"{root}/actions/runs/{run_id}"
     run = api(endpoint)
-    require(run["id"] == run_id and run["repository"]["id"] == FIXTURE_ID and run["event"] == "workflow_dispatch"
+    require(exact_integer(run["id"], run_id) and exact_integer(run["repository"]["id"], FIXTURE_ID) and run["event"] == "workflow_dispatch"
             and run["workflow_id"] == CI_WORKFLOW_ID and run["path"] == CI_FILE and run["head_sha"] == head
             and run["head_branch"] == FIXTURE_BRANCH and run["status"] == "completed" and run["conclusion"] == "success"
-            and type(receipt["ciRunAttempt"]) is int and receipt["ciRunAttempt"] == run["run_attempt"] > 0, "Disposable exact-head CI mismatch")
+            and exact_integer(receipt["ciRunAttempt"], run["run_attempt"]) and run["run_attempt"] > 0, "Disposable exact-head CI mismatch")
     jobs = api(f"{root}/actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs")
-    require(jobs["total_count"] == len(jobs["jobs"]) == 1 and jobs["jobs"][0]["name"] == "Verify exact disposable proposal"
+    require(exact_integer(jobs["total_count"], 1) and len(jobs["jobs"]) == 1 and jobs["jobs"][0]["name"] == "Verify exact disposable proposal"
             and jobs["jobs"][0]["conclusion"] == "success" and jobs["jobs"][0]["status"] == "completed"
-            and jobs["jobs"][0]["run_id"] == run_id and jobs["jobs"][0]["run_attempt"] == run["run_attempt"]
+            and exact_integer(jobs["jobs"][0]["run_id"], run_id) and exact_integer(jobs["jobs"][0]["run_attempt"], run["run_attempt"])
             and jobs["jobs"][0]["head_sha"] == head, "Missing exact checkout verification job")
     created, completed = run.get("created_at"), jobs["jobs"][0].get("completed_at")
     require(isinstance(created, str) and isinstance(completed, str)
@@ -851,10 +855,10 @@ def verify_github(receipt, api=gh_json):
             "Disposable exact-head CI is outside the rehearsal receipt window")
     fields = ("id", "head_sha", "run_attempt", "status", "conclusion", "created_at")
     discovered = find_fixture_ci(head, api)
-    require(discovered is not None and all(discovered.get(k) == run[k] for k in fields),
+    require(discovered is not None and all(type(discovered.get(k)) is type(run[k]) and discovered[k] == run[k] for k in fields),
             "Reviewed CI attempt differs from exact-head inventory")
     latest = api(endpoint)
-    require(all(latest.get(k) == run[k] for k in fields),
+    require(all(type(latest.get(k)) is type(run[k]) and latest[k] == run[k] for k in fields),
             "Disposable CI attempt changed during verification")
     require(read_fixture_draft(*identity, api) == published, "Disposable draft changed during CI verification")
 
