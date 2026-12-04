@@ -201,6 +201,36 @@ class RehearsalGateTest(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(gate.HandoffError, "executed worker attempt"):
                 gate.prepare_broker_stream_proof(changed_result, execution, changed_archive, logs, revision)
 
+    def test_verification_preserves_provider_time_order_within_one_microsecond(self):
+        result, execution, archive, logs, revision = self.broker_exports()
+        logs[0]["timestamp"] = "2026-12-02T23:58:52.000000002Z"
+        logs[1]["timestamp"] = "2026-12-02T15:58:52.000000001-08:00"
+        with self.assertRaisesRegex(gate.HandoffError, "out of order"):
+            gate.prepare_broker_stream_proof(result, execution, archive, logs, revision)
+        logs[1]["timestamp"] = "2026-12-02T15:58:52.000000003-08:00"
+        proof = gate.prepare_broker_stream_proof(result, execution, archive, logs, revision)
+        self.assertEqual(proof["events"][1]["timestamp"], logs[1]["timestamp"])
+
+    def test_retirement_and_broker_proofs_require_the_same_exact_completion(self):
+        proof = self.receipt["secretVersionRetirementProof"]
+        proof["executionCompletedAt"] = "2026-12-02T23:59:00.000000001Z"
+        self.receipt["secretVersionRetirementProofSha256"] = gate.digest(proof)
+        with self.assertRaisesRegex(gate.HandoffError, "retirement proof"):
+            self.verify(self.receipt)
+
+    def test_rehearsal_receipt_issuance_may_not_be_rounded_down(self):
+        self.receipt["verifiedAt"] = "2026-12-03T01:00:00.000000001Z"
+        with self.assertRaisesRegex(gate.HandoffError, "not yet valid"):
+            self.verify(self.receipt)
+
+    def test_provider_success_cannot_coexist_with_running_tasks(self):
+        result, execution, *_ = self.broker_exports()
+        execution["status"]["runningCount"] = 1
+        with self.assertRaisesRegex(gate.HandoffError, "complete once"):
+            gate.completed_rehearsal_execution(result["execution"], execution)
+        execution["status"]["runningCount"] = "0"
+        gate.completed_rehearsal_execution(result["execution"], execution)
+
     def test_broker_stream_proof_is_part_of_the_independently_reviewed_receipt(self):
         self.verify(self.receipt)
         for key, value in (("executionUid", "different-uid"), ("brokerRevision", gate.BROKER + "-00004-fixture"),
@@ -549,9 +579,12 @@ class RehearsalGateTest(unittest.TestCase):
         run = {"id": 10, "repository": repo, "event": "workflow_dispatch", "workflow_id": 439358392,
                "path": gate.CI_FILE, "head_sha": head, "head_branch": branch, "status": "completed",
                "conclusion": "success", "run_attempt": 1, "created_at": "2026-12-02T23:57:00Z"}
+        checkout = {"name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+                    "number": 2, "status": "completed", "conclusion": "success"}
+        check_edit = dict(checkout, name="Run set -euo pipefail", number=3)
         jobs = {"total_count": 1, "jobs": [{"id": 20, "name": "Verify exact disposable proposal", "status": "completed",
             "conclusion": "success", "run_id": 10, "run_attempt": 1, "head_sha": head,
-            "completed_at": "2026-12-02T23:59:00Z"}]}
+            "completed_at": "2026-12-02T23:59:00Z", "steps": [checkout, check_edit]}]}
         commit = {"sha": head, "parents": [{"sha": gate.FIXTURE_BASE}], "tree": {"sha": gate.FIXTURE_OUTPUT_TREE}}
         root = f"repos/{gate.FIXTURE_REPO}"
         draft_url = root + "/pulls?state=all&head=sgwalton87%3Apbos%2Fmission-MB03-MISSION-001&per_page=2"
@@ -573,6 +606,12 @@ class RehearsalGateTest(unittest.TestCase):
                   main_ref_url: main_ref, head_ref_url: head_ref, jobs_url: jobs,
                   list_url: {"total_count": 1, "workflow_runs": [run]}}
         gate.verify_github(receipt, github.__getitem__)
+        for steps in ([], [checkout], [dict(checkout, conclusion="skipped"), check_edit],
+                      [checkout, dict(check_edit, status="in_progress")], [checkout, dict(check_edit, conclusion="skipped")],
+                      [checkout, check_edit, check_edit], [checkout, dict(check_edit, number=1)]):
+            with (self.subTest(steps=steps), patch.dict(jobs["jobs"][0], steps=steps),
+                  self.assertRaisesRegex(gate.HandoffError, "checkout and edit verification steps")):
+                gate.verify_github(receipt, github.__getitem__)
         for number in (True, 1.0):
             with self.subTest(number=number), self.assertRaises(gate.HandoffError):
                 gate.verify_github(dict(receipt, draftNumber=number), github.__getitem__)
@@ -669,7 +708,7 @@ class RehearsalGateTest(unittest.TestCase):
                   "body": "Independently verified MB-03 rehearsal PASS " + gate.digest(self.receipt)}
         with patch.object(gate, "load_packet", return_value=packet), \
                 patch.object(gate, "gh_json", side_effect=[review, dict(review, body="Withdrawn")]), \
-                patch.object(gate, "deployment", return_value=self.pins), patch.object(gate.time, "time", return_value=self.now), \
+                patch.object(gate, "deployment", return_value=self.pins), patch.object(gate.time, "time_ns", return_value=int(self.now) * 10**9), \
                 patch.object(gate, "verify_execution"), patch.object(gate, "verify_github"), \
                 self.assertRaisesRegex(gate.HandoffError, "Independent review"):
             gate.require_passing_rehearsal("--terminal-successor")
@@ -684,7 +723,7 @@ class RehearsalGateTest(unittest.TestCase):
             current["jobGeneration"] = "42"
 
         with patch.object(gate, "load_packet", return_value=packet), patch.object(gate, "gh_json", return_value=review), \
-                patch.object(gate, "deployment", side_effect=lambda mode: dict(current)), patch.object(gate.time, "time", return_value=self.now), \
+                patch.object(gate, "deployment", side_effect=lambda mode: dict(current)), patch.object(gate.time, "time_ns", return_value=int(self.now) * 10**9), \
                 patch.object(gate, "verify_execution"), patch.object(gate, "verify_github", side_effect=read_github), self.assertRaisesRegex(gate.HandoffError, "jobGeneration"):
             gate.require_passing_rehearsal("--terminal-successor")
 
@@ -744,6 +783,13 @@ class RehearsalGateTest(unittest.TestCase):
             volume["csi"]["volumeAttributes"]["mountOptions"] = "only-dir=synthetic" + ("/evidence" if volume["name"] == "evidence" else "")
         get = lambda kind, name: job(name, protected if name == gate.JOB else task)
         bindings = gate.inspect_deployed_storage("pbos-mb03-playbook-rehearsal", get)
+        for generation in (None, False, 0, "02"):
+            def malformed_job(kind, name):
+                obj = get(kind, name)
+                obj["metadata"]["generation"] = obj["status"]["observedGeneration"] = generation
+                return obj
+            with self.subTest(storage_generation=generation), self.assertRaisesRegex(gate.HandoffError, "generation"):
+                gate.inspect_deployed_storage(gate.REHEARSAL_JOB, malformed_job)
         self.assertEqual(bindings["bindings"], observed)
         with self.assertRaisesRegex(gate.HandoffError, "routing identity missing"):
             gate.inspect_deployed_storage("pbos-mb03-playbook-rehearsal", lambda _kind, name: job(name, protected))
@@ -756,6 +802,10 @@ class RehearsalGateTest(unittest.TestCase):
         container["env"].append(source_env)
         gate.verify_execution(receipt, lookup)
         lookup.assert_called_once_with("pbos-mb03-playbook-rehearsal-abc")
+        for label, field, malformed in (("jobUid", "executionJobUid", ""), ("jobGeneration", "executionJobGeneration", "0")):
+            with (self.subTest(label=label), patch.dict(labels, {"run.googleapis.com/" + label: malformed}),
+                  patch.dict(receipt, {field: malformed}), self.assertRaisesRegex(gate.HandoffError, "UID or generation")):
+                gate.verify_execution(receipt, lookup)
         with patch.dict(container, env=[*container["env"], *self.clean_neon_env()]):
             with self.assertRaisesRegex(gate.HandoffError, "Executed rehearsal Neon database"):
                 gate.verify_execution(receipt, lookup)
