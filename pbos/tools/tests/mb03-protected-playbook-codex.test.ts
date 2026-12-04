@@ -12,6 +12,10 @@ import { allowsManagedSecretAlias, assertRehearsalQueueAdmission, googleRuntimeI
     protectedMb03FileBoundaryCode, readProtectedMb03File, runProtectedMb03PlaybookCodex, requireProtectedMb03Environment } from "../mb03-protected-playbook-codex";
 
 const SHA = "a".repeat(64);
+const controllerProcessTimeoutMs = 30_000;
+// Allow the child to exit and the fixture to validate stderr and remove its temporary directory.
+const controllerFixtureTimeoutMs = controllerProcessTimeoutMs + 5_000;
+
 function fixture(): NodeJS.ProcessEnv {
     return {
         CLOUD_RUN_JOB: "pbos-mb03-playbook-codex",
@@ -111,7 +115,7 @@ describe("MB-03 separate protected remote Codex job configuration", () => {
             `);
             const result = spawnSync(process.execPath, ["--require", metadata, "--import", "tsx",
                 join(__dirname, "../mb03-protected-playbook-codex.ts"), "--terminal-successor"], {
-                encoding: "utf8", env: { PATH: process.env.PATH, ...config }, timeout: 30_000,
+                encoding: "utf8", env: { PATH: process.env.PATH, ...config }, timeout: controllerProcessTimeoutMs,
             });
             expect(result.error).toBeUndefined();
             expect(result.status).toBe(2);
@@ -124,7 +128,7 @@ describe("MB-03 separate protected remote Codex job configuration", () => {
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }
-    });
+    }, controllerFixtureTimeoutMs);
     it("allows non-mission readiness without inventing execution-only identities", () => {
         const config = fixture();
         for (const key of [
@@ -354,7 +358,7 @@ describe("MB-03 disposable Cloud Run rehearsal entrypoint", () => {
             `);
             const result = spawnSync(process.execPath, ["--require", metadata, "--import", "tsx",
                 join(__dirname, "../mb03-protected-playbook-codex.ts"), mode], {
-                encoding: "utf8", env: { PATH: process.env.PATH, ...env }, timeout: 30_000
+                encoding: "utf8", env: { PATH: process.env.PATH, ...env }, timeout: controllerProcessTimeoutMs
             });
             expect(result.error).toBeUndefined();
             expect(result.status).toBe(2);
@@ -363,7 +367,7 @@ describe("MB-03 disposable Cloud Run rehearsal entrypoint", () => {
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }
-    });
+    }, controllerFixtureTimeoutMs);
 
     it("requires the rehearsal approval flag to be off for read-only bindings checks", async () => {
         const request = vi.fn();
