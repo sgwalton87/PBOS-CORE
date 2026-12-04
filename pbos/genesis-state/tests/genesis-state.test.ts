@@ -1,5 +1,6 @@
-import { spawn } from "child_process";
+import { execFile, spawn } from "child_process";
 import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "fs";
+import { promisify } from "node:util";
 import { tmpdir } from "os";
 import { join } from "path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -52,6 +53,58 @@ describe("durable Genesis state and operator identity", () => {
         expect(serviceB.authorize({ grantId: grant.grantId, systemId: grant.systemId, repository: grant.repository,
             branch: "agent/audit", action: "INSPECT_REPOSITORY", risk: "LOW", requestedAt: new Date() }).allowed).toBe(false);
     });
+
+    it("preserves the first revocation across retries, stale writes and separately issued grants", () => {
+        const root = mkdtempSync(join(tmpdir(), "pbos-grant-retirement-"));
+        onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+        const open = () => {
+            const state = new GenesisStateRepository(join(root, "state.json"));
+            const registry = new PersistentBuildGrantRegistry(state);
+            return { registry, service: new BuildAuthorityService(registry, new PersistentAuthorityLedger(state)) };
+        };
+        const first = open();
+        const policy = { systemId: "fixture", repository: "fixture/app", branchPattern: "test/*",
+            mode: "READ_ONLY" as const, allowedActions: ["INSPECT_REPOSITORY" as const], maximumRisk: "LOW" as const,
+            issuedBy: "fixture-operator", issuanceApprovalId: "original-approval", durationMinutes: 5 };
+        const grant = first.service.issue(policy);
+        const retired = open().service.revoke(grant.grantId, "End of original scope");
+        expect(first.service.revoke(grant.grantId, "Duplicate delivery")).toEqual(retired);
+        expect(() => first.registry.update(grant)).toThrow("Cannot reopen");
+        const reopened = open();
+        expect(reopened.registry.get(grant.grantId)).toEqual(retired);
+        const renewed = reopened.service.issue({ ...policy, issuanceApprovalId: "separate-approval", repository: "fixture/next" });
+        expect(renewed.grantId).not.toBe(grant.grantId);
+        expect(open().registry.activeForSystem("fixture").map(record => record.grantId)).toEqual([renewed.grantId]);
+        const action = { systemId: "fixture", branch: "test/check", action: "INSPECT_REPOSITORY" as const,
+            risk: "LOW" as const, requestedAt: new Date(), repository: "fixture/next" };
+        expect(open().service.authorize({ ...action, grantId: grant.grantId }).allowed).toBe(false);
+        expect(open().service.authorize({ ...action, grantId: renewed.grantId }).allowed).toBe(true);
+    });
+
+    it("returns the same original revocation to competing independent processes", async () => {
+        const root = mkdtempSync(join(tmpdir(), "pbos-revoke-race-"));
+        onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+        const path = join(root, "state.json");
+        const registry = new PersistentBuildGrantRegistry(new GenesisStateRepository(path));
+        const grant = new BuildAuthorityService(registry).issue({ systemId: "fixture", repository: "fixture/repo",
+            branchPattern: "test/*", mode: "READ_ONLY", allowedActions: ["INSPECT_REPOSITORY"], maximumRisk: "LOW",
+            issuedBy: "fixture-operator", issuanceApprovalId: "fixture-approval", durationMinutes: 5 });
+        const child = `
+          const { GenesisStateRepository, PersistentBuildGrantRegistry } = require("./pbos/genesis-state");
+          const { BuildAuthorityService } = require("./pbos/autonomous-authority");
+          const [file, id, reason] = process.argv.slice(1);
+          const service = new BuildAuthorityService(new PersistentBuildGrantRegistry(new GenesisStateRepository(file)));
+          process.stdout.write(JSON.stringify(service.revoke(id, reason)));
+        `;
+        const decisions = await Promise.all(["fixture A", "fixture B"].map(async reason => {
+            const { stdout } = await promisify(execFile)(process.execPath,
+                ["--require", "tsx/cjs", "-e", child, path, grant.grantId, reason]);
+            return JSON.parse(stdout);
+        }));
+        expect(decisions[0]).toEqual(decisions[1]);
+        expect(["fixture A", "fixture B"]).toContain(decisions[0].revocationReason);
+        expect(JSON.parse(JSON.stringify(registry.get(grant.grantId)))).toEqual(decisions[0]);
+    }, 15_000);
 
     it("recovers a stale state lock before applying an atomic update", () => {
         const path = join(mkdtempSync(join(tmpdir(), "pbos-state-lock-")), "state.json");
