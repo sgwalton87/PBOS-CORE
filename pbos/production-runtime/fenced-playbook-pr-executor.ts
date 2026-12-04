@@ -15,6 +15,10 @@ export interface GithubDraftReference {
   readonly baseSha?: string;
 }
 
+export class MissingDraftAcknowledgment extends Error {
+  constructor() { super("Disposable draft: lost create acknowledgment."); }
+}
+
 export interface GitHubPrApi {
   getBranchSha(repository: string, branch: string): Promise<string>;
   getFileContent(repository: string, branch: string, path: string): Promise<string>;
@@ -163,7 +167,7 @@ async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
   try {
     pr = await api.createPullRequest(input.repository,input.branch,"main",input.title,input.body);
   } catch (error) {
-    if (input.repository !== rehearsalRepository) throw error;
+    if (input.repository !== rehearsalRepository || !(error instanceof MissingDraftAcknowledgment)) throw error;
     // The disposable draft may already exist. Recover only the exact draft while both leases remain current.
     await fence();
     const observed = await api.findPullRequest(input.repository,input.branch,"main");

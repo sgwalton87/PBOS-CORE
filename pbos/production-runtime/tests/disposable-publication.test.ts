@@ -210,6 +210,44 @@ describe("isolated Mission 001 publication", () => {
             expect(writes).toEqual(originalWrites);
         });
 
+    it.each([
+        ["provider rejection", () => new Response(null, {status: 422}), "GitHub App API POST 422"],
+        ["unexpected success status", () => new Response(null, {status: 202}), "GitHub App API POST 202"],
+        ["malformed response", () => new Response("{", {status: 201}), "Invalid GitHub draft creation response"],
+        ["null response", () => Response.json(null, {status: 201}), "Untrusted GitHub PR response"],
+        ["conflicting draft identity", () => Response.json({number: 8}, {status: 201}), "Untrusted GitHub PR response"]
+    ] as const)("keeps a %s distinct from a lost acknowledgment even when a matching draft is visible", async (_, reply, reason) => {
+        const {request, writes} = provider(false);
+        const {context, checkpoint, archive} = workerResult();
+        const createResponse: typeof fetch = async (url, init) => {
+            const response = await request(url, init);
+            return init?.method === "POST" && new URL(String(url)).pathname.endsWith("/pulls") ? reply() : response;
+        };
+        const run = (mode: "publish" | "reconcile") => runWithFixtureLeases(
+            grant(), until(), lease, async () => true, context, checkpoint, archive, mode, createResponse);
+        await expect(run("publish")).rejects.toThrow(reason);
+        const draft = await run("reconcile");
+        expect(draft.number).toBe(7);
+        expect(draft.creationAcknowledgment).toBeUndefined();
+        expect(writes).toEqual(["POST /repos/" + rehearsalRepository + "/git/refs", "POST /graphql",
+            "POST /repos/" + rehearsalRepository + "/pulls"]);
+    });
+
+    it("recovers once when the create response stream fails after the 201 headers", async () => {
+        const {request, writes} = provider(false);
+        const {context, checkpoint, archive} = workerResult();
+        const interrupted: typeof fetch = async (url, init) => {
+            const response = await request(url, init);
+            if (init?.method !== "POST" || !new URL(String(url)).pathname.endsWith("/pulls")) return response;
+            const stream = new ReadableStream({start(controller) { controller.error(new Error("fixture stream interrupted")); }});
+            return new Response(stream, {status: 201});
+        };
+        const draft = await runWithFixtureLeases(grant(), until(), lease, async () => true,
+            context, checkpoint, archive, "publish", interrupted);
+        expect(draft).toMatchObject({number: 7, headSha: head, creationAcknowledgment: "RECOVERED_BY_READ_BACK"});
+        expect(writes.filter(entry => entry.endsWith("/pulls"))).toHaveLength(1);
+    });
+
     it("returns one exact draft after losing the create response and never writes during reconciliation", async () => {
         const {request,writes} = provider();
         const {context, checkpoint, archive} = workerResult();
