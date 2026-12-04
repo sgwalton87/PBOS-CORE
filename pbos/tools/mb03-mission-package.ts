@@ -229,6 +229,10 @@ function rehearsalPublicKeyFingerprint(publicKeyPem: string): string {
     const key = createPublicKey(publicKeyPem);
     const historicalKey = createPublicKey(originalPlanReadyPublicKey(interruptedPlan, ""));
     const fingerprint = remoteKeyFingerprint(key);
+    // This staging key attests workers. It cannot authorize a rehearsal mission.
+    if (fingerprint === "e4a807a070776cc37dae41c597a24d88a19c5a5d77feae187d57fec37e83345d") {
+        throw new Error("The staging provider key cannot serve as the rehearsal operator key.");
+    }
     if (key.asymmetricKeyType !== "ed25519" || publicKeyPem.trim().replace(/\r\n/g, "\n") !== key.export({ type: "spki", format: "pem" }).toString().trim() ||
         [recoveryKeyFingerprint, remoteKeyFingerprint(historicalKey)].includes(fingerprint)) {
         throw new Error("Protected rehearsal package requires a distinct test public key.");

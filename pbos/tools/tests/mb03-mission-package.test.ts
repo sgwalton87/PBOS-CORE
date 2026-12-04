@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createRemotePlaybookMission } from "../../master-builder/playbook-remote-mission";
 import { hostedApprovalSigningBytes, hostedMissionScopeDigest, hostedRehearsalScopeDigest, type SignedHostedMissionApproval } from "../../production-runtime/hosted-signed-mission-approval";
+import * as attestation from "../../master-builder/remote-attestation";
 import * as history from "../../production-runtime/hosted-plan-ready-inspection";
 import { recoveryPreview } from "../mb03-sign-mission";
 import type { ProductionRun } from "../../production-runtime/contracts";
@@ -141,6 +142,21 @@ describe("MB-03 disposable rehearsal package", () => {
         expect(buildProtectedRehearsalFile(signed, before, bindings, now).approval).toEqual(signed);
         expect(() => buildProtectedRehearsalFile(signed, before, { ...bindings, writerBotId: bindings.writerBotId + 1 }, now))
             .toThrow("signature or lineage");
+    });
+
+    it.each(["preview", "build"])("rejects the pinned staging provider fingerprint during %s", operation => {
+        const { approval, before, bindings, now } = rehearsalFixture();
+        const manifest = readFileSync(join(__dirname, "../../../infra/mb03/job.signed-mission.review-only.yaml"), "utf8");
+        const match = /name: PBOS_PROVIDER_PUBLIC_KEY_SHA256\s+value: ([a-f0-9]{64})/.exec(manifest);
+        expect(match).not.toBeNull();
+        // Substitute only the candidate's computed fingerprint; all keys and signatures are test fixtures.
+        const fingerprint = vi.spyOn(attestation, "remoteKeyFingerprint").mockReturnValueOnce(match![1]);
+        try {
+            expect(() => operation === "preview" ? previewProtectedRehearsalApproval("test-operator", bindings, now)
+                : buildProtectedRehearsalFile(approval, before, bindings, now)).toThrow("staging provider");
+        } finally {
+            fingerprint.mockRestore();
+        }
     });
 
     it("refuses Mission signing keys, non-rehearsal storage names, and invalid writer identities before preview", () => {
