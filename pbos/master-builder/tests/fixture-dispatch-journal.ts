@@ -20,7 +20,7 @@ export function fixtureDispatchBucket(afterCreate?: () => void, bucketName = "fi
         if (objects.has(key)) return new Response(null, { status: 412 });
         objects.set(key, String(init?.body));
         afterCreate?.();
-        return new Response(null, { status: 200 });
+        return Response.json({ kind: "storage#object", bucket: bucketName, name: key, generation: "1" });
     });
     return {
         objects,

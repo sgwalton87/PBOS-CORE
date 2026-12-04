@@ -398,6 +398,37 @@ describe("independent replay anchor and narrow model leases", () => {
         expect([...bucket.objects.keys()]).toEqual([first, second].map(input => "pbos-dispatch/rehearsals/" + input.mission.attemptId));
     });
 
+    it.each([
+        { description: "matching provider receipt", receipt: {}, accepted: true },
+        { description: "empty acknowledgment", receipt: null, accepted: false },
+        { description: "malformed JSON", receipt: "invalid JSON", accepted: false },
+        { description: "wrong bucket", receipt: { bucket: "unrelated-journal" }, accepted: false },
+        { description: "wrong object", receipt: { name: "pbos-dispatch/rehearsals/another-attempt" }, accepted: false },
+        { description: "invalid generation", receipt: { generation: 0 }, accepted: false },
+    ])("checks the rehearsal reservation receipt without retrying on $description", async ({ receipt, accepted }) => {
+        const attemptId = randomUUID();
+        const bucket = storagePolicy.rehearsalJournalBucket;
+        const name = "pbos-dispatch/rehearsals/" + attemptId;
+        const binding: RemoteWorkerBinding = { ...makeBinding(),
+            mission: createRemotePlaybookMission(sha, "fixture-worker", "mb03-rehearsal-" + attemptId, attemptId,
+                { missionId: "MB03-MISSION-001", before: "reviewed input", after: "fixture output" }) };
+        const acknowledgment = receipt === null || typeof receipt === "string" ? new Response(receipt)
+            : Response.json({ kind: "storage#object", bucket, name, generation: "1234567890123456", ...receipt });
+        const http = vi.fn<typeof fetch>()
+            .mockResolvedValueOnce(Response.json({ retentionPolicy: { isLocked: true, retentionPeriod: "31536000" },
+                iamConfiguration: { publicAccessPrevention: "enforced", uniformBucketLevelAccess: { enabled: true } } }))
+            .mockResolvedValueOnce(acknowledgment);
+        const journal = new GcsRemoteDispatchJournal(bucket, async () => "fixture-token", http).forRehearsal();
+        const result = journal.reserve(binding, new AbortController().signal);
+        if (accepted) await expect(result).resolves.toBeUndefined();
+        else await expect(result).rejects.toThrow("REHEARSAL_JOURNAL_RECEIPT_UNCONFIRMED");
+        expect(http.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
+        const upload = new URL(String(http.mock.calls[1][0]));
+        expect(upload.pathname).toBe(`/upload/storage/v1/b/${bucket}/o`);
+        expect(upload.searchParams.get("name")).toBe(name);
+        expect(upload.searchParams.get("ifGenerationMatch")).toBe("0");
+    });
+
     it("issues bounded fence credentials, rejects wrong routes and model and aborts a request on revocation", async () => {
         const upstream = vi.fn<typeof fetch>(async (input, init) => {
             expect(input).toBe("https://api.openai.com/v1/responses");
