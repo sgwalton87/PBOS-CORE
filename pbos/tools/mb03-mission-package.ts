@@ -17,7 +17,7 @@ import type { GitHubAppPlaybookPrApi } from "../production-runtime/github-app-pl
 import { rehearsalRepository } from "../production-runtime/fenced-playbook-pr-executor";
 import type { ProductionMissionRequest } from "../production-runtime/production-mission-runner";
 import type { HostedMissionLineage, HostedMissionScope, SignedHostedMissionApproval, SignedHostedRehearsalApproval } from "../production-runtime/hosted-signed-mission-approval";
-import { hostedApprovalSigningBytes, hostedMissionScopeDigest, hostedRehearsalScopeDigest,
+import { rehearsalDraftBranch, rehearsalDrillBranch, hostedApprovalSigningBytes, hostedMissionScopeDigest, hostedRehearsalScopeDigest,
     verifyHostedMissionApproval, verifyHostedRehearsalApproval } from "../production-runtime/hosted-signed-mission-approval";
 import storageRoutes from "../genesis-state/mb03-storage-routes.json";
 import { createRemotePlaybookMission, assertPlaybookRemoteTarget, isApprovedPlaybookMissionBranch, isPlaybookRehearsalScope, type PlaybookRemoteTarget } from "../master-builder/playbook-remote-mission";
@@ -37,6 +37,7 @@ export interface ProtectedPlaybookMissionFile {
 export type ProtectedRehearsalFile = Omit<ProtectedPlaybookMissionFile, "approval"> & { readonly approval: SignedHostedRehearsalApproval };
 
 export interface RehearsalPackageBindings {
+    readonly ackDrill?: boolean;
     readonly storageId: string;
     readonly writerBotId: number;
     readonly publicKeyPem: string;
@@ -260,11 +261,11 @@ export function previewProtectedRehearsalApproval(operatorId: string, bindings: 
     const payload: SignedHostedRehearsalApproval["payload"] = {
         schema: "pbos.hosted-disposable-rehearsal.v1", missionId: REHEARSAL_MISSION,
         repository: MB03_PLAYBOOK_REPOSITORY, commit: rehearsalWorker.source, operatorId,
-        scopeDigest: hostedRehearsalScopeDigest(REHEARSAL_SCOPE, stateNamespace, writerBotId),
+        scopeDigest: hostedRehearsalScopeDigest(REHEARSAL_SCOPE, stateNamespace, writerBotId, bindings.ackDrill),
         issuedAt: now.toISOString(), expiresAt: new Date(now.getTime() + 15 * 60_000).toISOString(), nonce: storageId
     };
     return { status: "REHEARSAL_APPROVAL_PREVIEW", payload, scope: REHEARSAL_SCOPE, stateNamespace,
-        job: storageRoutes.rehearsalJob, publicationRepository: rehearsalRepository, writerBotId, testPublicKeySha256,
+        job: storageRoutes.rehearsalJob, publicationRepository: rehearsalRepository, publicationBranch: bindings.ackDrill ? rehearsalDrillBranch : rehearsalDraftBranch, writerBotId, testPublicKeySha256,
         signingBytesBase64: hostedApprovalSigningBytes(payload).toString("base64"),
         rehearsalExecutionAuthorized: false, missionExecutionAuthorized: false } as const;
 }
@@ -286,7 +287,7 @@ export function validateProtectedRehearsalFile(file: ProtectedRehearsalFile, bin
     }
     rehearsalPublicKeyFingerprint(publicKeyPem);
     if (!verifyHostedRehearsalApproval(approval, { missionId: REHEARSAL_MISSION, repository: MB03_PLAYBOOK_REPOSITORY,
-        commit: rehearsalWorker.source, operatorId, scope: REHEARSAL_SCOPE }, namespace, writerBotId, publicKeyPem, now)) {
+        commit: rehearsalWorker.source, operatorId, scope: REHEARSAL_SCOPE }, namespace, writerBotId, publicKeyPem, now, bindings.ackDrill)) {
         throw new Error("Protected rehearsal approval signature or lineage is invalid.");
     }
 }
@@ -305,23 +306,27 @@ export function buildProtectedRehearsalFile(approval: SignedHostedRehearsalAppro
 }
 
 function printRehearsalApprovalPreview(args: string[]): void {
+    const ackDrill = args.at(-1) === "--ack-drill";
+    if (ackDrill) args = args.slice(0, -1);
     const [publicKeyPath, storageId, bot, operatorId] = args;
     if (args.length !== 4 || !publicKeyPath || !storageId || !operatorId || !/^[1-9][0-9]*$/.test(bot)) {
-        throw new Error("Usage: mb03-mission-package --preview-disposable-rehearsal <test-public.pem> <storage-uuid> <writer-bot-id> <test-operator-id>");
+        throw new Error("Usage: mb03-mission-package --preview-disposable-rehearsal <test-public.pem> <storage-uuid> <writer-bot-id> <test-operator-id> [--ack-drill]");
     }
     const preview = previewProtectedRehearsalApproval(operatorId,
-        { storageId, writerBotId: Number(bot), publicKeyPem: boundedRegularFile(publicKeyPath, 16 * 1024) });
+        { storageId, ackDrill, writerBotId: Number(bot), publicKeyPem: boundedRegularFile(publicKeyPath, 16 * 1024) });
     process.stdout.write(JSON.stringify(preview) + "\n");
 }
 
 function writeRehearsalPackage(args: string[]): void {
+    const ackDrill = args.at(-1) === "--ack-drill";
+    if (ackDrill) args = args.slice(0, -1);
     const [approvalPath, preimagePath, outputPath, publicKeyPath, storageId, bot] = args;
     if (args.length !== 6 || !approvalPath || !preimagePath || !outputPath || !publicKeyPath || !storageId || !/^[1-9][0-9]*$/.test(bot)) {
-        throw new Error("Usage: mb03-mission-package --disposable-rehearsal <test-approval.json> <reviewed-preimage> <output.json> <test-public.pem> <storage-uuid> <writer-bot-id>");
+        throw new Error("Usage: mb03-mission-package --disposable-rehearsal <test-approval.json> <reviewed-preimage> <output.json> <test-public.pem> <storage-uuid> <writer-bot-id> [--ack-drill]");
     }
     const approval = JSON.parse(boundedRegularFile(approvalPath, 64 * 1024)) as SignedHostedRehearsalApproval;
     const packageFile = buildProtectedRehearsalFile(approval, boundedRegularFile(preimagePath, 256 * 1024),
-        { storageId, writerBotId: Number(bot), publicKeyPem: boundedRegularFile(publicKeyPath, 16 * 1024) });
+        { storageId, ackDrill, writerBotId: Number(bot), publicKeyPem: boundedRegularFile(publicKeyPath, 16 * 1024) });
     const destination = resolve(outputPath);
     const directory = dirname(destination);
     if (realpathSync(directory) !== directory) throw new Error("Rehearsal package output directory must be canonical.");

@@ -16,12 +16,12 @@ export const blob = createHash("sha1").update(`blob ${Buffer.byteLength(output.c
 export const grant = () => JSON.stringify({ token: "fixture", expires_at: new Date(Date.now() + 120_000).toISOString(),
     repositories: [repo], permissions: { contents: "write", pull_requests: "write", metadata: "read" } });
 
-export function provider(loseCreateResponse = true) {
+export function provider(loseCreateResponse = true, targetBranch: string = branch) {
     let tip: string | undefined;
     let body: string | undefined;
     const writes: string[] = [];
     const draft = () => ({number: 7, html_url: `https://github.com/${rehearsalRepository}/pull/7`,
-        head: {ref: branch, sha: head, repo}, base: {ref: "main", sha: rehearsalBase, repo},
+        head: {ref: targetBranch, sha: head, repo}, base: {ref: "main", sha: rehearsalBase, repo},
         draft: true, state: "open", body, user: {type: "Bot", id: 123}});
     const request: typeof fetch = async (url, options) => {
         const u = new URL(String(url));
@@ -32,7 +32,7 @@ export function provider(loseCreateResponse = true) {
         if (u.pathname === "/installation/repositories") return Response.json({ total_count: 1, repositories: [repo] });
         if (u.pathname === "/graphql") {
             const commit = input.variables.input;
-            expect(commit.branch).toEqual({repositoryNameWithOwner: rehearsalRepository, branchName: branch});
+            expect(commit.branch).toEqual({repositoryNameWithOwner: rehearsalRepository, branchName: targetBranch});
             expect(commit.expectedHeadOid).toBe(tip);
             expect(commit.fileChanges.additions).toEqual([{path, contents: Buffer.from(output.content).toString("base64")}]);
             tip = head;
@@ -42,7 +42,7 @@ export function provider(loseCreateResponse = true) {
         expect(u.pathname.startsWith(root + "/")).toBe(true);
         const api = u.pathname.slice(root.length);
         if (api === "/git/ref/heads/main") return Response.json({ref: "refs/heads/main", object: {type: "commit", sha: rehearsalBase}});
-        if (api === "/git/ref/heads/" + branch) return tip ? Response.json({ref: "refs/heads/" + branch, object: {type: "commit", sha: tip}}) : new Response(null,{status: 404});
+        if (api === "/git/ref/heads/" + targetBranch) return tip ? Response.json({ref: "refs/heads/" + targetBranch, object: {type: "commit", sha: tip}}) : new Response(null,{status: 404});
         if (api.startsWith("/git/trees/")) return Response.json({truncated: false, tree: [{
             path, type: "blob", mode: "100644", sha: api.endsWith(rehearsalBase) ? "7e046b0a3b1526a8a683eef2e3a9991c40325094" : blob
         }]});
@@ -51,18 +51,19 @@ export function provider(loseCreateResponse = true) {
             files: [{filename: path, sha: blob, status: "modified"}]});
         if (api === "/contents/" + path) return Response.json({encoding: "base64",content: Buffer.from(output.content).toString("base64")});
         if (api === "/git/refs" && method === "POST") {
-            expect(input).toEqual({ref: "refs/heads/" + branch, sha: rehearsalBase});
+            expect(input).toEqual({ref: "refs/heads/" + targetBranch, sha: rehearsalBase});
             tip = rehearsalBase;
             return Response.json({});
         }
         if (api === "/pulls" && method === "POST") {
-            expect(input).toMatchObject({head: branch, base: "main", draft: true});
+            expect(input).toMatchObject({head: targetBranch, base: "main", draft: true});
             body = input.body;
             if (loseCreateResponse) throw Error("fixture lost create acknowledgment");
             return Response.json(draft(), {status: 201});
         }
         if (api === "/pulls" && method === "GET") {
             expect(u.searchParams.get("state")).toBe("all");
+            expect(u.searchParams.get("head")).toBe("sgwalton87:" + targetBranch);
             return Response.json(body ? [draft()] : []);
         }
         throw Error("Unexpected fixture operation " + method + " " + api);

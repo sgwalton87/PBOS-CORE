@@ -1,13 +1,15 @@
 // Transport for a separately authorized disposable publisher test. Captures public metadata only.
 import { rehearsalBase, rehearsalRepository, rehearsalRepositoryId, type FencedPrResult } from "./fenced-playbook-pr-executor";
 
+import { rehearsalDrillBranch } from "./hosted-signed-mission-approval";
+
 type DraftRef = {ref?: unknown; sha?: unknown; repo?: {full_name?: unknown; id?: unknown}};
 type CreateReply = {number?: unknown; html_url?: unknown; draft?: unknown; state?: unknown; body?: unknown;
     head?: DraftRef; base?: DraftRef; user?: {id?: unknown; type?: unknown}};
 
 export function rehearsalDraftAckDrill(request: typeof fetch, writerBotId: number) {
     const pulls = "https://api.github.com/repos/" + rehearsalRepository + "/pulls";
-    const branch = "pbos/mission-MB03-MISSION-001";
+    const branch = rehearsalDrillBranch;
     let attempts = 0;
     let withheld: {requestId: string; number: number; head: string} | undefined;
 

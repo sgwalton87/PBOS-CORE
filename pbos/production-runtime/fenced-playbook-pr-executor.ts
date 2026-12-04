@@ -5,6 +5,7 @@
  * GitHub itself does not support fencing tokens: stale workers are checked before
  * each call and must be prevented from concurrent mutation by the lease service.
  */
+import { rehearsalDrillBranch } from "./hosted-signed-mission-approval";
 import { createHash } from "node:crypto";
 import type { HostedExecutionLease } from "./hosted-approved-mission";
 
@@ -71,12 +72,17 @@ export function createFencedRehearsalPr(api: GitHubPrApi, lease: HostedExecution
   return publish(api, lease, assertLease, input, undefined, operation === "reconcile");
 }
 
+export function matchesPublicationBranch(input: FencedPrInput): boolean {
+  return input.branch === `pbos/mission-${input.missionId}` ||
+    (input.repository === rehearsalRepository && input.missionId === "MB03-MISSION-001" && input.branch === rehearsalDrillBranch);
+}
+
 async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
   assertLease: (lease: HostedExecutionLease) => Promise<boolean>, input: FencedPrInput,
   successor?: { verifyHeadTree: (head: string) => Promise<void> }, reconcileOnly = false): Promise<FencedPrResult> {
   if (!/^[a-f0-9]{40}$/i.test(input.baseSha) ||
       !/^[a-zA-Z0-9_-]{1,90}$/.test(input.missionId) ||
-      input.branch !== `pbos/mission-${input.missionId}` ||
+      !matchesPublicationBranch(input) ||
       !/^docs\/pbos-missions\/[a-zA-Z0-9_-]+\.md$/.test(input.path) ||
       input.path !== `docs/pbos-missions/${input.missionId}.md` ||
       input.content.length < 1 || input.content.length > 20000 ||

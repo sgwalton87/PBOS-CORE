@@ -545,12 +545,12 @@ def require_executed_writer(bot, container):
             "Rehearsal writer bot ID differs from the executed configuration")
 
 
-def controller_publication(result, container):
+def controller_publication(result, container, *, ack_drill=False):
     bot, draft = result.get("writerBotId"), result.get("draft")
     require_executed_writer(bot, container)
     require(isinstance(draft, dict) and type(draft.get("number")) is int and 0 < draft["number"] < 2**53
             and draft.get("url") == f"https://github.com/{FIXTURE_REPO}/pull/{draft['number']}"
-            and draft.get("baseSha") == FIXTURE_BASE and draft.get("branch") == FIXTURE_BRANCH
+            and draft.get("baseSha") == FIXTURE_BASE and draft.get("branch") == (DRILL_BRANCH if ack_drill else FIXTURE_BRANCH)
             and draft.get("fileOperation") == "modified" and isinstance(draft.get("headSha"), str)
             and re.fullmatch(r"[a-f0-9]{40}", draft["headSha"]) and draft["headSha"] != FIXTURE_BASE,
             "Controller result lacks the exact disposable draft publication")
@@ -776,6 +776,21 @@ def check_credential_controls(pins, retired=()):
         return list(pool.map(observe, expected))
 
 
+def require_separate_ack_drill(ack, receipt):
+    require_disposable_execution(receipt.get("execution"))
+    require_disposable_execution(ack.get("execution"))
+    # Both allowed project identifiers address the same regional Cloud Run job.
+    require(ack["execution"].rsplit("/", 1)[-1] != receipt["execution"].rsplit("/", 1)[-1],
+            "The acknowledgment drill requires a separate Cloud Run execution")
+    for key in ("executionUid", "attemptNonce", "draftNumber"):
+        left, right = ack.get(key), receipt.get(key)
+        if key == "draftNumber":
+            valid = all(type(value) is int and value > 0 for value in (left, right))
+        else:
+            valid = all(isinstance(value, str) and value for value in (left, right))
+        require(valid and left != right, f"The acknowledgment drill requires a separate {key}")
+
+
 def check(packet, review, current, now):
     receipt = packet["receipt"]
     require(receipt["schema"] == "pbos.mb03.disposable-rehearsal.v1" and
@@ -794,7 +809,7 @@ def check(packet, review, current, now):
     ack = receipt.get("lostAcknowledgmentProof")
     require(isinstance(ack, dict) and digest(ack) == receipt.get("lostAcknowledgmentEvidenceSha256"),
             "Missing or changed lost acknowledgment drill proof")
-    require_disposable_execution(ack.get("execution"))
+    require_separate_ack_drill(ack, receipt)
     require(exact_integer(receipt["draftCount"], 1) and exact_integer(receipt["changedFileCount"], 1) and
             re.fullmatch(r"[a-f0-9]{40}", receipt["draftHead"]) and receipt["checkoutSha"] == receipt["draftHead"],
             "Exact draft, changed file, or checked-out commit mismatch")
@@ -946,6 +961,8 @@ def verify_execution(receipt, read=describe_execution):
     expected = contract["controllerImage"]
     check_controller_image(container, expected, receipt.get("controllerIndexBase64"))
     require_rehearsal_execution_mode(container, receipt.get("attemptNonce"))
+    require(all(entry["name"] != "PBOS_REHEARSAL_DRAFT_ACK_DRILL" for entry in container["env"]),
+            "Full-chain execution used the acknowledgment drill override")
     require(literal_env(container, "PBOS_REHEARSAL_STATE_SHA256") == receipt["seedStateSha256"],
             "Executed rehearsal seed state digest differs from the reviewed receipt")
     require(rehearsal_neon_binding(container) == receipt["brokerStreamProof"].get("neonBinding", LEGACY_NEON_BINDING),
@@ -974,6 +991,7 @@ def verify_execution(receipt, read=describe_execution):
 # Tree of FIXTURE_BASE with only the reviewed 100644 document replaced.
 FIXTURE_OUTPUT_TREE = "02f46083edff6ae70e76b913b5f8b41cc6aaf7e8"
 FIXTURE_BRANCH = "pbos/mission-MB03-MISSION-001"
+DRILL_BRANCH = "pbos/mission-MB03-MISSION-001-ack-drill"
 CI_WORKFLOW_ID = 439358392
 
 
@@ -985,7 +1003,8 @@ def verify_fixture_ref(root, branch, expected, api):
             f"Disposable Git ref changed or is malformed: {branch}")
 
 
-def read_fixture_draft(execution, worker_digest, bot_id, api):
+def read_fixture_draft(execution, worker_digest, bot_id, api, *, ack_drill=False):
+    branch = DRILL_BRANCH if ack_drill else FIXTURE_BRANCH
     require_disposable_execution(execution)
     require(type(bot_id) is int and bot_id > 0 and isinstance(worker_digest, str)
             and re.fullmatch(HASH, worker_digest), "Invalid disposable publication identity")
@@ -994,14 +1013,14 @@ def read_fixture_draft(execution, worker_digest, bot_id, api):
     require(isinstance(repository, dict) and exact_integer(repository.get("id"), FIXTURE_ID)
             and repository.get("full_name") == FIXTURE_REPO and repository.get("private") is True
             and repository.get("default_branch") == "main", "Disposable repository identity, visibility or default branch changed")
-    drafts = api(root + "/pulls?" + urlencode({"state": "all", "head": "sgwalton87:" + FIXTURE_BRANCH, "per_page": 2}))
+    drafts = api(root + "/pulls?" + urlencode({"state": "all", "head": "sgwalton87:" + branch, "per_page": 2}))
     require(isinstance(drafts, list) and len(drafts) == 1, "Expected exactly one disposable proposal")
     pr, = drafts
     head = pr["head"]["sha"]
     require(type(pr["number"]) is int and pr["number"] > 0 and pr["draft"] is True and pr["state"] == "open"
             and pr["head"]["repo"]["id"] == pr["base"]["repo"]["id"] == FIXTURE_ID
             and pr["base"]["ref"] == "main" and pr["base"]["sha"] == FIXTURE_BASE
-            and pr["head"]["ref"] == FIXTURE_BRANCH and re.fullmatch(r"[a-f0-9]{40}", head),
+            and pr["head"]["ref"] == branch and re.fullmatch(r"[a-f0-9]{40}", head),
             "Disposable draft lineage changed")
     expected_body = f"Disposable rehearsal execution {execution}\nWorker evidence SHA-256 {worker_digest}"
     author = pr.get("user") or {}
@@ -1011,7 +1030,7 @@ def read_fixture_draft(execution, worker_digest, bot_id, api):
     require(commit["sha"] == head and [parent["sha"] for parent in commit["parents"]] == [FIXTURE_BASE]
             and commit["tree"]["sha"] == FIXTURE_OUTPUT_TREE, "Disposable head tree or parent differs from reviewed edit")
     verify_fixture_ref(root, "main", FIXTURE_BASE, api)
-    verify_fixture_ref(root, FIXTURE_BRANCH, head, api)
+    verify_fixture_ref(root, branch, head, api)
     return pr["number"], head
 
 
@@ -1142,7 +1161,7 @@ def draft_ack_proof(resource, obj, logs):
     require_rehearsal_execution_mode(container, result.get("attemptNonce"))
     require(literal_env(container, "PBOS_REHEARSAL_DRAFT_ACK_DRILL") == "withhold-one-create-response",
             "Executed configuration did not enable the acknowledgment drill")
-    publication = controller_publication(result, container)
+    publication = controller_publication(result, container, ack_drill=True)
     trial = result.get("draftAckDrill")
     require(isinstance(trial, dict) and exact_integer(trial.get("createAttempts"), 1)
             and digest(trial.get("recovered")) == digest(result["draft"])
@@ -1163,7 +1182,7 @@ def inspect_draft_ack(resource, *, read=describe_execution, logs=drill_stdout, a
     require_disposable_execution(resource)
     obj = read(resource.rsplit("/", 1)[-1])
     proof = draft_ack_proof(resource, obj, logs(resource, obj))
-    number, head = read_fixture_draft(resource, proof["workerEvidenceSha256"], proof["writerBotId"], api)
+    number, head = read_fixture_draft(resource, proof["workerEvidenceSha256"], proof["writerBotId"], api, ack_drill=True)
     require((number, head) == (proof["draftNumber"], proof["draftHead"]),
             "Independent GitHub inventory differs from the recovered draft")
     return proof
@@ -1185,12 +1204,7 @@ def verify_ack_drill(receipt):
     require(task["serviceAccountName"] == contract["controllerIdentity"]
             and digest({"command": container["command"], "args": container["args"]}) == contract["controllerEntrypoint"],
             "Acknowledgment drill controller identity or command differs from the reviewed rehearsal")
-    if resource.split("/locations/")[-1] == receipt["execution"].split("/locations/")[-1]:
-        require(actual["executionUid"] == receipt["executionUid"] and actual["attemptNonce"] == receipt["attemptNonce"]
-                and exact_integer(actual["writerBotId"], receipt["writerBotId"])
-                and exact_integer(actual["draftNumber"], receipt["draftNumber"]) and actual["draftHead"] == receipt["draftHead"]
-                and actual["workerEvidenceSha256"] == receipt["checks"]["workerEdit"]["evidenceSha256"],
-                "Acknowledgment drill and full-chain receipt disagree about the same execution")
+    require_separate_ack_drill(actual, receipt)
     check_controller_image(container, contract["controllerImage"], receipt.get("controllerIndexBase64"))
 
 

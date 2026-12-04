@@ -97,6 +97,7 @@ export interface HostedRehearsalPublication {
     readonly executionStartedAt: number;
     readonly writerBotId: number;
     readonly writerGrant: string;
+    readonly ackDrill?: boolean;
     readonly readEvidence: (digest: string) => Promise<Buffer>;
 }
 
@@ -125,7 +126,8 @@ export async function executeHostedRemoteWorkerRehearsal(
                     output = { checkpoint: Buffer.from(checkpoint), binding, evidenceId };
                 }),
         {
-            verifyPublication: () => GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(writerGrant, approval.payload.expiresAt, request),
+            ackDrill: publication.ackDrill,
+            verifyPublication: () => GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(writerGrant, approval.payload.expiresAt, request, publication.ackDrill),
             async finish(result, lease, current) {
                 if (result.stopReason !== "INDEPENDENT_VERIFICATION_REQUIRED" || result.runs.length !== 1 || !output ||
                     !result.runs[0].evidenceIds.includes(output.evidenceId) ||
@@ -137,7 +139,7 @@ export async function executeHostedRemoteWorkerRehearsal(
                 draft = await GitHubAppPlaybookPrApi.publishRehearsalOutput(writerGrant, approval.payload.expiresAt,
                     { workerLease: lease, publisherLeases: adapters.admission }, current, {
                         execution, executionStartedAt, executionAttemptNonce: approval.payload.nonce,
-                        writerBotId, checkpointSha256: evidenceDigest(checkpoint), binding, trust: adapters.trust
+                        writerBotId, ackDrill: publication.ackDrill, checkpointSha256: evidenceDigest(checkpoint), binding, trust: adapters.trust
                     }, checkpoint, archive, "publish", request);
             }
         });

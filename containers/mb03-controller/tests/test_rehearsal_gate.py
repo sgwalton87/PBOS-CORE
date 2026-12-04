@@ -115,7 +115,10 @@ class RehearsalGateTest(unittest.TestCase):
         return result, execution, archive, logs, revision
 
     def ack_fixture(self):
-        result, obj, *_ = self.broker_exports()
+        with patch.dict(self.receipt, execution=self.receipt["execution"] + "drill", executionUid="drill-uid",
+                        attemptNonce="2185a508-4b87-4610-8898-6d3fc7833d27"):
+            result, obj, *_ = self.broker_exports()
+        result["draft"].update(number=2, branch=gate.DRILL_BRANCH, url=f"https://github.com/{gate.FIXTURE_REPO}/pull/2")
         container = obj["spec"]["template"]["spec"]["containers"][0]
         container["command"] = ["fixture-entry"]
         obj["spec"]["template"]["spec"]["serviceAccountName"] = "fixture-identity"
@@ -123,7 +126,7 @@ class RehearsalGateTest(unittest.TestCase):
         container["env"].append({"name": "PBOS_REHEARSAL_DRAFT_ACK_DRILL", "value": "withhold-one-create-response"})
         result["draft"]["creationAcknowledgment"] = "RECOVERED_BY_READ_BACK"
         result["draftAckDrill"] = {"createAttempts": 1, "recovered": dict(result["draft"]),
-                                   "withheld": {"number": 1, "head": result["draft"]["headSha"], "requestId": "TEST:123"}}
+                                   "withheld": {"number": 2, "head": result["draft"]["headSha"], "requestId": "TEST:123"}}
         entry = {"jsonPayload": result, "insertId": "fixture-ack", "timestamp": obj["status"]["completionTime"],
                  "logName": f"projects/{gate.PROJECT}/logs/run.googleapis.com%2Fstdout",
                  "resource": {"type": "cloud_run_job", "labels": {"project_id": gate.PROJECT, "location": gate.REGION,
@@ -136,7 +139,7 @@ class RehearsalGateTest(unittest.TestCase):
         resource = result["execution"]
         trial = result["draftAckDrill"]
         for target, changes in ((trial, {"createAttempts": True}), (trial, {"createAttempts": 2}),
-                (trial["withheld"], {"number": 2}), (trial["withheld"], {"head": "f" * 40}),
+                (trial["withheld"], {"number": 3}), (trial["withheld"], {"head": "f" * 40}),
                 (trial["withheld"], {"requestId": ""}), (trial["recovered"], {"number": 99}),
                 (result["draft"], {"creationAcknowledgment": None}), (entry["labels"], {"task_attempt": "1"}),
                 (result, {"execution": resource + "2"}), (entry, {"timestamp": "2027-01-01T00:00:00Z"})):
@@ -144,10 +147,10 @@ class RehearsalGateTest(unittest.TestCase):
                 gate.draft_ack_proof(resource, obj, [entry])
         with self.assertRaises(gate.HandoffError):
             gate.draft_ack_proof(resource, obj, [entry, entry])
-        with patch.object(gate, "read_fixture_draft", return_value=(2, proof["draftHead"])), self.assertRaisesRegex(
+        with patch.object(gate, "read_fixture_draft", return_value=(1, proof["draftHead"])), self.assertRaisesRegex(
                 gate.HandoffError, "GitHub inventory"):
             gate.inspect_draft_ack(resource, read=lambda _: obj, logs=lambda *_: [entry], api=Mock())
-        with patch.object(gate, "read_fixture_draft", return_value=(1, proof["draftHead"])):
+        with patch.object(gate, "read_fixture_draft", return_value=(2, proof["draftHead"])):
             self.assertEqual(gate.inspect_draft_ack(resource, read=lambda _: obj, logs=lambda *_: [entry], api=Mock()), proof)
 
     def test_ack_drill_rechecks_provider_record_and_candidate_image(self):
@@ -159,8 +162,6 @@ class RehearsalGateTest(unittest.TestCase):
             controllerEntrypoint=gate.digest({"command": container["command"], "args": container["args"]}))
         with patch.object(gate, "describe_execution", return_value=obj), patch.object(gate, "drill_stdout", return_value=[entry]):
             gate.verify_ack_drill(receipt)
-            with patch.dict(receipt, draftNumber=99), self.assertRaisesRegex(gate.HandoffError, "same execution"):
-                gate.verify_ack_drill(receipt)
             with patch.dict(task, serviceAccountName="other"), self.assertRaisesRegex(gate.HandoffError, "identity or command"):
                 gate.verify_ack_drill(receipt)
             with patch.dict(result["draftAckDrill"]["withheld"], requestId="TEST:CHANGED"), self.assertRaisesRegex(
@@ -174,6 +175,18 @@ class RehearsalGateTest(unittest.TestCase):
         review = {"id": 12, "user": {"id": author}, "issue_url": gate.ISSUE,
                   "body": body or "Independently verified MB-03 rehearsal PASS " + gate.digest(receipt)}
         gate.check({"receipt": receipt, "reviewComment": 12}, review, pins or self.pins, self.now)
+
+    def test_lost_ack_drill_cannot_reuse_a_full_rehearsal_identity(self):
+        for field in ("execution", "executionUid", "attemptNonce", "draftNumber", "execution-alias"):
+            receipt = copy.deepcopy(self.receipt)
+            ack = receipt["lostAcknowledgmentProof"]
+            if field == "execution-alias":
+                ack["execution"] = receipt["execution"].replace(gate.PROJECT, "211508256780", 1)
+            else:
+                ack[field] = receipt[field]
+            receipt["lostAcknowledgmentEvidenceSha256"] = gate.digest(ack)
+            with self.subTest(field=field), self.assertRaisesRegex(gate.HandoffError, "separate"):
+                self.verify(receipt)
 
     def test_digest_alone_cannot_satisfy_the_separate_lost_ack_drill(self):
         self.receipt.pop("lostAcknowledgmentProof", None)
@@ -755,6 +768,21 @@ class RehearsalGateTest(unittest.TestCase):
                   default_workflow_url: workflow_file, workflow_meta_url: workflow_meta,
                   main_ref_url: main_ref, head_ref_url: head_ref, jobs_url: jobs,
                   list_url: {"total_count": 1, "workflow_runs": [run]}}
+        # Both proposals coexist. The verifier must still find exactly one on each authorized head.
+        drill = receipt["lostAcknowledgmentProof"]
+        drill_pr = dict(pr, number=2, head=dict(pr["head"], ref=gate.DRILL_BRANCH),
+                        body=f"Disposable rehearsal execution {drill['execution']}\nWorker evidence SHA-256 {drill['workerEvidenceSha256']}")
+        drill_query = draft_url.replace("001&", "001-ack-drill&")
+        github[drill_query] = [drill_pr]
+        github[f"{root}/git/ref/heads/{gate.DRILL_BRANCH}"] = dict(head_ref, ref="refs/heads/" + gate.DRILL_BRANCH)
+        def read_drill():
+            return gate.read_fixture_draft(drill["execution"], drill["workerEvidenceSha256"], 123,
+                                           github.__getitem__, ack_drill=True)
+        self.assertEqual(read_drill(), (2, head))
+        with patch.dict(github, {drill_query: [drill_pr, drill_pr]}), self.assertRaisesRegex(gate.HandoffError, "exactly one"):
+            read_drill()
+        with patch.dict(github, {drill_query: [pr]}), self.assertRaisesRegex(gate.HandoffError, "lineage"):
+            read_drill()
         gate.verify_github(receipt, github.__getitem__)
         for steps in ([], [checkout], [dict(checkout, conclusion="skipped"), check_edit],
                       [checkout, dict(check_edit, status="in_progress")], [checkout, dict(check_edit, conclusion="skipped")],
@@ -1010,6 +1038,9 @@ class RehearsalGateTest(unittest.TestCase):
             with (self.subTest(label=label), patch.dict(labels, {"run.googleapis.com/" + label: malformed}),
                   patch.dict(receipt, {field: malformed}), self.assertRaisesRegex(gate.HandoffError, "UID or generation")):
                 gate.verify_execution(receipt, lookup)
+        drill = {"name": "PBOS_REHEARSAL_DRAFT_ACK_DRILL", "value": "withhold-one-create-response"}
+        with patch.dict(container, env=[*container["env"], drill]), self.assertRaisesRegex(gate.HandoffError, "drill override"):
+            gate.verify_execution(receipt, lookup)
         with patch.dict(container, env=[*container["env"], *self.clean_neon_env()]):
             with self.assertRaisesRegex(gate.HandoffError, "Executed rehearsal Neon database"):
                 gate.verify_execution(receipt, lookup)

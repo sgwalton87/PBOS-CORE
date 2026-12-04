@@ -10,6 +10,7 @@ export interface RehearsalPublicationContext {
   executionStartedAt: number;
   executionAttemptNonce: string;
   writerBotId: number;
+  ackDrill?: boolean;
   checkpointSha256: string;
   binding: RemoteWorkerBinding;
   trust: Pick<RemoteWorkerTrust, "authorityId" | "providerId" | "publicKey" | "isolationProfile">;

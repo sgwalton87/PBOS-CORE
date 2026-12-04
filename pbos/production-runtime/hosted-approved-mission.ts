@@ -32,6 +32,7 @@ export interface HostedExecutionDependencies {
 type ExecutorFor = (mission: MissionQueueItem, lease: HostedExecutionLease,
   current: HostedExecutionDependencies["assertFencedLease"]) => ProductionMissionExecutor | undefined;
 interface RehearsalPublication {
+  readonly ackDrill?: boolean;
   verifyPublication(): Promise<void>;
   finish(sequence: ProductionMissionSequence, lease: HostedExecutionLease,
     current: HostedExecutionDependencies["assertFencedLease"]): Promise<void>;
@@ -69,7 +70,7 @@ export function runHostedApprovedRehearsal(
       Number.isSafeInteger(writerBotId) && writerBotId > 0 &&
       verifyHostedRehearsalApproval(approval, {
         missionId, repository: request.repository, commit: request.commit, operatorId: request.actorId, scope
-      }, dependencies.disposableNamespace, writerBotId, dependencies.trustedPublicKeyPem);
+      }, dependencies.disposableNamespace, writerBotId, dependencies.trustedPublicKeyPem, new Date(), publication.ackDrill);
   };
   return runHostedAuthorizedMission(runner, request, approval, dependencies, executorFor, authorized, {
     verifyPublication: publication.verifyPublication,
