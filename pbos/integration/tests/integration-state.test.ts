@@ -1,7 +1,7 @@
-import { mkdtempSync, writeFileSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
     ConnectedSystemRegistry, DomainRegistrationRegistry, FileIntegrationStateRepository, IdentityMapper,
     InMemoryIntegrationStateRepository, IntegrationStateMigrationRegistry, requestHash,
@@ -73,6 +73,46 @@ describe("CIP-038 integration state and migrations", () => {
         const second = new ConnectedSystemRegistry(new FileIntegrationStateRepository(path), "ORG-001");
         first.revoke("CONNECTOR-001", "Credential compromise", "operator-1", "approval-1");
         expect(second.get("CONNECTOR-001")).toMatchObject({ status: "SUSPENDED", certification: "REVOKED" });
+    });
+
+    it("preserves opaque response and audit details across reopen, backup, restore and a subsequent write", () => {
+        const root = mkdtempSync(join(tmpdir(), "pbos-restore-payload-"));
+        onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+        const org = "ORG-001";
+        const db = join(root, "state.json");
+        const backup = join(root, "backup.json");
+        const stamp = new Date("2026-08-04T01:02:03.000Z");
+        const payload = { expiresAt: "on completion", nested: [{ registeredAt: "2026-08-04",
+            updatedAt: "2026-08-04T13:00:00+02:00", recordedAt: null }] };
+        const source = new FileIntegrationStateRepository(db);
+        source.claimIdempotency({ organizationId: org, key: "r1", requestHash: requestHash(payload),
+            operation: "RECORD_RESULT", response: payload, recordedAt: stamp });
+        source.appendEvent(org, { eventId: "e1", connectorId: "c1", type: "RESPONDED",
+            provenance: ["provider"], occurredAt: stamp, details: payload });
+        source.backup(backup);
+        const restored = new FileIntegrationStateRepository(join(root, "restored.json"));
+        restored.restore(backup);
+        restored.saveConnector(org, connector());
+        for (const store of [new FileIntegrationStateRepository(db), restored]) {
+            const event = store.events(org)[0];
+            const record = store.idempotency(org, "r1");
+            expect(event.details).toStrictEqual(payload);
+            expect(record?.response).toStrictEqual(payload);
+            expect(record?.recordedAt).toEqual(stamp);
+            expect(event.occurredAt).toEqual(stamp);
+        }
+    });
+
+    it("refuses to rewrite an invalid repository timestamp as null", () => {
+        const root = mkdtempSync(join(tmpdir(), "pbos-restore-date-"));
+        onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+        const db = join(root, "state.json");
+        const store = new FileIntegrationStateRepository(db);
+        store.saveConnector("ORG-001", connector());
+        const bytes = readFileSync(db, "utf8").replace(connector().registeredAt.toISOString(), "unparseable");
+        writeFileSync(db, bytes);
+        expect(() => store.saveConnector("ORG-001", { ...connector("c2"), version: "2.0.0" })).toThrow("registeredAt");
+        expect(readFileSync(db, "utf8")).toBe(bytes);
     });
 
     it("migrates forward, protects idempotency keys, and restores backups", () => {
