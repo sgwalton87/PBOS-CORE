@@ -31,13 +31,14 @@ class RehearsalReadinessTest(unittest.TestCase):
                "PBOS_EXPECTED_NEON_HOST": "ep-clean-pooler.neon.tech", "PBOS_PLAYBOOK_SOURCE_SHA": source,
                "PBOS_PLAYBOOK_IMAGE": worker, "PBOS_MISSION_EXECUTION_APPROVED": "false",
                "PBOS_REHEARSAL_EXECUTION_APPROVED": "false"}
-        task = {"serviceAccountName": gate.SERVICE_ACCOUNT, "maxRetries": 0,
+        task = {"serviceAccountName": gate.SERVICE_ACCOUNT, "maxRetries": 0, "timeoutSeconds": "600",
                 "containers": [{"image": image, "command": gate.COMMAND, "args": [*gate.ARGS, "--verify-rehearsal-bindings"],
                                 "env": [{"name": k, "value": v} for k, v in env.items()]}],
                 "volumes": [{"name": "state", "csi": {"readOnly": True}}]}
         template = {"parallelism": 1, "taskCount": 1, "template": {"spec": task}}
         region = {"cloud.googleapis.com/location": gate.REGION}
-        spec = {"template": {"metadata": {"annotations": {}}, "spec": template}}
+        self.runtime = {"run.googleapis.com/execution-environment": "gen2"}
+        spec = {"template": {"metadata": {"annotations": self.runtime.copy()}, "spec": template}}
         self.manifest = {"apiVersion": "run.googleapis.com/v1", "kind": "Job", "metadata": {"name": gate.REHEARSAL_JOB}, "spec": spec}
         self.job = copy.deepcopy(self.manifest)
         self.job["metadata"].update(uid="job-uid", generation=3, namespace=gate.STAGING_PROJECT_NUMBER, labels=region)
@@ -49,6 +50,7 @@ class RehearsalReadinessTest(unittest.TestCase):
                        "run.googleapis.com/jobGeneration": "3"}}, "spec": copy.deepcopy(template),
             "status": {"succeededCount": 1, "startTime": "2026-12-03T23:40:00Z", "completionTime": "2026-12-03T23:40:08Z",
                        "conditions": [{"type": "Completed", "status": "True"}]}}
+        self.execution["metadata"]["annotations"] = self.runtime.copy()
         self.executable_task = self.execution["spec"]["template"]["spec"]
         self.executable_task["containers"][0]["image"] = self.child
         self.receipt = {"schema": gate.SCHEMA, "status": gate.STATUS, "attemptNonce": nonce,
@@ -124,7 +126,7 @@ class RehearsalReadinessTest(unittest.TestCase):
             (self.execution["status"], {"retriedCount": 1}, "did not complete once"),
             (task["containers"][0], {"args": [*gate.ARGS, "--disposable-rehearsal"]}, "differs from the reviewed manifest"),
             (task["volumes"][0]["csi"], {"readOnly": False}, "differs from the reviewed manifest"),
-            (self.execution["metadata"], {"annotations": {"run.googleapis.com/secrets": "alias:projects/another/secrets/example"}},
+            (self.execution["metadata"], {"annotations": {**self.runtime, "run.googleapis.com/secrets": "alias:projects/another/secrets/example"}},
              "differs from the reviewed manifest"),
         ):
             with self.subTest(changes=changes), patch.dict(target, changes), self.assertRaisesRegex(gate.HandoffError, error):
@@ -132,15 +134,31 @@ class RehearsalReadinessTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "index digest mismatch"):
             self.verify(index=self.index + b"\n")
 
-    def test_omitted_empty_provider_metadata_cannot_hide_annotation_drift(self):
+    def test_omitted_client_annotation_cannot_hide_runtime_drift(self):
         self.manifest["spec"]["template"]["metadata"]["annotations"]["run.googleapis.com/client-name"] = "gcloud"
         self.sha = gate.digest(self.manifest)
         job_template = self.job["spec"]["template"]
-        del job_template["metadata"]
         self.assertEqual(self.verify()["receipt"], self.receipt)
-        with patch.dict(job_template, metadata={"annotations": {"run.googleapis.com/vpc-access-connector": "changed"}}), \
+        with patch.dict(job_template["metadata"]["annotations"], {"run.googleapis.com/vpc-access-connector": "changed"}), \
                 self.assertRaisesRegex(gate.HandoffError, "Observed rehearsal job differs"):
             self.verify()
+
+    def test_runtime_policy_must_come_from_the_actual_execution(self):
+        key = "run.googleapis.com/network-interfaces"
+        for obj in (self.manifest, self.job):
+            obj["spec"]["template"]["metadata"]["annotations"][key] = '[{"network":"net","subnetwork":"sub"}]'
+        self.sha = gate.digest(self.manifest)
+        valid = {**self.runtime, key: '[{ "subnetwork":"sub", "network": "net"}]'}
+        meta = self.execution["metadata"]
+        with patch.dict(meta, annotations={**valid, "run.googleapis.com/operation-id": "provider-id"}):
+            self.assertEqual(self.verify()["receipt"], self.receipt)
+        for annotations in ({}, {**valid, "run.googleapis.com/execution-environment": "gen1"}, self.runtime,
+                            {**valid, key: '[{"network":"other"}]'}, {**valid, key: None}, {**valid, key: "invalid"},
+                            {**valid, key: '[{"network":"net","network":"other"}]'},
+                            {**valid, "run.googleapis.com/vpc-access-connector": "other"},
+                            {**valid, "run.googleapis.com/vpc-access-egress": "all-traffic"}):
+            with self.subTest(annotations=annotations), patch.dict(meta, annotations=annotations), self.assertRaises(gate.HandoffError):
+                self.verify()
 
     def test_rejects_spliced_or_duplicate_receipts(self):
         for target, changes, error in (
