@@ -1,5 +1,7 @@
-import { readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import type { Sandbox } from "@vercel/sandbox";
 import { describe, expect, it, vi } from "vitest";
@@ -104,6 +106,67 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
             await expect(f.provider.provision(f.binding, f.signal)).rejects.toThrow("repeated");
         }
     );
+
+    it.each([
+        ["approved edit", ""],
+        ["empty edit", "only the approved regular file may change"],
+        ["extra tracked edit", "only the approved regular file may change"],
+        ["extra ignored file", "only the approved regular file may change"],
+        ["stale checkout", "source revision changed"],
+        ["conflicting output bytes", "unexpected canary output"]
+    ])("E01 collects a real detached Git checkout: %s", async (scenario, reason) => {
+        const checkout = realpathSync(mkdtempSync(join(tmpdir(), "pbos-collect-")));
+        const path = playbookRemotePath("MB03-MISSION-001");
+        const target = join(checkout, path);
+        const env = { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+        const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8", env });
+        try {
+            git("init", "-q");
+            mkdirSync(dirname(target), { recursive: true });
+            writeFileSync(target, before);
+            writeFileSync(join(checkout, ".gitignore"), "ignored-output\n");
+            git("add", ".");
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Source");
+            const revision = git("rev-parse", "HEAD").trim();
+            git("checkout", "-q", "--detach", revision);
+            const f = setup("MB03-MISSION-001", { sourceSha: revision, before,
+                codexBinaryDigest: "a".repeat(64), modelOrigin: "https://broker.example.invalid" });
+            const provision = await f.provider.provision(f.binding, f.signal);
+            let collected = false;
+            f.vm.runCommand.mockImplementation(async ({ cmd, args }) => {
+                if (cmd === "runuser" && args?.includes("exec")) {
+                    if (scenario !== "empty edit") writeFileSync(target, scenario === "conflicting output bytes" ? "wrong" : after);
+                    if (scenario === "extra tracked edit") writeFileSync(join(checkout, ".gitignore"), "changed\n");
+                    if (scenario === "extra ignored file") writeFileSync(join(checkout, "ignored-output"), "extra");
+                    if (scenario === "stale checkout") git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "--allow-empty", "-qm", "Later revision");
+                }
+                if (cmd === "python3" && args?.length === 7) {
+                    // Execute the provider's collector, substituting only the disposable VM mount.
+                    expect(args.slice(4)).toEqual([path, revision, after]);
+                    const result = spawnSync(cmd, [...args.slice(0, 3), checkout, ...args.slice(4)], { env, encoding: "utf8" });
+                    expect(result.error).toBeUndefined();
+                    expect(result.status).toBe(reason ? 1 : 0);
+                    expect(result.stderr.trim()).toBe(reason);
+                    collected = true;
+                    return { exitCode: result.status!, stdout: async () => result.stdout };
+                }
+                return { exitCode: cmd === "curl" ? 6 : 0, stdout: async () => "" };
+            });
+            const result = f.provider.execute(f.binding, { title: "Fixture", rationale: "Collect scoped edit" }, f.signal);
+            if (reason) await expect(result).rejects.toThrow("independent sandbox collector rejected");
+            else {
+                const output = await result;
+                expect(output.files).toEqual([{ path, contentBase64: Buffer.from(after).toString("base64") }]);
+                verifyRemoteReturn(f.binding, verifyProvision(f.binding, provision, f.trust, Date.now()),
+                    output.receipt, f.trust.publicKey, Date.now());
+            }
+            expect(collected).toBe(true);
+            await f.provider.dispose(f.binding);
+        } finally {
+            rmSync(checkout, { recursive: true, force: true });
+        }
+    });
 
     it("uses one exact patch for rehearsal without changing the signed worker invocation", async () => {
         const workerArgs = async (rehearsal: boolean) => {
