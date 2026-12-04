@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -116,6 +117,77 @@ class RehearsalStorageAccessTest(unittest.TestCase):
                     patch.object(access, "controller_storage_routes", side_effect=[routes, protected]), \
                     self.assertRaisesRegex(access.HandoffError, "separate mission, rehearsal, and journal buckets"):
                 access.storage_access_plan(ATTEMPT, NEIGHBOR)
+
+    def policy_snapshot(self, bucket, *, version=1, bindings=()):
+        return {"kind": "storage#policy", "resourceId": f"projects/_/buckets/{bucket}",
+                "version": version, "etag": f"etag-{bucket}=", "bindings": list(bindings)}
+
+    def test_prepares_both_policies_preserving_existing_bindings_and_etags(self):
+        reader = {"role": "roles/storage.objectViewer", "members": [f"serviceAccount:{PRINCIPAL}"]}
+        operator = {"role": "roles/storage.objectViewer", "members": ["group:operators@example.invalid"],
+                    "condition": {"title": "operator-temporary", "expression": "request.time < timestamp('2030-01-01T00:00:00Z')",
+                                  "description": "Preserve the approved condition"}}
+        data = self.policy_snapshot(DATA, version=3, bindings=[reader, operator])
+        journal = self.policy_snapshot(JOURNAL, bindings=[reader])
+        result = access.prepare_bucket_policies(self.plan, data, journal)
+        self.assertEqual(result["status"], "REHEARSAL_STORAGE_POLICIES_PREPARED")
+        self.assertEqual(result["checks"], self.plan["checks"])
+        self.assertFalse(result["rehearsalExecutionAuthorized"])
+        self.assertFalse(result["missionExecutionAuthorized"])
+        self.assertEqual(data["bindings"], [reader, operator])
+        self.assertEqual(journal["bindings"], [reader])
+        for proposal, snapshot, bucket in zip(result["proposedPolicies"], (data, journal), (DATA, JOURNAL), strict=True):
+            with self.subTest(bucket=bucket):
+                additions = [entry["binding"] for entry in self.plan["proposedBucketBindings"] if entry["bucket"] == bucket]
+                self.assertEqual(proposal["bucket"], bucket)
+                self.assertEqual(proposal["addedBindings"], additions)
+                self.assertEqual(proposal["policy"], {**snapshot, "version": 3, "bindings": snapshot["bindings"] + additions})
+                self.assertEqual(proposal["baselinePolicySha256"], access.digest(snapshot))
+                self.assertEqual(proposal["proposedPolicySha256"], access.digest(proposal["policy"]))
+
+    def test_leaves_matching_policy_unchanged_and_preserves_metadata(self):
+        additions = [entry["binding"] for entry in self.plan["proposedBucketBindings"] if entry["bucket"] == DATA]
+        first = {**additions[0], "condition": {**additions[0]["condition"], "description": "Reviewed earlier"}}
+        snapshot = self.policy_snapshot(DATA, version=3, bindings=[first, additions[1]])
+        result = access.prepare_bucket_policy(DATA, snapshot, additions)
+        self.assertEqual(result["addedBindings"], [])
+        self.assertEqual(result["policy"], snapshot)
+        self.assertEqual(result["proposedPolicySha256"], result["baselinePolicySha256"])
+
+    def test_holds_wrong_bucket_incomplete_snapshot_and_hidden_conditions(self):
+        addition = self.plan["proposedBucketBindings"][0]["binding"]
+        snapshot = self.policy_snapshot(DATA)
+        hidden = {"role": "roles/storage.objectViewer_withcond_abc123", "members": [f"serviceAccount:{PRINCIPAL}"]}
+        for invalid, detail in ((self.policy_snapshot(JOURNAL), "snapshot"),
+                                ({**snapshot, "etag": ""}, "etag"),
+                                ({**snapshot, "version": True}, "complete IAM policy"),
+                                ({**snapshot, "bindings": [hidden]}, "version-3 policy"),
+                                ({**snapshot, "bindings": [addition]}, "conditional IAM binding")):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(access.HandoffError, detail):
+                access.prepare_bucket_policy(DATA, invalid, [addition])
+
+    def test_holds_conflicting_title_and_unconditional_rehearsal_grants(self):
+        addition = self.plan["proposedBucketBindings"][0]["binding"]
+        conflict = {**addition, "condition": {**addition["condition"], "expression": "true"}}
+        snapshot = self.policy_snapshot(DATA, version=3, bindings=[conflict])
+        with self.assertRaisesRegex(access.HandoffError, "conflicts with an existing binding"):
+            access.prepare_bucket_policy(DATA, snapshot, [addition])
+        for member in (*addition["members"], "allUsers", "allAuthenticatedUsers"):
+            with self.subTest(member=member), self.assertRaisesRegex(access.HandoffError, "unconditional grant"):
+                binding = {"role": addition["role"], "members": [member]}
+                access.prepare_bucket_policy(DATA, self.policy_snapshot(DATA, bindings=[binding]), [addition])
+
+    def test_command_uses_both_policy_files_without_contacting_gcloud(self):
+        args = ["rehearsal_storage_access.py", "--attempt-nonce", ATTEMPT, "--neighbor-attempt-nonce", NEIGHBOR]
+        with TemporaryDirectory() as directory:
+            data, journal = Path(directory) / "data.json", Path(directory) / "journal.json"
+            data.write_text(json.dumps(self.policy_snapshot(DATA)), encoding="utf-8")
+            journal.write_text(json.dumps(self.policy_snapshot(JOURNAL)), encoding="utf-8")
+            with patch.object(sys, "argv", args + ["--data-policy", str(data), "--journal-policy", str(journal)]), \
+                    patch("builtins.print") as print_output, patch.object(access, "inspect_storage_access") as inspect:
+                self.assertEqual(access.main(), 0)
+                inspect.assert_not_called()
+                self.assertEqual(json.loads(print_output.call_args.args[0])["status"], "REHEARSAL_STORAGE_POLICIES_PREPARED")
 
     def test_completes_matching_object_and_bucket_policy_inspection(self):
         reader = Mock(side_effect=self.read_view)

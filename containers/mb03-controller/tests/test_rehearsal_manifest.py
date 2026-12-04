@@ -108,6 +108,8 @@ class RehearsalManifestTests(unittest.TestCase):
                 self.assertEqual(container["args"], [*manifest.ARGS, "--disposable-rehearsal"])
                 self.assertEqual(env["PBOS_MISSION_EXECUTION_APPROVED"]["value"], "false")
                 self.assertEqual(env["PBOS_REHEARSAL_EXECUTION_APPROVED"]["value"], "true")
+                self.assertEqual(env["PBOS_REHEARSAL_WRITER_BOT_ID"]["value"], "365019426")
+                self.assertEqual(report["writerBotId"], 365019426)
                 self.assertEqual("PBOS_REHEARSAL_DRAFT_ACK_DRILL" in env, ack)
                 self.assertEqual(candidate["maxRetries"], 0)
                 self.assertEqual(candidate["volumes"][:-1], read_task["volumes"])
@@ -120,6 +122,15 @@ class RehearsalManifestTests(unittest.TestCase):
                 execution = check_runtime(container)
                 self.assertEqual(execution.returncode, 0, execution.stderr)
         self.assertEqual(readiness, original)
+
+    def test_execution_candidate_rejects_app_and_installation_ids_as_writer_bot(self):
+        baseline = manifest.render_rehearsal_job_manifest(self.signed, self.seed_receipt, self.seed_state, self.render_inputs)
+        readiness, reviewed_sha = baseline["manifest"], baseline["verification"]["manifestSha256"]
+        # Both identifiers belong to the fixture writer setup on issue #95.
+        for id_type, identifier in (("GitHub App", 6065703), ("installation", 189184418)):
+            with self.subTest(id_type=id_type), self.assertRaisesRegex(manifest.HandoffError, "GitHub bot user ID"):
+                execution_manifest.prepare_execution_manifest(readiness, reviewed_sha, self.signed,
+                    {**self.execution_inputs(), "writerBotId": identifier})
 
     def test_execution_candidate_holds_on_drift_or_reused_credentials(self):
         baseline = manifest.render_rehearsal_job_manifest(self.signed, self.seed_receipt, self.seed_state, self.render_inputs)
