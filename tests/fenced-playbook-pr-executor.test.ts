@@ -47,6 +47,33 @@ describe("bounded Playbook PR executor",()=>{
    expect(api.createBranch).not.toHaveBeenCalled();
    expect(api.createFile).not.toHaveBeenCalled();
  });
+ it.each(["stable", "base moved", "head moved", "draft disappeared", "draft replaced"] as const)(
+   "reads back the tracked mission draft after verifying its bytes when %s", async scenario => {
+     const api = setup();
+     const id = "MB03-MISSION-001";
+     const mission = {...input, missionId: id, branch: "pbos/mission-" + id, path: "docs/pbos-missions/" + id + ".md"};
+     const held = {...lease, resource: "pbos:mission:" + mission.repository + ":" + id};
+     const head = "b".repeat(40);
+     const draft = {number: 123, url: "https://github.com/" + mission.repository + "/pull/123", headSha: head, baseSha: mission.baseSha};
+     let bytesRead = false;
+     api.getBranchSha.mockImplementation(async (_repo, ref) => {
+       if (ref === "main") return bytesRead && scenario === "base moved" ? "c".repeat(40) : mission.baseSha;
+       return bytesRead && scenario === "head moved" ? "d".repeat(40) : head;
+     });
+     api.getFileContent.mockImplementation(async () => { bytesRead = true; return mission.content; });
+     api.findPullRequest.mockImplementation(async () => {
+       if (bytesRead && scenario === "draft disappeared") return null;
+       if (bytesRead && scenario === "draft replaced") return {...draft, number: 456, url: draft.url.replace("123", "456")};
+       return draft;
+     });
+     const result = createFencedPlaybookPr(api, held, async () => true, mission);
+     if (scenario === "stable") await expect(result).resolves.toMatchObject(draft);
+     else await expect(result).rejects.toThrow("draft changed during reconciliation");
+     expect(api.findPullRequest).toHaveBeenCalledTimes(2);
+     expect(api.createPullRequest).not.toHaveBeenCalled();
+     expect(api.createBranch).not.toHaveBeenCalled();
+     expect(api.updateTrackedFile).not.toHaveBeenCalled();
+   });
  it("rejects an existing PR whose file differs from the signed content",async()=>{
    const api=setup();api.findPullRequest.mockImplementation(async()=>({url:"https://github.com/sgwalton87/playbook-platform/pull/123",number:123}));
    api.getFileContent.mockImplementation(async()=>"stale content");
