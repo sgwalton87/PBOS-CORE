@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import { AuthorityLedger } from "./authority-ledger";
 import {
     ActionRisk,
+    hasBuildGrantRevocation,
     AUTHORITY_MODES,
     BUILD_ACTIONS,
     AutonomousBuildGrant,
@@ -76,10 +77,14 @@ export class BuildAuthorityService {
     revoke(grantId: string, reason: string, at = new Date()): AutonomousBuildGrant {
         const grant = this.grants.get(grantId);
         if (!grant) throw new Error(`Build grant not found: ${grantId}`);
-        if (!reason) throw new Error("Build grant revocation requires a reason.");
+        if (!hasText(reason)) throw new Error("Build grant revocation requires a reason.");
+        if (hasBuildGrantRevocation(grant)) return grant;
+        if (!(at instanceof Date) || !Number.isFinite(at.getTime()) || at < grant.issuedAt) {
+            throw new Error("Build grant revocation requires a valid time at or after issuance.");
+        }
         const revoked = { ...grant, revokedAt: at, revocationReason: reason };
         this.grants.update(revoked);
-        return revoked;
+        return this.grants.get(grantId)!;
     }
 
     audit(grantId: string) {
@@ -103,7 +108,7 @@ export class BuildAuthorityService {
         }
         if (!knownRisk(request.risk)) return deny("Build request has an unrecognized risk.");
         const approved = hasText(request.explicitApprovalId);
-        if (grant.revokedAt) return deny("Build grant has been revoked.");
+        if (hasBuildGrantRevocation(grant)) return deny("Build grant has been revoked.");
         if (!(grant.expiresAt > decidedAt && grant.expiresAt > request.requestedAt)) return deny("Build grant has expired or has an invalid time window.");
         if (!(grant.issuedAt <= request.requestedAt && request.requestedAt <= decidedAt)) {
             return deny("Build request falls outside the active grant window.");

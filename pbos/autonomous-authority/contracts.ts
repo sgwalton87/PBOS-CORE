@@ -53,6 +53,11 @@ export interface AutonomousBuildGrant {
     readonly revocationReason?: string;
 }
 
+/** A partial historical revocation also closes the grant until independently reconciled. */
+export function hasBuildGrantRevocation(grant: AutonomousBuildGrant): boolean {
+    return grant.revokedAt !== undefined || grant.revocationReason !== undefined;
+}
+
 export interface BuildAuthorityRequest {
     readonly grantId: string;
     readonly systemId: string;
