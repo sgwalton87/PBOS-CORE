@@ -36,4 +36,16 @@ describe("CIP-047 runtime operations evidence", () => {
         expect(() => verifyRuntimeOperations({ ...valid(), recovery: { ...valid().recovery, observedRtoMinutes: 61 } }))
             .toThrow("RPO or RTO");
     });
+
+    it.each([
+        ["missing runbooks", { runbooks: {} }],
+        ["text posing as verified routing", { notificationChannelsVerified: "false" }],
+        ["text posing as enabled alerts", { alerts: valid().alerts.map(a => ({ ...a, enabled: "false" })) }],
+        ["empty notification destination", { alerts: valid().alerts.map(a => ({ ...a, notificationChannelIds: [" "] })) }],
+        ["missing exposure finding", { incident: { ...valid().incident, sensitiveDataExposed: undefined } }],
+        ["report predating incident closure", { observedAt: valid().incident.detectedAt }],
+        ["deadline exceeded by one millisecond", { incident: { ...valid().incident, acknowledgedAt: "2026-08-04T22:05:00.001Z" } }],
+    ] as const)("holds operational evidence with %s", (_reason, change) => {
+        expect(() => verifyRuntimeOperations({ ...valid(), ...change } as RuntimeOperationsObservation)).toThrow();
+    });
 });

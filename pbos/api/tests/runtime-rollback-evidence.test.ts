@@ -35,4 +35,12 @@ describe("CIP-047 runtime rollback evidence", () => {
         expect(() => verifyRuntimeRollback({ ...valid(), anonymousConnectorStatus: 200 }))
             .toThrow("fail-closed");
     });
+
+    it.each([
+        ["text posing as verified denial", { degradedDependencyDenied: "false" }],
+        ["another service's revision", { latestReadyRevision: "another-service-00003-abc" }],
+        ["a non-string candidate digest", { candidateImageDigest: [digest("b")] }],
+    ] as const)("holds rollback evidence with %s", (_reason, change) => {
+        expect(() => verifyRuntimeRollback({ ...valid(), ...change } as RuntimeRollbackObservation)).toThrow();
+    });
 });

@@ -55,7 +55,7 @@ class BrokerRolloutTests(unittest.TestCase):
         self.assertEqual(self.writes, 1)
 
     def test_rejects_generation_or_spec_drift_before_write(self):
-        for field, value in (("generation", 2), ("uid", "other")):
+        for field, value in (("generation", 2), ("generation", True), ("generation", 1.5), ("uid", "other")):
             with self.subTest(field=field):
                 with self.assertRaises(ValueError):
                     broker.manifest(dict(self.live, metadata={**self.live["metadata"], field: value}))
@@ -84,4 +84,24 @@ class BrokerRolloutTests(unittest.TestCase):
         self.serving_digest = broker.OLD
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             broker.rollout(self.api, True)
+        self.assertEqual(self.writes, 1)
+
+    def test_ready_revision_with_different_startup_command_is_held(self):
+        def drift(method, path, body=None):
+            result = self.api(method, path, body)
+            if "/revisions/" in path and not path.endswith(broker.PREVIOUS):
+                result["spec"]["containers"][0]["command"] = ["/bin/true"]
+            return result
+        with self.assertRaisesRegex(ValueError, "command"):
+            broker.rollout(drift, True)
+        self.assertEqual(self.writes, 1)
+
+    def test_unhealthy_candidate_holds_promotion_after_one_update(self):
+        def degraded(method, path, body=None):
+            result = self.api(method, path, body)
+            if method == "GET" and path == broker.SERVICE and self.writes:
+                result["status"]["conditions"][0]["status"] = "False"
+            return result
+        with self.assertRaisesRegex(ValueError, "not Ready"):
+            broker.rollout(degraded, True)
         self.assertEqual(self.writes, 1)
