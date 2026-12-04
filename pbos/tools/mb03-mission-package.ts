@@ -240,14 +240,21 @@ function rehearsalPublicKeyFingerprint(publicKeyPem: string): string {
     return fingerprint;
 }
 
+function requireRehearsalOperatorId(operatorId: unknown): void {
+    if (typeof operatorId !== "string" || !operatorId || operatorId !== operatorId.trim()) {
+        throw new Error("Expected a nonempty test operator ID without surrounding whitespace.");
+    }
+}
+
 /** Describe the exact test payload and canonical bytes for independent custody review. */
 export function previewProtectedRehearsalApproval(operatorId: string, bindings: RehearsalPackageBindings, now = new Date()) {
     const { storageId, writerBotId, publicKeyPem } = bindings;
     const stateNamespace = `mb03-rehearsal-${storageId}`;
-    if (!operatorId || operatorId !== operatorId.trim() || !Number.isSafeInteger(writerBotId) || writerBotId < 1 ||
+    requireRehearsalOperatorId(operatorId);
+    if (!Number.isSafeInteger(writerBotId) || writerBotId < 1 ||
         !isPlaybookRehearsalScope({ missionId: REHEARSAL_MISSION, repository: MB03_PLAYBOOK_REPOSITORY,
             stateNamespace, attemptId: storageId })) {
-        throw new Error("Expected a test operator, rehearsal storage UUID and positive writer bot ID.");
+        throw new Error("Expected a rehearsal storage UUID and positive writer bot ID.");
     }
     const testPublicKeySha256 = rehearsalPublicKeyFingerprint(publicKeyPem);
     const payload: SignedHostedRehearsalApproval["payload"] = {
@@ -267,6 +274,7 @@ export function validateProtectedRehearsalFile(file: ProtectedRehearsalFile, bin
     const { storageId, writerBotId, publicKeyPem } = bindings;
     const namespace = `mb03-rehearsal-${storageId}`;
     const { operatorId, nonce } = approval.payload;
+    requireRehearsalOperatorId(operatorId);
     if (!Number.isSafeInteger(writerBotId) || writerBotId < 1 || nonce !== storageId ||
         !isPlaybookRehearsalScope(mission) || target.missionId !== REHEARSAL_MISSION ||
         target.after !== REHEARSAL_OUTPUT || digest(target.before) !== rehearsalWorker.beforeSha256 ||
