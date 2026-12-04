@@ -44,6 +44,13 @@ describe("Master Builder governed queue preview", () => {
     expect(previewMasterBuilderMission([mission("a", ["unknown"])], ready).blockers).toContain("QUEUE_INVALID");
     expect(previewMasterBuilderMission([mission("a"), mission("a")], ready).blockers).toContain("QUEUE_INVALID");
   });
+  it.each([{ status: "PAUSED" }, { status: null }, { approvalRequired: "false" },
+    { approvalRequired: null }, { missionId: " " }, { systemId: " " }])("holds malformed queue metadata %j", changed => {
+    const item = { ...mission("queued"), ...changed } as MissionQueueItem;
+    expect(previewMasterBuilderMission([item], ready)).toMatchObject({
+      status: "BLOCKED", candidate: null, blockers: ["QUEUE_INVALID"], executionAuthorized: false,
+    });
+  });
   it("returns no candidate for an empty queue", () => {
     expect(previewMasterBuilderMission([], ready)).toMatchObject({
       status: "EMPTY", candidate: null, blockers: ["NO_ELIGIBLE_MISSION"],

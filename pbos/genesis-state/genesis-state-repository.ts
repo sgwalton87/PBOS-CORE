@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { boundMissionId, GovernedMissionQueue } from "../production-runtime/mission-queue";
+import { assertMissionQueueEntry, boundMissionId, GovernedMissionQueue } from "../production-runtime/mission-queue";
 import { AutonomousBuildGrant, hasBuildGrantRevocation } from "../autonomous-authority";
 import { GenesisBuildSession } from "../genesis-console/genesis-control-plane";
 import { GenesisSystemDefinition } from "../genesis-console/system-definition";
@@ -444,6 +444,10 @@ export class GenesisStateRepository {
         return [...(this.store.read().missionQueue ?? [])].filter(item => !systemId || item.systemId === systemId);
     }
     saveMissionQueue(items: readonly MissionQueueItem[], systemId: string): void {
+        for (const item of items) {
+            assertMissionQueueEntry(item);
+            if (item.systemId !== systemId) throw new Error("Queue replacement contains a different system identity.");
+        }
         this.store.update(state => {
             const queue = state.missionQueue ?? [];
             const holds = new Map<string, string>();
