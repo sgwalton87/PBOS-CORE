@@ -28,22 +28,29 @@ export interface IndependentVerification {
     readonly documentationDigest: string;
 }
 
-export interface GitHubVerificationPolicy {
+interface GitHubWorkflowPolicy {
     readonly baseRef: string;
     readonly workflowId: number;
     readonly workflowPath: string;
     readonly workflowDigest: string;
-    readonly jobName: string;
 }
+
+export type GitHubVerificationPolicy = GitHubWorkflowPolicy & (
+    { readonly jobName: string } |
+    { readonly requiredJobs: readonly { readonly name: string; readonly steps: readonly string[] }[] }
+);
 
 export class GitHubDisposableProposalReader {
     constructor(private readonly commands: CommandRunner = new NodeCommandRunner()) {}
 
     async verify(repository: string, number: number, proposalSha: string, sourceSha: string, runId: number,
         policy: GitHubVerificationPolicy) {
+        const required = "jobName" in policy ? [{ name: policy.jobName, steps: [] }] : policy.requiredJobs;
         if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !evidenceGitSha(proposalSha) || !evidenceGitSha(sourceSha) ||
             ![number, runId, policy.workflowId].every(value => Number.isSafeInteger(value) && value > 0) ||
-            !policy.baseRef || !policy.jobName || !evidenceSha256(policy.workflowDigest) ||
+            !policy.baseRef || ("jobName" in policy && "requiredJobs" in policy) || !Array.isArray(required) || !required.length ||
+            required.some(item => !item.name || !Array.isArray(item.steps)) ||
+            new Set(required.map(item => item.name)).size !== required.length || !evidenceSha256(policy.workflowDigest) ||
             !/^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(policy.workflowPath)) throw new Error("Invalid GitHub evidence identity.");
         const root = `repos/${repository}`;
         const get = async (path: string, paginate = false) => JSON.parse((await this.commands.run("gh",
@@ -70,14 +77,26 @@ export class GitHubDisposableProposalReader {
         const jobs = pages.flatMap(page => page.jobs);
         if (jobs.length !== count || jobs.some(job => !Number.isSafeInteger(job?.id) || job.id < 1) ||
             new Set(jobs.map(job => job.id)).size !== count) throw new Error("Inconsistent GitHub CI job inventory.");
-        const matching = jobs.filter(job => job.name === policy.jobName);
-        if (matching.length !== 1) throw new Error("Required GitHub CI job was not uniquely identified.");
-        const [job] = matching;
-        if (job.head_sha !== proposalSha || job.run_id !== runId || job.run_attempt !== runAttempt) {
-            throw new Error("Required GitHub CI job identity differs from the verified run.");
-        }
-        if (job.status !== "completed" || job.conclusion !== "success") {
-            throw new Error(`Required GitHub CI job ${policy.jobName}: ${job.status} / ${job.conclusion ?? "pending"}.`);
+        for (const { name, steps } of required) {
+            const matching = jobs.filter(job => job.name === name);
+            if (matching.length !== 1) throw new Error("Required GitHub CI job was not uniquely identified.");
+            const [job] = matching;
+            if (job.head_sha !== proposalSha || job.run_id !== runId || job.run_attempt !== runAttempt) {
+                throw new Error("Required GitHub CI job identity differs from the verified run.");
+            }
+            if (job.status !== "completed" || job.conclusion !== "success") {
+                throw new Error(`Required GitHub CI job ${name}: ${job.status} / ${job.conclusion ?? "pending"}.`);
+            }
+            let previous = 0;
+            for (const stepName of steps) {
+                const matches = Array.isArray(job.steps) ? job.steps.filter((step: {name?: string}) => step?.name === stepName) : [];
+                const step = matches[0];
+                if (matches.length !== 1 || step.status !== "completed" || step.conclusion !== "success" ||
+                    !Number.isSafeInteger(step.number) || step.number <= previous) {
+                    throw new Error(`Missing or unsuccessful GitHub CI step ${name} / ${stepName}.`);
+                }
+                previous = step.number;
+            }
         }
         const pr = await get(`pulls/${number}`);
         const url = `https://github.com/${repository}/pull/${number}`;

@@ -104,6 +104,22 @@ export function verifyTerminalClaims(generation: string, result: ClaimReceipt, r
     return expectedDigest;
 }
 
+interface ExecutionOutcome {
+    spec: { taskCount: unknown; parallelism?: unknown; template: { spec: { maxRetries: unknown } } };
+    status: { succeededCount: unknown; conditions?: readonly {type: string; status: string}[];
+        failedCount?: unknown; retriedCount?: unknown; cancelledCount?: unknown; runningCount?: unknown };
+}
+
+export function verifyTerminalExecutionOutcome(job: ExecutionOutcome): void {
+    const exact = (value: unknown, expected: number) => value === expected || value === String(expected);
+    assert.ok(exact(job.spec.taskCount, 1) && exact(job.spec.parallelism, 1) && exact(job.spec.template.spec.maxRetries, 0));
+    assert.ok(exact(job.status.succeededCount, 1));
+    for (const key of ["failedCount", "retriedCount", "cancelledCount", "runningCount"] as const) {
+        assert.ok(job.status[key] === undefined || exact(job.status[key], 0), `Unexpected Cloud Run ${key}.`);
+    }
+    assert.deepEqual(job.status.conditions?.filter(item => item.type === "Completed").map(item => item.status), ["True"]);
+}
+
 async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: string[]) {
     assert.ok(!extra.length && isNewTerminalExecution(execution));
     assert.ok(evidenceSha256(receiptSha) && /^sha256:[a-f0-9]{64}$/.test(image) && /^[1-9][0-9]*$/.test(ci));
@@ -111,9 +127,7 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
     const labels = job.metadata.labels;
     assert.equal(job.metadata.name, execution);
     assert.equal(labels["run.googleapis.com/jobUid"], "573e3868-7259-4621-bae3-329ebbb44079");
-    assert.equal(Number(job.spec.taskCount), 1);
-    assert.equal(Number(job.status.succeededCount), 1);
-    assert.equal(Number(job.spec.template.spec.maxRetries), 0);
+    verifyTerminalExecutionOutcome(job);
     const [c] = job.spec.template.spec.containers;
     assert.equal(c.image, "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@" + image);
     assert.equal(c.args.at(-1), "--terminal-successor");
@@ -128,11 +142,22 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
     assert.ok(evidenceSha256(result.checkpointSha256));
 
     const {draft} = result;
-    const prs = gh("pulls?state=all&head=sgwalton87%3A" + encodeURIComponent(d.branch) + "&per_page=2");
-    assert.deepEqual(prs.map((pr: {number: number}) => pr.number), [draft.number]);
-    assert.equal(prs[0].user.login, "pbos-mb03-staging-writer[bot]");
-    assert.equal(prs[0].head.ref, d.branch);
-    assert.equal(draft.url, prs[0].html_url);
+    const verifyCurrentDraft = () => {
+        const prs = gh("pulls?state=all&head=sgwalton87%3A" + encodeURIComponent(d.branch) + "&per_page=2");
+        assert.deepEqual(prs.map((pr: {number: number}) => pr.number), [draft.number]);
+        const [pr] = prs;
+        assert.equal(pr.user.login, "pbos-mb03-staging-writer[bot]");
+        assert.equal(pr.head.ref, d.branch);
+        assert.equal(pr.head.sha, draft.headSha);
+        assert.equal(pr.head.repo.full_name, d.repository);
+        assert.equal(pr.base.repo.full_name, d.repository);
+        assert.equal(pr.base.ref, "main");
+        assert.equal(pr.base.sha, d.candidatePublicationBase);
+        assert.equal(pr.html_url, draft.url);
+        assert.equal(pr.draft, true);
+        assert.equal(pr.state, "open");
+    };
+    verifyCurrentDraft();
     assert.equal(draft.branch, d.branch);
     assert.equal(draft.baseSha, d.candidatePublicationBase);
     assert.equal(draft.fileOperation, "modified");
@@ -163,11 +188,14 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
     const policy = {baseRef: "main", workflowId: 327448423, workflowPath: ".github/workflows/ci.yml",
         workflowDigest: "d48ef5d104a49e2a50d6357214c81c8295390d747ba36890bcc8304839777215"};
     for (const sha of [d.candidatePublicationBase, draft.headSha]) assert.equal(evidenceDigest(file(sha, policy.workflowPath)), policy.workflowDigest);
-    for (const jobName of ["Dependency security audit", "validate"]) {
-        await new GitHubDisposableProposalReader().verify(d.repository, draft.number, draft.headSha, d.candidatePublicationBase, Number(ci), {...policy, jobName});
-    }
+    const ciEvidence = await new GitHubDisposableProposalReader().verify(d.repository, draft.number, draft.headSha,
+        d.candidatePublicationBase, Number(ci), { ...policy, requiredJobs: [
+            { name: "Dependency security audit", steps: ["Run actions/checkout@v5", "Dependency security audit"] },
+            { name: "validate", steps: ["Check out repository", "Lint", "PBOS Audit Control", "Test", "Build"] }
+        ] });
+    verifyCurrentDraft();
     return {execution, receiptSha, workerEvidenceSha256: result.workerEvidenceSha256, cleanup, draft: draft.url,
-        head: draft.headSha, ciRun: ci, status: "DELIVERY_EVIDENCE_VERIFIED", certificationGranted: false};
+        head: draft.headSha, ciRun: ci, ciRunAttempt: ciEvidence.runAttempt, status: "DELIVERY_EVIDENCE_VERIFIED", certificationGranted: false};
 }
 
 if (require.main === module) verifyDelivery(process.argv.slice(2)).then(result => console.log(JSON.stringify(result)))
