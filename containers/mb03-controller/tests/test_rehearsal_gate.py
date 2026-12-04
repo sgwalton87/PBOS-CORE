@@ -158,10 +158,28 @@ class RehearsalGateTest(unittest.TestCase):
         receipt = copy.deepcopy(self.receipt)
         task = obj["spec"]["template"]["spec"]
         container, = task["containers"]
+        task["timeoutSeconds"] = "600"
+        obj["metadata"]["annotations"] = {"run.googleapis.com/execution-environment": "gen2"}
+        routes = gate.controller_storage_routes(gate.REHEARSAL_JOB, result["attemptNonce"])
+        container["env"].append({"name": "PBOS_DISPATCH_JOURNAL_BUCKET", "value": routes["journalBucket"]})
+        container["volumeMounts"] = [{"name": "state", "mountPath": "/var/lib/pbos-missions"},
+                                     {"name": "evidence", "mountPath": "/var/lib/pbos-evidence"}]
+        task["volumes"] = [{"name": name, "csi": {"driver": "gcsfuse.run.googleapis.com", "volumeAttributes": {
+            "bucketName": routes["bucket"], "mountOptions": "only-dir=" + routes[name + "Prefix"]}}}
+            for name in ("state", "evidence")]
         receipt["observedContract"].update(controllerImage=proof["controllerImage"], controllerIdentity=task["serviceAccountName"],
             controllerEntrypoint=gate.digest({"command": container["command"], "args": container["args"]}))
         with patch.object(gate, "describe_execution", return_value=obj), patch.object(gate, "drill_stdout", return_value=[entry]):
             gate.verify_ack_drill(receipt)
+            with patch.dict(task, timeoutSeconds="900"), self.assertRaisesRegex(gate.HandoffError, "runtime policy"):
+                gate.verify_ack_drill(receipt)
+            with patch.dict(obj["metadata"]["annotations"], {"run.googleapis.com/vpc-access-egress": "all-traffic"}), \
+                    self.assertRaisesRegex(gate.HandoffError, "runtime policy"):
+                gate.verify_ack_drill(receipt)
+            other = gate.controller_storage_routes(gate.REHEARSAL_JOB, receipt["attemptNonce"])
+            with patch.dict(task["volumes"][0]["csi"]["volumeAttributes"], mountOptions="only-dir=" + other["statePrefix"]), \
+                    self.assertRaisesRegex(gate.HandoffError, "stateDestination mount"):
+                gate.verify_ack_drill(receipt)
             with patch.dict(task, serviceAccountName="other"), self.assertRaisesRegex(gate.HandoffError, "identity or command"):
                 gate.verify_ack_drill(receipt)
             with patch.dict(result["draftAckDrill"]["withheld"], requestId="TEST:CHANGED"), self.assertRaisesRegex(

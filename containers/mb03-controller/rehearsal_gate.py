@@ -1204,6 +1204,9 @@ def verify_ack_drill(receipt):
     require(task["serviceAccountName"] == contract["controllerIdentity"]
             and digest({"command": container["command"], "args": container["args"]}) == contract["controllerEntrypoint"],
             "Acknowledgment drill controller identity or command differs from the reviewed rehearsal")
+    require(controller_runtime_policy_sha(obj["metadata"], task) == receipt["plannedDeployment"]["controllerRuntimePolicySha256"],
+            "Acknowledgment drill controller runtime policy differs from the signed staging job")
+    verify_write_routes(REHEARSAL_JOB, task, storage_bindings(task))
     require_separate_ack_drill(actual, receipt)
     check_controller_image(container, contract["controllerImage"], receipt.get("controllerIndexBase64"))
 

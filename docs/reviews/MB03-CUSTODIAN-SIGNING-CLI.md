@@ -25,6 +25,23 @@ packager and prints the Ed25519 SPKI SHA-256 in the manifest's
 reviewer compares that digest with the fingerprint of the public key in the
 specific numbered staging secret version proposed for the rehearsal.
 
+To bind the fingerprint to that version in the readiness manifest, save the
+provider's metadata with only `name` and `state`. Use the full version resource
+`projects/211508256780/secrets/<name>/versions/<number>` and verify its state is
+`ENABLED`. Pair those metadata with the reviewed public PEM offline.
+
+```sh
+python3 -B containers/mb03-controller/rehearsal_manifest.py \
+  --signed-job "$SIGNED_JOB_EXPORT" --inspect-operator-public-key "$REHEARSAL_PUBLIC_PEM" \
+  --operator-key-version-metadata "$OPERATOR_KEY_VERSION_METADATA"
+```
+
+The reviewer independently verifies the PEM for the numbered version and
+reproduces the returned `reviewSha256`. When rendering or verifying either
+readiness manifest, pass the returned record with `--operator-key-review` and
+the independently reviewed digest with `--reviewed-operator-key-review-sha`.
+The readiness runtime checks the mounted PEM against the pinned fingerprint.
+
 ## Recovery of the interrupted Mission 001
 
 From a reviewed Core checkout with locked dependencies installed, inspect the
@@ -225,7 +242,107 @@ and the issuance marker before any later handoff.
    No automatic retry. Task completion alone does not certify the mission; verify
    the execution-specific draft, receipts and exact-head CI independently.
 
-## Independent rehearsal shutdown evidence
+## Prepare two disposable rehearsals
+
+The lost-acknowledgment drill and the final full-chain rehearsal each need their
+own Cloud Run execution, execution UID, attempt UUID, and draft PR. Both target
+the same reviewed file and output bytes in the private disposable repository.
+The drill uses `pbos/mission-MB03-MISSION-001-ack-drill`. The final rehearsal uses
+`pbos/mission-MB03-MISSION-001`, the branch pinned by the checkout workflow.
+
+The staging read-back recorded these seeds and Neon bindings. Compare the
+current generation and digest with the matching row before preparing each job
+configuration. Both bindings use the isolated database `mb03_rehearsal_clean`
+on branch `br-blue-thunder-arwow6zx`, compute `ep-crimson-hall-arwa9ba2`.
+The observed source-state pin was
+`2f48068fc89fd278cf4f932ac4ea3cd9ec4e9e2990a330cf78d7551b33ccb47d`.
+The record covers fixture setup. [Staging read-back](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7422163249)
+
+| Attempt | UUID | GCS generation | Stored bytes and SHA-256 | Neon authority |
+| --- | --- | --- | --- | --- |
+| Lost-acknowledgment drill | `d9ca1596-d6ec-4c70-b1be-de6f0861bdd6` | `1796413006994507` | 664 / `438c1f2083b294701bfa26b1b7815779c5be1a7512be6f0ff6cd7dd165b8d236` | `842c89d7-3f5f-476b-a364-a83da5e7ed2d` |
+| Final full-chain rehearsal | `fe459ed7-a16f-408f-b870-64db012dd8f0` | `1796336135773266` | 677 / `4f5883b268e6408d9e9070427400b6f88faddd147b27ade2203b624b36d0ddf4` | `e33dc788-dc62-4b86-a26a-21e54ac20d58` |
+
+1. Obtain independent review of the dedicated rehearsal custodian's public
+   key fingerprint and its exact numbered staging secret version. Use the
+   public-key procedure above before preparing either signed package. Keep the
+   private key in custody.
+2. Render and verify the dedicated staging rehearsal job configuration
+   separately for each UUID with `rehearsal_manifest.py`. Use its own seed
+   receipt, seed bytes, and Neon authority. The job's state and evidence mounts
+   must both resolve to that UUID's GCS prefixes. Changing the UUID in the
+   execution environment leaves the mounted paths on the previous attempt. The
+   renderer produces a read-only configuration for `--verify-rehearsal-bindings`.
+   Verify the resulting readiness execution against its manifest with
+   `rehearsal_readiness.py` before seeking authorization for that attempt.
+3. Verify that the fixture branch is available and has no prior PRs in any
+   state. Review the one-shot execution configuration and planned credential
+   references before custody issues short-lived test credentials and signs the
+   package. Match the actual numbered references to the approved configuration
+   before submission. Use one task, parallelism one, and zero retries. The
+   separately approved live configuration uses `--disposable-rehearsal` on the dedicated
+   staging job with `PBOS_REHEARSAL_EXECUTION_APPROVED=true` and
+   `PBOS_MISSION_EXECUTION_APPROVED=false`. Keep separate approvals for the drill
+   and final rehearsal. The approval preview starts the 15-minute signature
+   window, so create it when the run is ready for custody.
+
+For the drill, both the preview and the package builder take `--ack-drill`:
+
+```sh
+./node_modules/.bin/tsx pbos/tools/mb03-mission-package.ts \
+  --preview-disposable-rehearsal "$REHEARSAL_PUBLIC_PEM" "$DRILL_UUID" \
+  "$WRITER_BOT_ID" "$TEST_OPERATOR_ID" --ack-drill
+
+./node_modules/.bin/tsx pbos/tools/mb03-mission-package.ts \
+  --disposable-rehearsal "$SIGNED_DRILL_APPROVAL" "$REVIEWED_PREIMAGE" \
+  "$DRILL_PACKAGE" "$REHEARSAL_PUBLIC_PEM" "$DRILL_UUID" "$WRITER_BOT_ID" --ack-drill
+```
+
+Set `PBOS_REHEARSAL_DRAFT_ACK_DRILL=withhold-one-create-response` only in that
+drill's approved live configuration. For the final rehearsal, use its own UUID,
+signed approval, and package. Omit `--ack-drill` from both commands and leave the
+drill environment field unset.
+
+## Independent rehearsal draft acknowledgment evidence
+
+The drill lets one draft create reach GitHub, records the request ID and draft
+identity from its HTTP 201, and withholds that reply from the publisher. PBOS
+must find the exact draft by reading GitHub. A second create attempt
+invalidates the drill before it reaches GitHub.
+
+After the approved drill completes, collect evidence from staging stdout and
+GitHub while the drill draft is open. Use its full Cloud Run execution resource.
+
+```sh
+python3 -B containers/mb03-controller/rehearsal_gate.py inspect-draft-ack \
+  --execution "$DRILL_EXECUTION"
+```
+
+The command checks the private repository, all-state PR inventory, writer,
+base, head and exact one-file tree. Preserve both returned evidence fields for
+independent review and retire the drill's temporary credentials under custody.
+Reconcile the existing execution and its evidence if submission or cleanup is
+uncertain.
+
+## Independent full-chain rehearsal evidence
+
+After the separately approved final rehearsal completes, verify the broker
+stream with `verify-broker-stream`, check worker shutdown as shown below, and
+use `inspect-ci` for the final execution, worker archive digest, and writer bot
+ID. Record a successful run of the pinned workflow at the final draft's
+exact head. Retire the final rehearsal's temporary credentials and check the exact
+numbered Secret Manager versions with `verify-secret-version-retirement`.
+
+Assemble the final receipt from that execution's broker, worker, draft,
+exact-head CI, and retirement evidence. Include the two drill fields from the
+separate execution and draft. Obtain independent review of the complete receipt.
+Before signing, the gate re-reads the executed configuration and original drill
+stdout. It checks the drill's controller image, identity, command, and exact
+runtime policy against the reviewed staging pins and verifies its UUID-specific
+state and evidence mounts and rehearsal journal routing. The reader needs
+access to the disposable job, its stdout, and the disposable repository.
+
+### Independent rehearsal shutdown evidence
 
 From the reviewed Core checkout with its locked dependencies installed, use the
 existing execution export, controller result, exact retained archive and the
@@ -245,35 +362,3 @@ controller and the executed rehearsal. The archive digest must match the worker
 edit check, and all three records must describe one Sandbox within the execution
 window. Independent review of the complete receipt and credential retirement
 are still required.
-
-## Independent rehearsal draft acknowledgment evidence
-
-In a separately approved disposable publication drill, the reviewed execution
-configuration can set `PBOS_REHEARSAL_DRAFT_ACK_DRILL=withhold-one-create-response`.
-The normal rehearsal leaves this field unset. The signed mission and read-only
-bindings modes reject it. The same publisher, writer identity, worker output
-and leases apply. The drill lets one real draft create reach GitHub, records
-the request ID and draft identity from its HTTP 201, and withholds that reply
-from the publisher. PBOS must find the exact draft by reading GitHub. A
-second create attempt invalidates the drill before it reaches GitHub.
-
-Approve the drill while the disposable publication slot is empty. If the
-authorized rehearsal also exercises the drill, its one draft can supply both
-sets of evidence. Collecting and verifying the drill record is read-only.
-An already published ordinary draft cannot retrospectively prove a lost reply.
-
-Once the authorized test has finished, use its full Cloud Run execution resource
-to collect the evidence from staging stdout and GitHub.
-
-```sh
-python3 -B containers/mb03-controller/rehearsal_gate.py inspect-draft-ack \
-  --execution "$DRILL_EXECUTION"
-```
-
-The command checks the private repository, all-state PR inventory, writer,
-base, head and exact one-file tree. Copy both returned evidence fields into
-the rehearsal receipt for independent review. Immediately before signing, the
-gate re-reads the executed configuration and stdout, matches the proof to the
-reviewed digest, and checks the candidate controller image, identity and command.
-A missing or expired provider record keeps the gate closed. The reader needs
-access to the disposable job, its stdout and the disposable repository.
