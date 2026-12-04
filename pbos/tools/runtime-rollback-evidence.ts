@@ -44,8 +44,9 @@ export function verifyRuntimeRollback(observation: RuntimeRollbackObservation): 
     if (observation.anonymousConnectorStatus !== 401 || observation.degradedDependencyDenied !== true) {
         throw new Error("Rollback evidence does not prove fail-closed connector boundaries.");
     }
-    if (typeof observation.observedAt !== "string" || Number.isNaN(Date.parse(observation.observedAt))) {
-        throw new Error("Rollback evidence requires a valid observation timestamp.");
+    const observed = typeof observation.observedAt === "string" ? Date.parse(observation.observedAt) : NaN;
+    if (!Number.isFinite(observed) || observed > Date.now()) {
+        throw new Error("Rollback evidence requires an observation timestamp in the past or present.");
     }
     return {
         evidenceId: `PBOS-ROLLBACK-${observation.service.toUpperCase()}-001`,

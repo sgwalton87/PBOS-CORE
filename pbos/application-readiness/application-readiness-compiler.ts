@@ -3,6 +3,10 @@ import { ApplicationJourney, ApplicationReadinessGap, ApplicationReadinessReport
 const WEB: readonly ApplicationJourney[] = ["IDENTITY_ONBOARDING", "DASHBOARD", "ACADEMIC", "OPPORTUNITY", "APPLICATIONS", "SUPPORT_NETWORK", "MESSAGING", "DOCUMENTS", "NOTIFICATIONS"];
 const MOBILE: readonly ApplicationJourney[] = ["IDENTITY_ONBOARDING", "DASHBOARD", "MESSAGING", "DOCUMENTS", "NOTIFICATIONS"];
 
+function hasPaths(paths: readonly string[] | undefined): boolean {
+    return Array.isArray(paths) && paths.length > 0 && paths.every(path => typeof path === "string" && path.trim().length > 0);
+}
+
 export class ApplicationReadinessCompiler {
     compile(inventory: ApplicationRepositoryInventory): ApplicationReadinessReport {
         if (!/^[a-f0-9]{7,40}$/i.test(inventory.revision) || !inventory.repository.includes("/")) {
@@ -14,17 +18,19 @@ export class ApplicationReadinessCompiler {
             ["WEB", WEB], ["IOS", MOBILE], ["ANDROID", MOBILE]
         ];
         const gaps = required.flatMap(([surface, journeys]) => journeys.flatMap(journey => {
-            const evidence = inventory.evidence.find(item => item.surface === surface && item.journey === journey);
+            const records = inventory.evidence.filter(item => item.surface === surface && item.journey === journey);
+            if (records.length > 1) throw new Error(`Duplicate journey evidence for ${surface} ${journey}.`);
+            const [evidence] = records;
             const missing: string[] = [];
-            if (!evidence?.implementationPaths.length) missing.push("IMPLEMENTATION");
-            if (!evidence?.testPaths.length) missing.push("TESTS");
-            if (!evidence?.usesDurableData) missing.push("DURABLE_DATA");
-            if (!evidence?.authorityAndProvenance) missing.push("PBOS_AUTHORITY_AND_PROVENANCE");
-            if (!evidence?.responsive) missing.push("RESPONSIVE_LAYOUT");
-            if (!evidence?.accessible) missing.push("ACCESSIBILITY");
+            if (!hasPaths(evidence?.implementationPaths)) missing.push("IMPLEMENTATION");
+            if (!hasPaths(evidence?.testPaths)) missing.push("TESTS");
+            if (evidence?.usesDurableData !== true) missing.push("DURABLE_DATA");
+            if (evidence?.authorityAndProvenance !== true) missing.push("PBOS_AUTHORITY_AND_PROVENANCE");
+            if (evidence?.responsive !== true) missing.push("RESPONSIVE_LAYOUT");
+            if (evidence?.accessible !== true) missing.push("ACCESSIBILITY");
             return missing.length ? [this.gap(surface, journey, missing)] : [];
         }));
-        const unmappedUnits = inventory.units.filter(unit => !unit.unitId.trim() || unit.paths.length === 0 || unit.journeys.length === 0)
+        const unmappedUnits = inventory.units.filter(unit => !unit.unitId.trim() || !hasPaths(unit.paths) || unit.journeys.length === 0)
             .map(unit => unit.unitId || "UNIDENTIFIED_UNIT");
         return { repository: inventory.repository, revision: inventory.revision,
             inventory: { routes: inventory.routeCount, tests: inventory.testCount, databaseFiles: inventory.databaseFileCount },
