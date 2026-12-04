@@ -94,6 +94,16 @@ class RehearsalReadinessTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "index digest mismatch"):
             self.verify(index=self.index + b"\n")
 
+    def test_omitted_empty_provider_metadata_cannot_hide_annotation_drift(self):
+        self.manifest["spec"]["template"]["metadata"]["annotations"]["run.googleapis.com/client-name"] = "gcloud"
+        self.sha = gate.digest(self.manifest)
+        job_template = self.job["spec"]["template"]
+        del job_template["metadata"]
+        self.assertEqual(self.verify()["receipt"], self.receipt)
+        with patch.dict(job_template, metadata={"annotations": {"run.googleapis.com/vpc-access-connector": "changed"}}), \
+                self.assertRaisesRegex(gate.HandoffError, "Observed rehearsal job differs"):
+            self.verify()
+
     def test_rejects_spliced_or_duplicate_receipts(self):
         for target, changes, error in (
             (self.entry["labels"], {"run.googleapis.com/task_attempt": "1"}, "executed task"),
