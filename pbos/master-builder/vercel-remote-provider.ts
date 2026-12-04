@@ -238,6 +238,11 @@ export class SandboxCreateError extends Error {
     }
 }
 
+function createWasRejected(error: unknown): boolean {
+    return error instanceof SandboxCreateError && error.status !== undefined &&
+        [400, 401, 403, 404, 422, 429].includes(error.status);
+}
+
 // Retain provider identifiers for support without logging response text or request headers.
 async function bootCreateDiagnostic(response: Response, token: string) {
     const identifier = (value: unknown) => typeof value === "string" &&
@@ -285,7 +290,7 @@ function singleSandboxCreate(bootToken?: string): typeof fetch {
                 throw new SandboxCreateError(`Sandbox create returned HTTP ${response.status}. ${details}`, response.status);
             }
             await response.body?.cancel().catch(() => undefined);
-            throw new SandboxCreateError(`Sandbox create returned HTTP ${response.status}.`);
+            throw new SandboxCreateError(`Sandbox create returned HTTP ${response.status}.`, response.status);
         }
         return response;
     };
@@ -387,9 +392,7 @@ async function withReadinessSandbox(input: ImageIdentity, signal: AbortSignal, a
         if (!bootDiagnostics) throw error;
         const reason = error instanceof SandboxCreateError ? error.message : "Sandbox create outcome unknown.";
         const failure = `${reason} sandbox=${sandboxName}`;
-        const rejected = error instanceof SandboxCreateError && error.status !== undefined &&
-            [400, 401, 403, 404, 422, 429].includes(error.status);
-        if (!options.requireStopReadback || rejected) throw new Error(failure);
+        if (!options.requireStopReadback || createWasRejected(error)) throw new Error(failure);
 
         // The provider may have committed the create. Find the one requested
         // sandbox without resuming it. A recovered session is only for teardown.
@@ -570,6 +573,7 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
         this.attempts.set(binding.fence, attempt);
         const identity = await this.credentials();
         signal.throwIfAborted();
+        if (attempt.disposed) throw new Error("Vercel sandbox disposed before dispatch reservation.");
         await this.policy.dispatch.reserve(binding, signal);
         signal.throwIfAborted();
         // The SDK measures timeout from provider start, after the create request.
@@ -580,6 +584,8 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
         attempt.create = createSandbox(this.sandbox, { ...identity, image: this.policy.image }, name, timeout, signal);
         const vm = await attempt.create;
         requireSandboxName(vm, name);
+        signal.throwIfAborted();
+        if (attempt.disposed) throw new Error("Vercel sandbox disposed before bootstrap.");
         attempt.sandbox = vm;
         const expiresAt = vm.expiresAt?.getTime() ?? NaN;
         // Report only controller-defined conditions. Provider metadata can contain private values.
@@ -601,6 +607,7 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
             throw new Error("The scoped model credential outlives the Vercel session.");
         }
         signal.throwIfAborted();
+        if (attempt.disposed) throw new Error("Vercel sandbox disposed before network policy update.");
         const modelHost = new URL(this.policy.modelLeases.modelOrigin).hostname;
         await vm.updateNetworkPolicy({ allow: { [modelHost]: [
             { match: { path: { exact: "/v1/responses" }, method: ["POST"] },
@@ -655,8 +662,13 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
                 const { vm, sessionId: sandboxId } = await attempt.create.then(created => {
                     requireSandboxName(created, name);
                     return { vm: created, sessionId: created.currentSession().sessionId };
-                }, async () => findDisposableSession(this.sandbox,
-                    { ...await this.credentials(), image: this.policy.image }, name, signal));
+                }, async error => {
+                    const recovered = await findDisposableSession(this.sandbox,
+                        { ...await this.credentials(), image: this.policy.image }, name, signal);
+                    if (createWasRejected(error))
+                        throw new Error("Sandbox lookup conflicts with rejected creation. Reconcile before cleanup.");
+                    return recovered;
+                });
                 let stopError: unknown;
                 const stopped = await vm.stop({ signal }).catch(error => {
                     stopError = error;
