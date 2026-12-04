@@ -1,8 +1,8 @@
 import { spawn } from "child_process";
-import { existsSync, mkdtempSync, utimesSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { BuildAuthorityService } from "../../autonomous-authority";
 import { GenesisStateRepository, JsonStateStore, OperatorIdentityService, PersistentAuthorityLedger, PersistentBuildGrantRegistry } from "../index";
 
@@ -15,6 +15,29 @@ describe("durable Genesis state and operator identity", () => {
         const approval = service.approve(operator, "ISSUE_BUILD_GRANT", "BULLETPROOF-SYSTEM-001");
         expect(service.verify(approval, "ISSUE_BUILD_GRANT", "BULLETPROOF-SYSTEM-001")).toBe(true);
         expect(service.verify({ ...approval, resource: "PLAYBOOK-SYSTEM-001" }, "ISSUE_BUILD_GRANT", "PLAYBOOK-SYSTEM-001")).toBe(false);
+    });
+
+    it("reopens the delegated grant, admits an in-scope decision and persists the hold on invalid policy", () => {
+        const root = mkdtempSync(join(tmpdir(), "pbos-disposable-authority-"));
+        onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+        const path = join(root, "state.json");
+        const open = () => {
+            const state = new GenesisStateRepository(path);
+            const grants = new PersistentBuildGrantRegistry(state);
+            return { state, grants, service: new BuildAuthorityService(grants, new PersistentAuthorityLedger(state)) };
+        };
+        const first = open();
+        const grant = first.service.issue({ systemId: "fixture-system", repository: "fixture/repo", branchPattern: "fixture/*",
+            mode: "DELEGATED_AUTONOMY", allowedActions: ["RUN_VALIDATION"], maximumRisk: "LOW",
+            issuedBy: "fixture-owner", issuanceApprovalId: "fixture-approval", durationMinutes: 5 });
+        const request = { grantId: grant.grantId, systemId: grant.systemId, repository: grant.repository, branch: "fixture/check",
+            action: "RUN_VALIDATION" as const, risk: "LOW" as const, requestedAt: new Date() };
+        const reopened = open();
+        expect(reopened.grants.activeForSystem(grant.systemId, new Date(grant.issuedAt.getTime() - 1))).toEqual([]);
+        expect(reopened.service.authorize(request)).toMatchObject({ allowed: true });
+        reopened.state.saveGrant({ ...grant, mode: "UNKNOWN" as never });
+        expect(open().service.authorize(request)).toMatchObject({ allowed: false, reason: expect.stringMatching(/invalid policy/) });
+        expect(open().service.audit(grant.grantId).map(record => record.decision.allowed)).toEqual([true, false]);
     });
 
     it("observes grant revocation across authority-service processes", () => {

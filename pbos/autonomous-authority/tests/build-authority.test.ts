@@ -24,6 +24,46 @@ function request(grantId: string, action: BuildAction, risk: "LOW" | "MEDIUM" | 
 }
 
 describe("delegated autonomous build authority", () => {
+    const policy = {
+        systemId: "PLAYBOOK-SYSTEM-001", repository: "sgwalton87/playbook-platform",
+        branchPattern: "agent/*", mode: "DELEGATED_AUTONOMY" as const, allowedActions: buildActions,
+        maximumRisk: "LOW" as const, issuedBy: "operator", issuanceApprovalId: "approval", durationMinutes: 10,
+    };
+
+    it.each([
+        { maximumRisk: "UNCLASSIFIED" }, { mode: "UNKNOWN" }, { allowedActions: ["UNCLASSIFIED"] },
+        { deniedActions: ["UNCLASSIFIED"] }, { issuanceApprovalId: "  " }, { issuedBy: " " }, { durationMinutes: "10" },
+    ])("declines a malformed grant at issuance", invalid => {
+        const authority = new BuildAuthorityService();
+        expect(() => authority.issue({ ...policy, ...invalid } as typeof policy)).toThrow();
+    });
+
+    it("holds unknown request risk and blank approval references, and records the decisions", () => {
+        const authority = new BuildAuthorityService();
+        const grant = authority.issue(policy);
+        const action = request(grant.grantId, "MODIFY_APPLICATION_CODE");
+        expect(authority.authorize({ ...action, risk: "UNCLASSIFIED" as never }).allowed).toBe(false);
+        expect(authority.authorize({ ...action, risk: "HIGH", explicitApprovalId: " " }).allowed).toBe(false);
+        expect(authority.audit(grant.grantId).map(entry => entry.decision.allowed)).toEqual([false, false]);
+    });
+
+    it("keeps the issued grant and decision history independent of returned mutable dates", () => {
+        const authority = new BuildAuthorityService();
+        const grant = authority.issue(policy);
+        grant.expiresAt.setTime(0);
+        const action = request(grant.grantId, "INSPECT_REPOSITORY");
+        const originalTime = action.requestedAt.getTime();
+        const decision = authority.authorize(action);
+        expect(decision.allowed).toBe(true);
+        const decided = decision.decidedAt.getTime();
+        action.requestedAt.setTime(0);
+        decision.decidedAt.setTime(0);
+        authority.audit(grant.grantId)[0].decision.decidedAt.setTime(1);
+        const [entry] = authority.audit(grant.grantId);
+        expect(entry.request.requestedAt.getTime()).toBe(originalTime);
+        expect(entry.decision.decidedAt.getTime()).toBe(decided);
+    });
+
     it("allows only observation and planning in read-only mode", () => {
         const authority = new BuildAuthorityService();
         const grant = authority.issue({
