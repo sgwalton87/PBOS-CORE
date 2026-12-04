@@ -208,10 +208,20 @@ export class PbosV1Api {
         return mapping;
     }
 
+    private activeRuntimeIdentity(connectorId: string, mappingId: string): IdentityMapping {
+        const mapping = this.identities.get(mappingId);
+        const connector = this.systems.get(connectorId);
+        if (!mapping || !connector || mapping.externalIdentity.active !== true || mapping.pbosIdentity.active !== true ||
+            mapping.externalIdentity.externalSystemId !== connector.externalSystemId ||
+            mapping.pbosIdentity.systemId !== connector.pbosSystemId) {
+            throw new Error("Runtime authority denied: an active identity from this connector's system is required.");
+        }
+        return mapping;
+    }
+
     private healthCheck(command: HealthCheckCommand): Promise<unknown> {
         this.requireStrings(command, ["connectorId", "domainRegistrationId", "identityMappingId", "purpose", "correlationId"]);
-        const mapping = this.identities.get(command.identityMappingId);
-        if (!mapping) throw new Error(`Identity mapping not found: ${command.identityMappingId}`);
+        const mapping = this.activeRuntimeIdentity(command.connectorId, command.identityMappingId);
         const authority = this.resolveAuthority(mapping.pbosIdentity.actorId, "READ_RUNTIME_HEALTH", command.connectorId);
         const request: RuntimeCommunicationRequest = {
             communicationId: randomUUID(),
@@ -283,10 +293,7 @@ export class PbosV1Api {
 
     private runtimeOperation(command: RuntimeOperationCommand, type: RuntimeCommunicationType): Promise<unknown> {
         this.requireStrings(command, ["connectorId", "domainRegistrationId", "identityMappingId", "purpose", "correlationId"]);
-        const mapping = this.identities.get(command.identityMappingId);
-        if (!mapping || !mapping.externalIdentity.active || !mapping.pbosIdentity.active) {
-            throw new Error(`Identity mapping not found or inactive: ${command.identityMappingId}`);
-        }
+        const mapping = this.activeRuntimeIdentity(command.connectorId, command.identityMappingId);
         const action = type === "LIFECYCLE_EVENT" ? "PUBLISH_LIFECYCLE_EVENT"
             : type === "INTELLIGENCE_REQUEST" ? "USE_INTELLIGENCE" : "EXCHANGE_APPROVED_DATA";
         const authority = this.resolveAuthority(mapping.pbosIdentity.actorId, action, command.connectorId);
