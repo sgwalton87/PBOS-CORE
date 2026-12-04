@@ -57,6 +57,22 @@ describe("offline disposable rehearsal state", () => {
         expect(readFileSync(path)).toEqual(original);
     });
 
+    it("inspects the exact verified snapshot even if the mounted state changes", () => {
+        const receipt = seedDisposableRehearsalState(storageId, path);
+        const snapshot = readFileSync(path, "utf8");
+        const observer = new GenesisStateRepository(path, receipt.namespace, { readOnlyRemote: true, readOnlySnapshot: snapshot });
+        const writer = new GenesisStateRepository(path, receipt.namespace);
+        new ProductionRuntimeService(writer).reconcileQueue(systemId, []);
+        expect(writer.missionQueue(systemId)).toEqual([]);
+        observer.assertDisposableAuthority(receipt.authorityId);
+        expect(observer.missionQueue(systemId).map(item => item.missionId)).toEqual([REHEARSAL_MISSION]);
+        const current = readFileSync(path, "utf8");
+        expect(() => new ProductionRuntimeService(observer).reconcileQueue(systemId, [])).toThrow("snapshot is read-only");
+        expect(readFileSync(path, "utf8")).toBe(current);
+        expect(() => new GenesisStateRepository(path, receipt.namespace, { readOnlySnapshot: snapshot }))
+            .toThrow("read-only observer boundary");
+    });
+
     it("rejects non-rehearsal UUIDs and hosted invocations before writing", () => {
         for (const id of [MB03_PROTECTED_PACKAGE_BINDINGS.stateNamespace, "11111111-1111-3111-8111-111111111111"]) {
             expect(() => seedDisposableRehearsalState(id, path)).toThrow("v4 UUID");

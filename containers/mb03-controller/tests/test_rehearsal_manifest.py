@@ -96,6 +96,7 @@ class RehearsalManifestTests(unittest.TestCase):
             "attemptNonce": ATTEMPT, "controllerImage": manifest.h.CONTROLLER + "e" * 64,
             "workerImage": manifest.REHEARSAL_WORKER_IMAGE, "signedSpecSha256": manifest.digest(self.signed["spec"]),
             "manifestSha256": manifest.digest(original), "seedStateSha256": self.seed_receipt["stateSha256"],
+            "neonDatabase": "pbos_runner", "neonRole": manifest.REHEARSAL_ROLE,
             "rehearsalExecutionAuthorized": False,
             "missionExecutionAuthorized": False, "bindings": {
                 "stateDestination": f"gs://pbos-genesis-staging-mb03-rehearsal/rehearsals/{ATTEMPT}/state",
@@ -103,6 +104,26 @@ class RehearsalManifestTests(unittest.TestCase):
                 "dispatchJournal": "gs://pbos-genesis-staging-mb03-rehearsal-journal",
             }})
         self.assertEqual(self.rehearsal, original)
+
+    def test_only_accepts_the_alternate_database_with_a_rehearsal_branch_pin(self):
+        database, branch = manifest.NEON_DATABASE_ENV, manifest.NEON_BRANCH_ENV
+        set_env(self.container, database, manifest.CLEAN_REHEARSAL_DATABASE)
+        with self.assertRaisesRegex(manifest.HandoffError, branch):
+            self.verify()
+        set_env(self.container, branch, "br-fixture-rehearsal")
+        report = self.verify()
+        self.assertEqual(report["neonDatabase"], "mb03_rehearsal_clean")
+        self.assertEqual(report["neonBranch"], "br-fixture-rehearsal")
+        self.assertEqual(report["neonEndpoint"], "ep-rehearsal")
+        for name, value in ((database, "pbos_runner"), (database, "postgres"),
+                            (branch, "br-fixture-rehearsal "), (branch, manifest.MISSION_NEON_BRANCH)):
+            with self.subTest(name=name, value=value), patch.dict(self.environment(name), value=value), \
+                    self.assertRaises(manifest.HandoffError):
+                self.verify()
+        signed_container, = task(self.signed)["containers"]
+        set_env(signed_container, database, manifest.CLEAN_REHEARSAL_DATABASE)
+        with self.assertRaisesRegex(manifest.HandoffError, "signed job"):
+            self.verify()
 
     def test_requires_the_reviewed_seed_receipt_namespace_authority_and_exact_bytes(self):
         seed_pin = self.environment("PBOS_REHEARSAL_STATE_SHA256")

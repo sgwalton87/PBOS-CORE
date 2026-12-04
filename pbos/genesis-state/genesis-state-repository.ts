@@ -58,7 +58,8 @@ export class GenesisStateRepository {
     private readonly disposableAuthorityId?: string;
     private readonly disposablePlacement?: DurableGenesisState["disposablePlacement"];
     constructor(path: string, private readonly requireDisposableNamespace?: string,
-        options?: { readonly readOnlyRemote?: boolean; readonly managedRemote?: boolean; readonly versionedObject?: GenerationObject }) {
+        options?: { readonly readOnlyRemote?: boolean; readonly managedRemote?: boolean;
+            readonly versionedObject?: GenerationObject; readonly readOnlySnapshot?: string }) {
         const readOnlyRemote = options?.readOnlyRemote === true;
         const managedRemote = options?.managedRemote === true;
         const validate = (current: DurableGenesisState) => {
@@ -69,7 +70,20 @@ export class GenesisStateRepository {
                 throw new Error("Disposable authority changed or is inconsistent.");
             }
         };
-        if (options?.versionedObject) {
+        const snapshot = options?.readOnlySnapshot;
+        if (snapshot !== undefined) {
+            if (!requireDisposableNamespace || !readOnlyRemote || managedRemote || options?.versionedObject) {
+                throw new Error("A disposable snapshot requires the read-only observer boundary.");
+            }
+            this.store = {
+                read() {
+                    const state = JSON.parse(snapshot) as DurableGenesisState;
+                    validate(state);
+                    return state;
+                },
+                update() { throw new Error("Disposable snapshot is read-only."); }
+            };
+        } else if (options?.versionedObject) {
             if (!requireDisposableNamespace || !managedRemote || readOnlyRemote) throw new Error("Invalid hosted writer boundary.");
             this.store = new GenerationStateStore(options.versionedObject, validate);
         } else {

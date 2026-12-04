@@ -21,7 +21,8 @@ import { ProductionRuntimeService } from "../production-runtime/production-runti
 import { ProductionMissionRunner } from "../production-runtime/production-mission-runner";
 import { inspectSealedAdmissionSnapshot } from "../production-runtime/sealed-admission-snapshot";
 import { verifyPpsCanon } from "../boot/pps-canon-snapshot-verifier";
-import { verifyHostedNeonReadiness, verifyHostedNeonRehearsalReadiness } from "../production-runtime/hosted-neon-readiness";
+import { CLEAN_REHEARSAL_NEON_DATABASE, HOSTED_NEON_DATABASE, MISSION_NEON_BRANCH, MISSION_NEON_ENDPOINT,
+    verifyHostedNeonReadiness, verifyHostedNeonRehearsalReadiness } from "../production-runtime/hosted-neon-readiness";
 import { NeonDisposableGenesisState } from "../production-runtime/neon-disposable-genesis-state";
 import { composeHostedNeonExecutor } from "../production-runtime/hosted-neon-executor-composition";
 import type { NeonLeaseSql } from "../production-runtime/neon-fenced-lease-provider";
@@ -90,7 +91,6 @@ const { rehearsalJob, missionJournalBucket: JOURNAL_BUCKET, rehearsalJournalBuck
 const { storageRoutes }: { storageRoutes(env: NodeJS.ProcessEnv): unknown } = require("../genesis-state/mb03-storage-routes.cjs");
 const STAGING_PROJECT = "pbos-genesis-staging";
 const REHEARSAL_WRITER_ROLE = "pbos_mb03_rehearsal_executor";
-const MISSION_NEON_ENDPOINT = "ep-silent-lab-ar43qcr3";
 const CONTROLLER_IDENTITY = "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com";
 
 export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOnly = false, rehearsal = false): ProtectedMb03Environment {
@@ -100,7 +100,8 @@ export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOn
     const job = rehearsal ? rehearsalJob : verifyOnly ? CANONICAL_READINESS_JOB : CANONICAL_WORKER_JOB;
     if (env.CLOUD_RUN_JOB !== job || env.PBOS_MISSION_EXECUTION_APPROVED !== (verifyOnly || rehearsal ? "false" : "true") ||
         (!rehearsal && ["PBOS_REHEARSAL_EXECUTION_APPROVED", "PBOS_REHEARSAL_STORAGE_ID",
-            "PBOS_REHEARSAL_STATE_SHA256", "PBOS_REHEARSAL_WRITER_GRANT_JSON", "PBOS_REHEARSAL_WRITER_BOT_ID"].some(name => env[name] !== undefined))) {
+            "PBOS_REHEARSAL_STATE_SHA256", "PBOS_REHEARSAL_WRITER_GRANT_JSON", "PBOS_REHEARSAL_WRITER_BOT_ID",
+            "PBOS_EXPECTED_NEON_DATABASE", "PBOS_EXPECTED_NEON_BRANCH"].some(name => env[name] !== undefined))) {
         throw new Error("MB-03 requires its distinct, explicitly approved Cloud Run mission job.");
     }
     const config = Object.assign({}, env) as ProtectedMb03Environment;
@@ -130,8 +131,26 @@ export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOn
         throw new Error("Unreviewed protected execution provider or cloud identity.");
     }
     const url = new URL(config.PBOS_DATABASE_URL);
+    const databasePin = config.PBOS_EXPECTED_NEON_DATABASE;
+    const branchPin = config.PBOS_EXPECTED_NEON_BRANCH;
+    if (databasePin !== undefined && databasePin !== CLEAN_REHEARSAL_NEON_DATABASE) {
+        throw Error("REHEARSAL_NEON_DATABASE_PIN");
+    }
+    if (databasePin === CLEAN_REHEARSAL_NEON_DATABASE) {
+        if (!branchPin || !/^br-[a-z0-9-]{1,63}$/.test(branchPin) || branchPin === MISSION_NEON_BRANCH ||
+            config.PBOS_EXPECTED_NEON_ROLE !== REHEARSAL_WRITER_ROLE ||
+            !/^ep-[a-z0-9-]+\.(?:[a-z0-9-]+\.)*neon\.tech$/.test(url.hostname) ||
+            url.hostname.split(".")[0].replace(/-pooler$/, "") === MISSION_NEON_ENDPOINT ||
+            (url.port !== "" && url.port !== "5432") || url.hash ||
+            [...url.searchParams].some(([key, value]) =>
+                !["sslmode", "channel_binding"].includes(key) || value !== "require" || url.searchParams.getAll(key).length !== 1)) {
+            throw Error("REHEARSAL_NEON_BRANCH_PIN");
+        }
+    } else if (branchPin !== undefined) {
+        throw Error("REHEARSAL_NEON_BRANCH_PIN");
+    }
     if (url.protocol !== "postgresql:" || url.hostname !== config.PBOS_EXPECTED_NEON_HOST ||
-        !url.hostname.endsWith(".neon.tech") || url.pathname !== "/pbos_runner" ||
+        !url.hostname.endsWith(".neon.tech") || url.pathname !== `/${databasePin ?? HOSTED_NEON_DATABASE}` ||
         decodeURIComponent(url.username) !== config.PBOS_EXPECTED_NEON_ROLE ||
         config.PBOS_EXPECTED_NEON_ROLE === "pbos_runner_owner") {
         throw new Error("MB-03 durable Neon connection does not match the reviewed worker role.");
@@ -148,6 +167,7 @@ export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOn
 function requireRehearsalSettings(config: ProtectedMb03Environment, verifyOnly: boolean) {
     const { CLOUD_RUN_EXECUTION: execution, PBOS_REHEARSAL_STORAGE_ID: nonce, PBOS_REHEARSAL_STATE_SHA256: seedStateSha256 } = config;
     storageRoutes(config);
+    const neonEndpoint = config.PBOS_EXPECTED_NEON_HOST.split(".")[0].replace(/-pooler$/, "");
     if (config.PBOS_REHEARSAL_EXECUTION_APPROVED !== (verifyOnly ? "false" : "true") ||
         ["PBOS_RECOVERY_APPROVAL_JSON", "PBOS_SUCCESSOR_OWNER_NONCE", "PBOS_GITHUB_APP_WRITER_GRANT_JSON",
             "PBOS_GITHUB_APP_INSTALLATION_TOKEN"].some(name => config[name] !== undefined) ||
@@ -159,7 +179,7 @@ function requireRehearsalSettings(config: ProtectedMb03Environment, verifyOnly: 
     if (!seedStateSha256 || !SHA256.test(seedStateSha256)) throw Error("REHEARSAL_STATE_SEED_PIN");
     if (config.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT !== CONTROLLER_IDENTITY ||
         config.PBOS_EXPECTED_NEON_ROLE !== REHEARSAL_WRITER_ROLE ||
-        config.PBOS_EXPECTED_NEON_HOST.split(".")[0].replace(/-pooler$/, "") === MISSION_NEON_ENDPOINT ||
+        neonEndpoint === MISSION_NEON_ENDPOINT ||
         [recoveryKeyFingerprint, publicFingerprint(originalPlanReadyPublicKey(interruptedPlan, ""))]
             .includes(config.PBOS_APPROVAL_PUBLIC_KEY_SHA256) ||
         config.PBOS_MISSION_INPUT_FILE !== "/var/lib/pbos-missions/mission.json" ||
@@ -172,7 +192,12 @@ function requireRehearsalSettings(config: ProtectedMb03Environment, verifyOnly: 
         config.PBOS_MODEL_ADMIN_ORIGIN !== "https://mb03-model-admin.playbookseriesinc.org" ||
         config.PBOS_VERCEL_SANDBOX_TEAM_ID !== rehearsalWorker.teamId ||
         config.PBOS_VERCEL_SANDBOX_PROJECT_ID !== rehearsalWorker.projectId) throw Error("REHEARSAL_RUNTIME_PINS");
-    return { nonce, seedStateSha256,
+    const neonBranch = config.PBOS_EXPECTED_NEON_BRANCH;
+    const neonDatabase = config.PBOS_EXPECTED_NEON_DATABASE ?? HOSTED_NEON_DATABASE;
+    const cleanNeonIdentity = neonBranch === undefined ? undefined : { branch: neonBranch, endpoint: neonEndpoint };
+    return { nonce, seedStateSha256, neonDatabase, cleanNeonIdentity,
+        neonEvidence: { neonDatabase, neonRole: config.PBOS_EXPECTED_NEON_ROLE,
+            ...(cleanNeonIdentity && { neonBranch: cleanNeonIdentity.branch, neonEndpoint: cleanNeonIdentity.endpoint }) },
         execution: `projects/${STAGING_PROJECT}/locations/us-west1/jobs/${rehearsalJob}/executions/${execution}` };
 }
 
@@ -475,7 +500,8 @@ export async function runProtectedMb03PlaybookCodex(
     const state = new GenesisStateRepository(config.PBOS_DISPOSABLE_STATE_FILE, config.PBOS_STATE_NAMESPACE,
         // Readiness inspects the mount. The mission writer fences the same staging
         // object directly; GCSFuse cannot supply the POSIX lock/rename contract.
-        { readOnlyRemote: readOnlyState, managedRemote: !readOnlyState, versionedObject: readOnlyState ? undefined : routedState });
+        { readOnlyRemote: readOnlyState, managedRemote: !readOnlyState, versionedObject: readOnlyState ? undefined : routedState,
+            readOnlySnapshot: rehearsal && verifyOnly ? mountedState.toString("utf8") : undefined });
     state.assertDisposableAuthority(config.PBOS_DISPOSABLE_AUTHORITY_ID);
     const runtime = new ProductionRuntimeService(state);
     if (!runtime.verifyIntegrity().valid) throw new Error("Disposable state integrity failed.");
@@ -506,8 +532,10 @@ export async function runProtectedMb03PlaybookCodex(
             return { rows: result.rows as T[] };
         }
     };
-    const verifyNeon = rehearsal ? verifyHostedNeonRehearsalReadiness : verifyHostedNeonReadiness;
-    if (!(await verifyNeon(readOnlyDb, "pbos_runner", config.PBOS_EXPECTED_NEON_ROLE))) {
+    const neonVerified = rehearsal
+        ? await verifyHostedNeonRehearsalReadiness(readOnlyDb, rehearsal.neonDatabase, config.PBOS_EXPECTED_NEON_ROLE, rehearsal.cleanNeonIdentity)
+        : await verifyHostedNeonReadiness(readOnlyDb, HOSTED_NEON_DATABASE, config.PBOS_EXPECTED_NEON_ROLE);
+    if (!neonVerified) {
         throw new Error("Protected Neon worker catalog or role is unavailable.");
     }
     if (rehearsal && verifyOnly) {
@@ -519,7 +547,7 @@ export async function runProtectedMb03PlaybookCodex(
             schema: "pbos.mb03.rehearsal-bindings.v1", status: "REHEARSAL_BINDINGS_VERIFIED",
             execution: rehearsal.execution, attemptNonce: rehearsal.nonce, stateNamespace: config.PBOS_STATE_NAMESPACE,
             sourceSha: config.PBOS_PLAYBOOK_SOURCE_SHA, workerImage: config.PBOS_PLAYBOOK_IMAGE, seedStateSha256: rehearsal.seedStateSha256,
-            neonRole: config.PBOS_EXPECTED_NEON_ROLE, journalProtectionVerified: true, rehearsalQueueHeadVerified: true,
+            ...rehearsal.neonEvidence, journalProtectionVerified: true, rehearsalQueueHeadVerified: true,
             rehearsalExecutionAuthorized: false, missionExecutionAuthorized: false
         };
     }
@@ -639,6 +667,7 @@ export async function runProtectedMb03PlaybookCodex(
         return { schema: "pbos.mb03.disposable-rehearsal-result.v1", status: "REHEARSAL_DRAFT_PUBLISHED",
             execution: rehearsal.execution, executionStartedAt: new Date(startedAt).toISOString(),
             attemptNonce: rehearsal.nonce, seedStateSha256: rehearsal.seedStateSha256,
+            ...rehearsal.neonEvidence,
             writerBotId: rehearsalWriter.writerBotId, draft, workerEvidenceSha256,
             checkpointSha256, modelBindingSha256,
             stopReason: sequence.stopReason, missionExecutionAuthorized: false, certificationGranted: false };

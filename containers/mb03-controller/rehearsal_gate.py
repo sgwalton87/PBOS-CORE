@@ -32,6 +32,15 @@ EPHEMERAL_CREDENTIAL_ENV = ("PBOS_REHEARSAL_WRITER_GRANT_JSON", "PBOS_VERCEL_SAN
 SECRET_NAME = r"[a-zA-Z0-9_-]{1,255}"
 SECRET_VERSION = r"[1-9][0-9]{0,18}"
 STAGING_PROJECT_NUMBER = "211508256780"
+REHEARSAL_ROLE = "pbos_mb03_rehearsal_executor"
+LEGACY_REHEARSAL_DATABASE = "pbos_runner"
+CLEAN_REHEARSAL_DATABASE = "mb03_rehearsal_clean"
+NEON_DATABASE_ENV = "PBOS_EXPECTED_NEON_DATABASE"
+NEON_BRANCH_ENV = "PBOS_EXPECTED_NEON_BRANCH"
+MISSION_NEON_BRANCH = "br-billowing-forest-ar8pwj81"
+MISSION_NEON_ENDPOINT = "ep-silent-lab-ar43qcr3"
+LEGACY_NEON_BINDING = {"neonDatabase": LEGACY_REHEARSAL_DATABASE, "neonRole": REHEARSAL_ROLE}
+NEON_BINDING_FIELDS = {*LEGACY_NEON_BINDING, "neonBranch", "neonEndpoint"}
 CHECKS = {"workerEdit", "brokerStream", "exactDiff", "draftPublication", "exactHeadCI",
           "workerShutdown", "credentialRetirement", "independentExecutionReceipt"}
 
@@ -160,6 +169,31 @@ def literal_env(container, name):
     require(isinstance(value, str) and value and value == value.strip() and "valueFrom" not in entry,
             f"Expected a nonempty literal {name}")
     return value
+
+
+def check_rehearsal_neon_binding(binding):
+    require(isinstance(binding, dict) and (binding == LEGACY_NEON_BINDING or (
+            set(binding) == NEON_BINDING_FIELDS and binding["neonRole"] == REHEARSAL_ROLE
+            and binding["neonDatabase"] == CLEAN_REHEARSAL_DATABASE
+            and isinstance(binding["neonBranch"], str) and re.fullmatch(r"br-[a-z0-9-]{1,63}", binding["neonBranch"])
+            and binding["neonBranch"] != MISSION_NEON_BRANCH
+            and isinstance(binding["neonEndpoint"], str) and re.fullmatch(r"ep-[a-z0-9-]+", binding["neonEndpoint"])
+            and binding["neonEndpoint"] != MISSION_NEON_ENDPOINT)),
+            "Expected the clean rehearsal database and its separate Neon branch and endpoint")
+
+
+def rehearsal_neon_binding(container):
+    """Read only the public database identity pinned in a rehearsal task."""
+    if all(entry["name"] not in {NEON_DATABASE_ENV, NEON_BRANCH_ENV} for entry in container["env"]):
+        return dict(LEGACY_NEON_BINDING)
+    database = literal_env(container, NEON_DATABASE_ENV)
+    branch = literal_env(container, NEON_BRANCH_ENV)
+    host = literal_env(container, "PBOS_EXPECTED_NEON_HOST")
+    require(re.fullmatch(r"ep-[a-z0-9-]+\.(?:[a-z0-9-]+\.)*neon\.tech", host), "Expected a literal Neon host")
+    binding = {"neonDatabase": database, "neonBranch": branch, "neonEndpoint": host.split(".")[0].removesuffix("-pooler"),
+               "neonRole": literal_env(container, "PBOS_EXPECTED_NEON_ROLE")}
+    check_rehearsal_neon_binding(binding)
+    return binding
 
 
 def broker_scaling_pin(service, revision):
@@ -374,6 +408,10 @@ def prepare_broker_stream_proof(result, execution, worker_archive, logs, revisio
     seed_state = literal_env(container, "PBOS_REHEARSAL_STATE_SHA256")
     require(re.fullmatch(HASH, seed_state) and seed_state == result.get("seedStateSha256"),
             "Rehearsal controller seed state digest differs from the executed pin")
+    neon_binding = rehearsal_neon_binding(container)
+    declared_binding = {key: result[key] for key in NEON_BINDING_FIELDS.intersection(result)}
+    if declared_binding or neon_binding != LEGACY_NEON_BINDING:
+        require(declared_binding == neon_binding, "Rehearsal controller Neon binding differs from the executed pins")
     binding_sha256 = derive_worker_archive_binding_sha256(worker_archive, result, container)
     labels = {"project_id": PROJECT, "location": REGION, "service_name": BROKER, "revision_name": revision}
     require(isinstance(logs, list) and len(logs) <= 1000, "Unexpected broker log export")
@@ -402,13 +440,14 @@ def prepare_broker_stream_proof(result, execution, worker_archive, logs, revisio
             "brokerRevision": revision, "execution": result["execution"], "executionUid": execution["metadata"]["uid"],
             "attemptNonce": nonce, "executionStartedAt": controller_start, "executionCompletedAt": completed,
             "seedStateSha256": seed_state,
+            **({"neonBinding": neon_binding} if declared_binding else {}),
             "controllerResultSha256": digest(result), "modelBindingSha256": binding_sha256,
             "workerEvidenceSha256": result["workerEvidenceSha256"], "events": events}
 
 
 def check_broker_stream_receipt(receipt):
     proof = receipt.get("brokerStreamProof")
-    require(isinstance(proof, dict) and set(proof) == {"schema", "project", "region", "brokerService", "brokerRevision",
+    require(isinstance(proof, dict) and set(proof) - {"neonBinding"} == {"schema", "project", "region", "brokerService", "brokerRevision",
                 "execution", "executionUid", "attemptNonce", "executionStartedAt", "executionCompletedAt", "controllerResultSha256",
                 "modelBindingSha256", "workerEvidenceSha256", "seedStateSha256", "events"}
             and proof["schema"] == BROKER_STREAM_PROOF
@@ -420,6 +459,8 @@ def check_broker_stream_receipt(receipt):
                     for key in ("controllerResultSha256", "modelBindingSha256", "seedStateSha256"))
             and digest(proof) == receipt["checks"]["brokerStream"]["evidenceSha256"],
             "Rehearsal broker stream proof is missing, changed or unrelated")
+    if "neonBinding" in proof:
+        check_rehearsal_neon_binding(proof["neonBinding"])
     require_broker_revision(proof["brokerRevision"])
     require(evidence_time(proof["executionCompletedAt"]) <= evidence_time(receipt["verifiedAt"]),
             "Rehearsal receipt predates broker execution completion")
@@ -676,6 +717,8 @@ def verify_execution(receipt, read=describe_execution):
     require_rehearsal_execution_mode(container, receipt.get("attemptNonce"))
     require(literal_env(container, "PBOS_REHEARSAL_STATE_SHA256") == receipt["seedStateSha256"],
             "Executed rehearsal seed state digest differs from the reviewed receipt")
+    require(rehearsal_neon_binding(container) == receipt["brokerStreamProof"].get("neonBinding", LEGACY_NEON_BINDING),
+            "Executed rehearsal Neon database, branch, endpoint or role differs from the reviewed receipt")
     for field, name in CONTROLLER_ENV_PINS.items():
         require(literal_env(container, name) == contract[field],
                 f"Executed rehearsal configuration differs: {field}")

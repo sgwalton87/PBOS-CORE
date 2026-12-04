@@ -8,7 +8,8 @@ import { NeonFencedLeaseProvider, type NeonLeaseSql } from "../pbos/production-r
 import { NeonFencedMissionCheckpoint } from "../pbos/production-runtime/neon-fenced-mission-checkpoint";
 import { NeonMissionApprovalNonceLedger } from "../pbos/production-runtime/neon-mission-approval-nonce-ledger";
 import { NeonDisposableGenesisState } from "../pbos/production-runtime/neon-disposable-genesis-state";
-import { verifyHostedNeonRehearsalReadiness } from "../pbos/production-runtime/hosted-neon-readiness";
+import { CLEAN_REHEARSAL_NEON_DATABASE, HOSTED_NEON_DATABASE,
+    verifyHostedNeonRehearsalReadiness, type CleanRehearsalNeonIdentity } from "../pbos/production-runtime/hosted-neon-readiness";
 import { rehearsalCheckpointMissionId } from "../pbos/production-runtime/hosted-approved-mission";
 import { PLAYBOOK_REMOTE_REPOSITORY } from "../pbos/master-builder/playbook-remote-mission";
 
@@ -25,12 +26,14 @@ async function main() {
             proc.stdin!.end(sql);
         });
     }
-    function connection(db = "postgres", role = "fixture", readOnly = false): NeonLeaseSql {
+    function connection(db = "postgres", role = "fixture", readOnly = false, neonIdentity?: CleanRehearsalNeonIdentity): NeonLeaseSql {
         return { async query<T extends Record<string, unknown>>(statement: string, params: readonly unknown[]) {
             const sql = statement.replace(/\$(\d+)/g, (_, index) => ":'p" + index + "'");
             const variables = params.flatMap((value, i) => ["-v", "p" + (i + 1) + "=" + String(value)]);
             const query = "SELECT row_to_json(r) FROM (" + sql + ") AS r;";
-            const rows = await psql(readOnly ? "BEGIN READ ONLY;\n" + query + "\nCOMMIT;" : query, db, variables, role);
+            const setup = neonIdentity ? "SET LOCAL neon.branch_id = :'neon_branch';\nSET LOCAL neon.endpoint_id = :'neon_endpoint';\n" : "";
+            if (neonIdentity) variables.push("-v", "neon_branch=" + neonIdentity.branch, "-v", "neon_endpoint=" + neonIdentity.endpoint);
+            const rows = await psql(readOnly ? "BEGIN READ ONLY;\n" + setup + query + "\nCOMMIT;" : query, db, variables, role);
             return { rows: rows ? rows.split("\n").map(line => JSON.parse(line) as T) : [] };
         } };
     }
@@ -135,6 +138,53 @@ async function main() {
         await admin(`REVOKE pbos_mb03_staging_executor FROM ${role};`);
         assert.equal(await ready(), true);
     }
+    async function verifyCleanRehearsalDatabase() {
+        const database = CLEAN_REHEARSAL_NEON_DATABASE;
+        const sibling = HOSTED_NEON_DATABASE;
+        const role = "pbos_mb03_rehearsal_executor";
+        const stagingRole = "pbos_mb03_staging_executor";
+        const identity = { branch: "br-fixture-clean", endpoint: "ep-fixture-clean" };
+        await psql(`CREATE DATABASE ${database} TEMPLATE template0;`);
+        await psql(`CREATE TABLE pbos_runner.canonical_state (fixture text);
+            INSERT INTO pbos_runner.canonical_state VALUES ('existing original');`, sibling);
+        const originalOid = await psql(`SELECT oid FROM pg_database WHERE datname = '${sibling}';`);
+        await installRunner(database);
+        await applyMigration("mb03-disposable-genesis-state", database);
+        await applyMigration("mb03-disposable-genesis-state-inspection-v2", database);
+        const grantRehearsalRole = () => applyMigration("mb03-rehearsal-executor-grants", database);
+        const ready = (expected = identity) => verifyHostedNeonRehearsalReadiness(connection(database, role, true, identity), database, role, expected);
+        await assert.rejects(grantRehearsalRole(), /clean rehearsal database isolation/);
+        await psql(`REVOKE ALL ON DATABASE ${database} FROM PUBLIC; GRANT CONNECT ON DATABASE ${database} TO ${role};`);
+        await assert.rejects(grantRehearsalRole(), /clean rehearsal database isolation/);
+        await psql(`ALTER ROLE ${stagingRole} LOGIN; REVOKE CONNECT ON DATABASE ${sibling} FROM PUBLIC;
+            GRANT CONNECT ON DATABASE ${sibling} TO ${stagingRole};`);
+        await grantRehearsalRole();
+        assert.equal(await ready(), true);
+        assert.equal(await ready({ ...identity, branch: "br-other" }), false);
+        assert.equal(await ready({ ...identity, endpoint: "ep-other" }), false);
+        assert.equal(await verifyHostedNeonRehearsalReadiness(connection(database, role, true), database, role, identity), false);
+        assert.equal(await verifyHostedNeonRehearsalReadiness(connection(database, role, true), database, role), false);
+        await assert.rejects(psql("SELECT 1;", sibling, [], role), /permission denied for database/);
+        await assert.rejects(psql("SELECT 1;", database, [], stagingRole), /permission denied for database/);
+
+        for (const [permission, target, grantee] of [["CONNECT", database, "PUBLIC"],
+            ["CONNECT", sibling, "PUBLIC"], ["CONNECT", database, stagingRole], ["CONNECT", sibling, role], ["TEMP", database, role]]) {
+            await psql(`GRANT ${permission} ON DATABASE ${target} TO ${grantee};`);
+            assert.equal(await ready(), false, `${permission} on ${target} to ${grantee}`);
+            await assert.rejects(grantRehearsalRole(), /clean rehearsal database isolation/);
+            await psql(`REVOKE ${permission} ON DATABASE ${target} FROM ${grantee};`);
+            assert.equal(await ready(), true);
+        }
+
+        const namespace = "mb03-rehearsal-" + randomUUID();
+        const authorityId = randomUUID();
+        const sourceState = "c".repeat(64);
+        await new NeonDisposableGenesisState(connection(database), namespace).initialize(sourceState, authorityId);
+        assert.equal(await new NeonDisposableGenesisState(connection(database, role, true), namespace)
+            .matchesBinding(sourceState, authorityId), true);
+        assert.equal(await psql(`SELECT oid FROM pg_database WHERE datname = '${sibling}';`), originalOid);
+        assert.equal(await psql("SELECT fixture FROM pbos_runner.canonical_state;", sibling), "existing original");
+    }
     let started = false;
     try {
         execFileSync(join(bin, "initdb"), ["-D", data, "-U", "fixture", "--auth-local=trust", "--auth-host=reject",
@@ -201,11 +251,12 @@ async function main() {
             "SELECT state_version || ':' || convert_from(checkpoint_ciphertext,'UTF8') FROM pbos_runner.mission_checkpoint " +
             "WHERE mission_id = 'MB03-MISSION-001';"), "1:MB03-MISSION-001");
         await verifyRehearsalRole();
+        await verifyCleanRehearsalDatabase();
         console.log(JSON.stringify({postgres: await psql("SHOW server_version;"), leaseContenders: 8, leaseWinners: 1,
             nonceContenders: 8, nonceWinners: 1, checkpointContenders: 2, checkpointWinners: 1,
             staleWriteRejected: true, restoredVersion: 2, restoredNonceReplayRejected: true,
             independentRehearsalCheckpoints: 2, rehearsalCheckpointReplayRejected: true,
-            restrictedRehearsalRoleVerified: true}));
+            restrictedRehearsalRoleVerified: true, cleanRehearsalDatabaseIsolationVerified: true}));
     } finally {
         if (started) execFileSync(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"], { env });
         rmSync(root, {recursive: true, force: true});

@@ -7,9 +7,10 @@ import re
 import subprocess
 from pathlib import Path
 
-from rehearsal_gate import (ATTEMPT_ID, CONTROLLER_ENV_PINS, HASH, JOB, PROJECT, REGION, REHEARSAL_JOB, digest,
-                            literal_env, read_evidence_export, read_review_export, reviewed_playbook_source, storage_bindings,
-                            verify_isolated_storage, verify_write_routes)
+from rehearsal_gate import (ATTEMPT_ID, CLEAN_REHEARSAL_DATABASE, CONTROLLER_ENV_PINS, HASH, JOB, MISSION_NEON_BRANCH, NEON_BRANCH_ENV,
+                            NEON_DATABASE_ENV, PROJECT, REGION, REHEARSAL_JOB, REHEARSAL_ROLE, digest, literal_env,
+                            read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source,
+                            storage_bindings, verify_isolated_storage, verify_write_routes)
 from successor_handoff import REHEARSAL_WORKER_IMAGE, h, reviewed_transition
 from writer_handoff import HandoffError, require
 
@@ -21,7 +22,6 @@ OBSERVATION_MOUNT = "/var/lib/pbos-observation"
 PPS_MOUNT = "/var/run/pbos-canon"
 SHARED_MOUNTS = (OBSERVATION_MOUNT, PPS_MOUNT, "/var/run/secrets/mb03/observation", "/var/run/secrets/mb03/provider-public")
 OPERATOR_MOUNT = "/var/run/secrets/mb03/operator"
-REHEARSAL_ROLE = "pbos_mb03_rehearsal_executor"
 MAX_STATE_BYTES = 32 * 1024 * 1024
 REHEARSAL_PINS = {
     "PBOS_CODEX_BINARY_SHA256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
@@ -114,6 +114,8 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
 
     env = indexed(container["env"], "name", "rehearsal environment name")
     signed_env = indexed(signed_container["env"], "name", "signed environment name")
+    require(not signed_env.keys() & {NEON_DATABASE_ENV, NEON_BRANCH_ENV},
+            "Rehearsal Neon database pins cannot appear on the signed job")
     attempt = literal_env(container, "PBOS_REHEARSAL_STORAGE_ID")
     authority = literal_env(container, "PBOS_DISPOSABLE_AUTHORITY_ID")
     state_sha = literal_env(container, "PBOS_REHEARSAL_STATE_SHA256")
@@ -130,10 +132,11 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
         "44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a",
         "db04246cbc743ba2c75652de473ea3aba8e558f954826dd6e30d8bd0425bcff0",
     }, "Rehearsal readiness requires a separately reviewed operator public key")
-    require(re.fullmatch(r"ep-[a-z0-9-]+\.(?:[a-z0-9-]+\.)*neon\.tech", host)
-            and host.split(".")[0].removesuffix("-pooler") not in {
+    endpoint = host.split(".")[0].removesuffix("-pooler")
+    require(re.fullmatch(r"ep-[a-z0-9-]+\.(?:[a-z0-9-]+\.)*neon\.tech", host) and endpoint not in {
                 production_host.split(".")[0].removesuffix("-pooler"), "ep-silent-lab-ar43qcr3"},
             "Rehearsal readiness requires a separate Neon endpoint")
+    neon_binding = rehearsal_neon_binding(container)
 
     expected_env = {name: {"name": name, "value": literal_env(signed_container, name)} for name in SHARED_ENV}
     expected_env.update({name: {"name": name, "value": value} for name, value in {
@@ -144,6 +147,9 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
         "PBOS_EXPECTED_NEON_HOST": host, "PBOS_EXPECTED_NEON_ROLE": REHEARSAL_ROLE,
         "PBOS_DISPATCH_JOURNAL_BUCKET": literal_env(container, "PBOS_DISPATCH_JOURNAL_BUCKET"),
     }.items()})
+    if "neonBranch" in neon_binding:
+        expected_env[NEON_DATABASE_ENV] = {"name": NEON_DATABASE_ENV, "value": CLEAN_REHEARSAL_DATABASE}
+        expected_env[NEON_BRANCH_ENV] = {"name": NEON_BRANCH_ENV, "value": neon_binding["neonBranch"]}
     db_ref = env["PBOS_DATABASE_URL"]["valueFrom"]["secretKeyRef"]
     database_secret = numbered_secret(db_ref["name"], db_ref["key"])
     expected_env["PBOS_DATABASE_URL"] = {"name": "PBOS_DATABASE_URL", "valueFrom": {
@@ -217,7 +223,7 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
     return {"status": "REHEARSAL_READINESS_MANIFEST_VERIFIED", "job": REHEARSAL_JOB, "attemptNonce": attempt,
             "controllerImage": image, "workerImage": REHEARSAL_WORKER_IMAGE, "bindings": observed_storage,
             "signedSpecSha256": digest(signed["spec"]), "manifestSha256": digest(proposed), "seedStateSha256": state_sha,
-            "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False}
+            **neon_binding, "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False}
 
 
 def verify_manifest_for_transition(proposed, seed_receipt, seed_state, preview, reviewed_sha, before, execution, index_bytes):
