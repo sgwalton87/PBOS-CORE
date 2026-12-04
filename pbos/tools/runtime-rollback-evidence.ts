@@ -23,7 +23,11 @@ export function verifyRuntimeRollback(observation: RuntimeRollbackObservation): 
     }
     for (const value of [observation.knownGoodImageDigest, observation.candidateImageDigest,
         observation.rollbackImageDigest, observation.stateDigestBefore, observation.stateDigestAfter]) {
-        if (!sha256.test(value)) throw new Error("Rollback evidence contains an invalid SHA-256 digest.");
+        if (typeof value !== "string" || !sha256.test(value)) throw new Error("Rollback evidence contains an invalid SHA-256 digest.");
+    }
+    if (!observation.latestReadyRevision.startsWith(observation.service + "-")
+        || observation.latestReadyRevision === observation.service + "-") {
+        throw new Error("Ready revision does not belong to the reported service.");
     }
     if (observation.candidateImageDigest === observation.knownGoodImageDigest) {
         throw new Error("Rollback candidate must differ from the known-good image.");
@@ -37,10 +41,10 @@ export function verifyRuntimeRollback(observation: RuntimeRollbackObservation): 
     if (observation.trafficPercent !== 100 || observation.healthStatus !== 200) {
         throw new Error("Rolled-back revision is not healthy and serving 100 percent of traffic.");
     }
-    if (observation.anonymousConnectorStatus !== 401 || !observation.degradedDependencyDenied) {
+    if (observation.anonymousConnectorStatus !== 401 || observation.degradedDependencyDenied !== true) {
         throw new Error("Rollback evidence does not prove fail-closed connector boundaries.");
     }
-    if (Number.isNaN(Date.parse(observation.observedAt))) {
+    if (typeof observation.observedAt !== "string" || Number.isNaN(Date.parse(observation.observedAt))) {
         throw new Error("Rollback evidence requires a valid observation timestamp.");
     }
     return {

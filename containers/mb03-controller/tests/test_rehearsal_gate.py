@@ -382,6 +382,18 @@ class RehearsalGateTest(unittest.TestCase):
             self.assertEqual(deployed["brokerAdminVersion"], "1")
             self.assertEqual(deployed["modelAdminOrigin"], gate.BROKER_ORIGINS["modelAdminOrigin"])
             self.assertEqual(deployed["brokerScalingSha256"], gate.broker_scaling_pin(read("services", gate.BROKER), read("revisions", revision)))
+            for kind, target in (("jobs", gate.JOB), ("services", gate.BROKER)):
+                resource = read(kind, target)
+                for bad_generation in (None, True, 0, -1, "01", 1.5):
+                    with (
+                        self.subTest(kind=kind, generation=bad_generation),
+                        patch.dict(resource["metadata"], generation=bad_generation),
+                        patch.dict(resource["status"], observedGeneration=bad_generation),
+                        self.assertRaisesRegex(gate.HandoffError, "generation"),
+                    ):
+                        gate.deployment("--terminal-successor", read)
+                with patch.dict(resource["metadata"], generation="1"):
+                    gate.deployment("--terminal-successor", read)
             controller_names = [*pins, "PBOS_PLAYBOOK_SOURCE_SHA"]
             broker_names = [upstream["name"], admin["name"], model["name"], *origin_names]
             for container, name in [(controller, name) for name in controller_names] + [(broker, name) for name in broker_names]:

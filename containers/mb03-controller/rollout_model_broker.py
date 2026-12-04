@@ -31,7 +31,7 @@ def check_ready(service, generation):
     meta, status = service["metadata"], service["status"]
     require(meta["uid"] == UID and meta["name"] == NAME and meta["namespace"] == "211508256780"
             and meta["resourceVersion"], "Wrong staging broker identity or missing version")
-    require(int(meta["generation"]) == int(status["observedGeneration"]) == generation,
+    require(str(meta["generation"]) == str(status["observedGeneration"]) == str(generation),
             "Broker generation changed or is still reconciling")
     require([c["status"] for c in status["conditions"] if c["type"] == "Ready"] == ["True"],
             "Broker is not Ready")
@@ -92,9 +92,9 @@ def rollout(request, apply=False, pause=time.sleep):
         pass
     for _ in range(60):
         current = request("GET", SERVICE)
-        generation = int(current["metadata"]["generation"])
-        require(current["metadata"]["uid"] == UID and generation in (1, 2), "Concurrent broker change")
-        if generation == 2 and int(current["status"].get("observedGeneration", 0)) == 2:
+        generation = str(current["metadata"]["generation"])
+        require(current["metadata"]["uid"] == UID and generation in ("1", "2"), "Concurrent broker change")
+        if generation == "2" and str(current["status"].get("observedGeneration")) == "2":
             ready = [c["status"] for c in current["status"]["conditions"] if c["type"] == "Ready"]
             if ready in (["True"], ["False"]):
                 name = check_ready(current, 2)
@@ -112,6 +112,8 @@ def rollout(request, apply=False, pause=time.sleep):
                         and len(actual["containers"]) == 1 and all(
                             actual["containers"][0].get(k) == expected["containers"][0][k]
                             for k in ("env", "volumeMounts")), "Serving revision identity, environment or mounts differ")
+                require(all(actual["containers"][0].get(k, []) == expected["containers"][0].get(k, [])
+                            for k in ("command", "args")), "Serving revision command or arguments differ")
                 return {"generation": 2, "servingRevision": name, "percent": 100, "image": IMAGE,
                         "servingImage": runtime_image, "upstreamVersion": 3}
         pause(4)

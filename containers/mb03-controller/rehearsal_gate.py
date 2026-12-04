@@ -252,8 +252,10 @@ def deployment(controller_mode, read=describe):
     job = read("jobs", JOB)
     service = read("services", BROKER)
     for resource in (job, service):
-        require(str(resource["status"]["observedGeneration"]) == str(resource["metadata"]["generation"])
-                and [c["status"] for c in resource["status"]["conditions"] if c["type"] == "Ready"] == ["True"],
+        generation = str(resource["metadata"]["generation"])
+        require(re.fullmatch(r"[1-9][0-9]*", generation) and generation == str(resource["status"]["observedGeneration"]),
+                "Staging resource generation is malformed or still reconciling")
+        require([c["status"] for c in resource["status"]["conditions"] if c["type"] == "Ready"] == ["True"],
                 "Staging resource is unready or reconciling")
     traffic = service["status"]["traffic"]
     require(len(traffic) == 1 and traffic[0].get("percent") == 100 and traffic[0].get("revisionName"),
