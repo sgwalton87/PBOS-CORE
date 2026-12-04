@@ -14,7 +14,7 @@ export class PersistentBuildGrantRegistry extends BuildGrantRegistry {
         this.state.saveGrant(grant);
     }
     override activeForSystem(systemId: string, at = new Date()): readonly AutonomousBuildGrant[] {
-        return this.state.grants().filter(grant => grant.systemId === systemId && !grant.revokedAt && grant.expiresAt > at);
+        return this.state.grants().filter(grant => grant.systemId === systemId && !grant.revokedAt && grant.issuedAt <= at && grant.expiresAt > at);
     }
 }
 
