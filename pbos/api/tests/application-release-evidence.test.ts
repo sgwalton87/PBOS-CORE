@@ -42,6 +42,8 @@ describe("release observations read from JSON", () => {
                 ...(["ios", "android"] as const).flatMap(platform =>
                     Object.keys(mobile).filter(key => key !== "artifactId").map(flag =>
                         ({ ...baseline, [platform]: { ...baseline[platform], [flag]: "false" } }))),
+                { ...baseline, repository: "/" }, { ...baseline, repository: "owner/repo/other" },
+                { ...baseline, revision: 1234567 },
                 { ...baseline, crossPlatformJourneyParityPass: 1 },
                 { ...baseline, protectedStoreSubmissionNotPerformed: "false" },
                 { ...baseline, brandAssetIds: ["  "] }, { ...baseline, brandAssetIds: "asset" },

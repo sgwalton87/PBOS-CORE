@@ -35,7 +35,8 @@ export interface ApplicationReleaseObservation {
 const sha256 = /^[a-f0-9]{64}$/i;
 
 export function verifyApplicationRelease(observation: ApplicationReleaseObservation): unknown {
-    if (!observation.repository.includes("/") || !/^[a-f0-9]{7,40}$/i.test(observation.revision)) {
+    if (typeof observation.repository !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(observation.repository)
+        || typeof observation.revision !== "string" || !/^[a-f0-9]{7,40}$/i.test(observation.revision)) {
         throw new Error("Release evidence requires an exact application repository revision.");
     }
     if (!Array.isArray(observation.brandAssetIds) || observation.brandAssetIds.length === 0
