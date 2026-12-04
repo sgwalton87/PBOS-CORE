@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { generateHostedPlaybookProposal } from "../master-builder/hosted-playbook-proposal";
-import { hostedMissionScopeDigest } from "../production-runtime/hosted-signed-mission-approval";
+import { MB03_MISSION_SCOPES, MB03_PLAYBOOK_REPOSITORY, MB03_PLAYBOOK_SOURCE_SHA } from "./mb03-sign-mission";
+import { hostedMissionScopeDigest, type HostedMissionScope } from "../production-runtime/hosted-signed-mission-approval";
 
 const missionId = "MB03-MISSION-002";
 const repository = "sgwalton87/playbook-platform";
@@ -15,6 +16,20 @@ interface ReadOnlyGit {
     readMain(): string;
     readTreeEntry(path: string): string;
     readFile(path: string): Promise<string>;
+}
+
+export function compareMission002Signer(candidateRepository: string, candidateCommit: string, candidateScope: HostedMissionScope) {
+    const registered = MB03_MISSION_SCOPES[missionId];
+    const differences: string[] = [];
+    if (candidateRepository !== MB03_PLAYBOOK_REPOSITORY) differences.push("repository");
+    if (candidateCommit !== MB03_PLAYBOOK_SOURCE_SHA) differences.push("commit");
+    for (const field of ["branch", "path", "contentSha256"] as const) {
+        if (candidateScope[field] !== registered[field]) differences.push(field);
+    }
+    return {
+        status: differences.length ? "SCOPE_REVIEW_REQUIRED" : "SCOPE_MATCH",
+        source: MB03_PLAYBOOK_SOURCE_SHA, scopeDigest: hostedMissionScopeDigest(registered), differences,
+    };
 }
 
 /** Build a candidate for review without reading credentials or accessing mission state. */
@@ -33,6 +48,7 @@ export async function verifyMission002PublicationCandidate(git: ReadOnlyGit) {
         missionId, repository, source, preimage, ...scope, scopeDigest: hostedMissionScopeDigest(scope),
         proposalCanonManifestSha256: canon,
         verifiedCanonDocuments: candidate.provenance.canonDependencies.length,
+        signerComparison: compareMission002Signer(repository, source, scope),
         missionExecutionAuthorized: false,
     };
 }

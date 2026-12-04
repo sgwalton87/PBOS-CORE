@@ -1,7 +1,8 @@
 import { generateKeyPairSync } from "node:crypto";
+import { PassThrough } from "node:stream";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { confirmSigningPhrase, makeSuccessorPayload, signSuccessorPayload, assertRegisteredStagingKey, makeUnsignedMissionPayload, signMissionPayload, makeRecoveryPayload, signRecoveryPayload, recoveryPreview, recoveryLineage } from "../mb03-sign-mission";
+import { readSigningPassphrase, confirmSigningPhrase, makeSuccessorPayload, signSuccessorPayload, assertRegisteredStagingKey, makeUnsignedMissionPayload, signMissionPayload, makeRecoveryPayload, signRecoveryPayload, recoveryPreview, recoveryLineage } from "../mb03-sign-mission";
 import { verifyHostedMissionApproval, verifyPlanReadyRecoveryApproval } from "../../production-runtime/hosted-signed-mission-approval";
 
 describe("MB-03 custodian signer", () => {
@@ -17,13 +18,28 @@ describe("MB-03 custodian signer", () => {
   });
   it.each(["MB03-MISSION-001", "MB03-MISSION-002"] as const)("signs and verifies %s", missionId => {
     const payload = makeUnsignedMissionPayload(missionId, "viveca-walton", new Date("2026-11-24T20:00:00.000Z"), "11111111-1111-4111-8111-111111111111");
-    const envelope = signMissionPayload(payload, privatePem, "", publicPem);
+    const envelope = signMissionPayload(payload, privatePem, "", publicPem, new Date("2026-11-24T20:01:00Z"));
     expect(verifyHostedMissionApproval(envelope, { missionId, repository: "sgwalton87/playbook-platform", commit: payload.commit, operatorId: payload.operatorId,
       scope: missionId === "MB03-MISSION-001" ? { branch: "pbos/mission-MB03-MISSION-001", path: "docs/pbos-missions/MB03-MISSION-001.md", contentSha256: "bc314aa604692bd5545efe8346b1ad41cbddd97c6aa75a9beae75c98e8b6665f" } : { branch: "pbos/mission-MB03-MISSION-002", path: "docs/pbos-missions/MB03-MISSION-002.md", contentSha256: "a589864a241ac2d8d35416c317369d2ac350a4f1c254a6d1da0f1af575a2379b" } }, publicPem, new Date("2026-11-24T20:01:00.000Z"))).toBe(true);
   });
+  it("refuses to issue an ordinary approval after the signing window expires", () => {
+    const expired = makeUnsignedMissionPayload("MB03-MISSION-001", "viveca-walton", new Date(0));
+    expect(() => signMissionPayload(expired, privatePem, "", publicPem)).toThrow();
+  });
+  it("uses the actual signing instant at both edges of the 15-minute window", () => {
+    const issued = 1_800_000_000_000;
+    const expires = issued + 15 * 60_000;
+    const payload = makeUnsignedMissionPayload("MB03-MISSION-002", "viveca-walton", new Date(issued));
+    for (const time of [issued - 1, expires, expires + 1]) {
+      expect(() => signMissionPayload(payload, Buffer.alloc(0), "", publicPem, new Date(time))).toThrow("window is closed");
+    }
+    for (const time of [issued, expires - 1]) {
+      expect(signMissionPayload(payload, privatePem, "", publicPem, new Date(time)).payload).toEqual(payload);
+    }
+  });
   it("rejects cross-mission reuse, wrong source, wrong operator and expiration", () => {
     const payload = makeUnsignedMissionPayload("MB03-MISSION-001", "viveca-walton", new Date("2026-11-24T20:00:00.000Z"), "22222222-2222-4222-8222-222222222222");
-    const envelope = signMissionPayload(payload, privatePem, "", publicPem);
+    const envelope = signMissionPayload(payload, privatePem, "", publicPem, new Date("2026-11-24T20:01:00Z"));
     const scope = { branch: "pbos/mission-MB03-MISSION-001", path: "docs/pbos-missions/MB03-MISSION-001.md", contentSha256: "bc314aa604692bd5545efe8346b1ad41cbddd97c6aa75a9beae75c98e8b6665f" };
     const expected = { missionId: "MB03-MISSION-001", repository: "sgwalton87/playbook-platform", commit: payload.commit, operatorId: "viveca-walton", scope };
     expect(verifyHostedMissionApproval(envelope, { ...expected, missionId: "MB03-MISSION-002", scope: { ...scope, branch: "pbos/mission-MB03-MISSION-002", path: "docs/pbos-missions/MB03-MISSION-002.md" } }, publicPem, new Date("2026-11-24T20:01:00.000Z"))).toBe(false);
@@ -80,4 +96,35 @@ describe("interactive Mission 001 continuation confirmation", () => {
       await expect(confirmSigningPhrase(phrase, successor, ask)).rejects.toThrow("Signing cancelled");
       expect(ask).toHaveBeenCalledTimes(count);
     });
+});
+
+describe("hidden signing input", () => {
+  function tty() {
+    const stream = Object.assign(new PassThrough(), { isRaw: false, setRawMode: vi.fn() });
+    stream.pause();
+    return { stream, terminal: stream as unknown as NodeJS.ReadStream, display: { write: vi.fn(() => true) } };
+  }
+  it("accepts pasted input and restores the original terminal without echoing it", async () => {
+    const { stream, terminal, display } = tty();
+    const result = readSigningPassphrase(new AbortController().signal, terminal, display);
+    stream.write(Buffer.from("test-fixture\r"));
+    await expect(result).resolves.toBe("test-fixture");
+    expect(stream.setRawMode.mock.calls).toEqual([[true], [false]]);
+    expect(stream.isPaused()).toBe(true);
+    expect(JSON.stringify(display.write.mock.calls)).not.toContain("test-fixture");
+  });
+  it.each(["deadline", "interrupt", "end"])("discards partial input on %s and releases listeners", async reason => {
+    const { stream, terminal, display } = tty();
+    const controller = new AbortController();
+    const result = readSigningPassphrase(controller.signal, terminal, display);
+    stream.write("partial");
+    if (reason === "deadline") controller.abort();
+    else if (reason === "interrupt") stream.write("\u0003");
+    else stream.end();
+    await expect(result).rejects.toThrow(reason === "deadline" ? "window is closed" : "Signing cancelled");
+    for (const event of ["data", "end", "close", "error"]) expect(stream.listenerCount(event)).toBe(0);
+    expect(stream.setRawMode.mock.calls).toEqual([[true], [false]]);
+    if (reason === "end") expect(stream.readableEnded).toBe(true);
+    else expect(stream.isPaused()).toBe(true);
+  });
 });

@@ -123,6 +123,13 @@ export function hostedApprovalSigningBytes(p: HostedApproval["payload"]): Buffer
     p.operatorId, p.scopeDigest, p.issuedAt, p.expiresAt, p.nonce]), "utf8");
 }
 
+export function approvalWindowIsOpen(payload: { issuedAt: string; expiresAt: string }, now: Date): boolean {
+    const issued = Date.parse(payload.issuedAt);
+    const expires = Date.parse(payload.expiresAt);
+    const current = now.getTime();
+    return issued <= current && current < expires && expires - issued <= 15 * 60_000;
+}
+
 function verifyEnvelope(approval: HostedApproval, expected: HostedMissionLineage,
   trustedEd25519PublicKeyPem: string, now: Date, schema: typeof approval.payload.schema, digest: string): boolean {
   try {
@@ -137,11 +144,7 @@ function verifyEnvelope(approval: HostedApproval, expected: HostedMissionLineage
         p.operatorId !== expected.operatorId ||
         !/^[a-f0-9]{64}$/.test(p.scopeDigest) ||
         p.scopeDigest !== digest) return false;
-    const issued = Date.parse(p.issuedAt);
-    const expires = Date.parse(p.expiresAt);
-    if (!Number.isFinite(now.getTime()) || !Number.isFinite(issued) || !Number.isFinite(expires) ||
-        issued > now.getTime() || expires <= now.getTime() ||
-        expires <= issued || expires - issued > 15 * 60_000) return false;
+    if (!approvalWindowIsOpen(p, now)) return false;
     if (!/^[A-Za-z0-9+/]{86}==?$/.test(approval.signatureBase64)) return false;
     const key = createPublicKey(trustedEd25519PublicKeyPem);
     if (key.asymmetricKeyType !== "ed25519") return false;
