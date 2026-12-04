@@ -181,7 +181,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         "ordinary journal", "wrong broker origin", "unverified durable state", "ordinary approval",
         "rehearsal approval in mission mode", "malformed writer grant", "wrong writer installation",
         "writer installation changes before publication", "fixture becomes public", "lost provision acknowledgment", "lost draft acknowledgment",
-        "previous draft", "base already moved", "base moves before publication"
+        "PRs disabled before admission", "PRs disabled after worker", "previous draft", "base already moved", "base moves before publication"
     ] as const)("checks the disposable publication handoff: %s", async scenario => {
         const f = fixture("MB03-MISSION-001", GenesisStateRepository.createDisposable, false,
             rehearsalOutput.content, scenario !== "ordinary namespace");
@@ -218,6 +218,10 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
                     (scenario === "writer installation changes before publication" && installationReads === 2)) {
                     return Response.json({ total_count: 0, repositories: [] });
                 }
+            }
+            if (path === "/repos/" + fixtureRepo.full_name && (scenario === "PRs disabled before admission" ||
+                (scenario === "PRs disabled after worker" && installationReads === 2))) {
+                return Response.json({...fixtureRepo, archived: false, disabled: false, default_branch: "main", has_pull_requests: false});
             }
             if (path.endsWith("/git/matching-refs/heads/pbos")) {
                 expect(init?.method).toBe("GET");
@@ -327,10 +331,10 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         }
         expect(github.writes).toEqual([]);
         if (scenario === "lost source fence" || scenario === "corrupt archive" ||
-            scenario === "writer installation changes before publication" || scenario === "fixture becomes public" || scenario === "base moves before publication") {
+            scenario === "writer installation changes before publication" || scenario === "fixture becomes public" || scenario === "PRs disabled after worker" || scenario === "base moves before publication") {
             expect(readEvidence).toHaveBeenCalledOnce();
             expect(f.checkpoints.commit).toHaveBeenCalledOnce();
-            if (scenario === "writer installation changes before publication" || scenario === "fixture becomes public" || scenario === "base moves before publication") {
+            if (scenario === "writer installation changes before publication" || scenario === "fixture becomes public" || scenario === "PRs disabled after worker" || scenario === "base moves before publication") {
                 expect(installationReads).toBe(2);
             }
         } else {

@@ -58,7 +58,9 @@ describe("disposable rehearsal publication preflight", () => {
 
   it.each([
     ["ready", undefined], ["sibling ref", undefined], ["parent exists", "branch or proposal"],
-    ["child exists", "branch or proposal"], ["public fixture", "REHEARSAL_WRITER_VISIBILITY"],
+    ["child exists", "branch or proposal"], ["archived", "archived"], ["disabled", "disabled"],
+    ["PRs off", "pull requests"], ["missing PR setting", "pull requests"], ["default moved", "default branch"],
+    ["wrong full repository", "repository identity"], ["public fixture", "REHEARSAL_WRITER_VISIBILITY"],
     ["wrong ref", "ref identity"], ["noncommit ref", "ref identity"], ["unrelated inventory", "branch or proposal"],
     ["base moved", "base or reviewed input"], ["input changed", "base or reviewed input"],
     ["branch exists", "branch or proposal"], ["closed draft exists", "branch or proposal"], ["invalid refs", "branch or proposal"]
@@ -69,6 +71,9 @@ describe("disposable rehearsal publication preflight", () => {
     const request = vi.fn<typeof fetch>(async input => {
       const url = new URL(String(input));
       if (url.pathname === "/installation/repositories") return Response.json({total_count: 1, repositories: [{...repo, private: scenario !== "public fixture"}]});
+      if (url.pathname === root) return Response.json({...repo, id: scenario === "wrong full repository" ? 1 : repo.id,
+        archived: scenario === "archived", disabled: scenario === "disabled", default_branch: scenario === "default moved" ? "trunk" : "main",
+        has_pull_requests: scenario === "missing PR setting" ? undefined : scenario !== "PRs off"});
       if (url.pathname === root + "/git/ref/heads/main") {
         return Response.json({ref: scenario === "wrong ref" ? "refs/heads/other" : "refs/heads/main",
           object: {type: scenario === "noncommit ref" ? "tag" : "commit", sha: scenario === "base moved" ? "a".repeat(40) : rehearsalBase}});
@@ -99,7 +104,8 @@ describe("disposable rehearsal publication preflight", () => {
       expect.objectContaining({method: "GET", redirect: "error", body: undefined,
         headers: expect.objectContaining({Authorization: "Bearer fixture-rehearsal-writer"})}));
     expect(request.mock.calls).toHaveLength(scenario === "public fixture" ? 1 :
-      ["base moved", "wrong ref", "noncommit ref"].includes(scenario) ? 2 : scenario === "input changed" ? 3 : 5);
+      ["archived", "disabled", "PRs off", "missing PR setting", "default moved", "wrong full repository"].includes(scenario) ? 2 :
+      ["base moved", "wrong ref", "noncommit ref"].includes(scenario) ? 3 : scenario === "input changed" ? 4 : 6);
     for (const [, init] of request.mock.calls) expect(init).toMatchObject({method: "GET", body: undefined});
   });
 
