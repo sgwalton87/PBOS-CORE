@@ -243,7 +243,7 @@ export async function ensureReadinessQueue(services: Pick<ReturnType<typeof runt
     const canonGraph = new PlaybookCanonProductGraphCompiler().compile(inspection.revision, inspection.files ?? [], canonSources);
     services.batches.prepareReadinessQueue(systemId, inspection.revision, canonGraph);
     new ProductionRuntimeService(services.state).reconcileMissionExecutionState(systemId);
-    report(`${existing.length ? "Readiness queue synchronized" : "Readiness queue initialized"} from governed revision ${inspection.revision}.`);
+    report(`Readiness queue checked against governed revision ${inspection.revision}.`);
     report(`CANON GRAPH: ${canonGraph.sources.length} authorities | ${canonGraph.phases.length} phases | ` +
         `${canonGraph.requirements.length} requirements | ${canonGraph.routes.length} visible routes | ${canonGraph.blockers.length} blockers.`);
     return inspection;

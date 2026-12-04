@@ -443,13 +443,16 @@ export class GenesisStateRepository {
     missionQueue(systemId?: string): readonly MissionQueueItem[] {
         return [...(this.store.read().missionQueue ?? [])].filter(item => !systemId || item.systemId === systemId);
     }
-    saveMissionQueue(items: readonly MissionQueueItem[], systemId: string): void {
+    saveMissionQueue(items: readonly MissionQueueItem[], systemId: string, expectedQueue?: readonly MissionQueueItem[]): void {
         for (const item of items) {
             assertMissionQueueEntry(item);
             if (item.systemId !== systemId) throw new Error("Queue replacement contains a different system identity.");
         }
         this.store.update(state => {
             const queue = state.missionQueue ?? [];
+            if (expectedQueue !== undefined && !isDeepStrictEqual(queue.filter(item => item.systemId === systemId), expectedQueue)) {
+                throw new Error(`Queue changed for ${systemId} before replacement. Reconcile current mission state.`);
+            }
             const holds = new Map<string, string>();
             // A legacy hold can be the last record linking a run to its mission.
             // Bind it in the same store transaction that replaces the queue.
