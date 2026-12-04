@@ -24,6 +24,15 @@ def confirmation(**updates):
             "body": h.PREFIX + json.dumps(fields)}
 
 class RecoveryTests(unittest.TestCase):
+    def test_custodian_fingerprints_exactly_one_public_key(self):
+        public = (custodian.ROOT / "docs/reviews/mb03-staging-signer-rotation-20261130/public.pem").read_bytes()
+        fingerprint = "44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a"
+        self.assertEqual(custodian.public_key_fingerprint(public), fingerprint)
+        self.assertEqual(custodian.public_key_fingerprint(public.replace(b"\n", b"\r\n")), fingerprint)
+        for extra in (public, b"-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----"):
+            with self.assertRaisesRegex(handoff.HandoffError, "public key only"):
+                custodian.public_key_fingerprint(public + extra)
+
     def setUp(self):
         p = h.promotion
         self.v1 = {"metadata": {"name": p["JOB"], "uid": p["UID"], "generation": 38, "resourceVersion": "r", "namespace": "211508256780"},

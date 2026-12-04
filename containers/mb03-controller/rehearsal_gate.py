@@ -400,6 +400,11 @@ def derive_worker_archive_binding_sha256(worker_archive, result, container):
     return binding_sha256
 
 
+def require_single_log_payload(entry):
+    require(sum(entry.get(key) is not None for key in ("jsonPayload", "textPayload", "protoPayload")) <= 1,
+            "Cloud Logging entry has multiple payload fields")
+
+
 def prepare_broker_stream_proof(result, execution, worker_archive, logs, revision):
     """Normalize local provider exports for a reviewer to verify independently."""
     require_broker_revision(revision)
@@ -431,6 +436,7 @@ def prepare_broker_stream_proof(result, execution, worker_archive, logs, revisio
     events = []
     for entry in logs:
         require(isinstance(entry, dict), "Malformed broker log entry")
+        require_single_log_payload(entry)
         payload = entry.get("jsonPayload")
         if not isinstance(payload, dict) or payload.get("event") != BROKER_STREAM_EVENT or \
                 payload.get("bindingSha256") != binding_sha256:

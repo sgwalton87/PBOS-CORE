@@ -7,7 +7,7 @@ from pathlib import Path
 
 from rehearsal_gate import (ATTEMPT_ID, HASH, PROJECT, REGION, REHEARSAL_JOB, STAGING_PROJECT_NUMBER,
                             cloud_run_secret_aliases, completed_rehearsal_execution, digest, evidence_time, exact_count,
-                            literal_env, parse_evidence_json, read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source)
+                            require_single_log_payload, literal_env, parse_evidence_json, read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source)
 from rehearsal_manifest import ARGS, COMMAND, REHEARSAL_ROLE, SERVICE_ACCOUNT
 from successor_handoff import h
 from writer_handoff import HandoffError, require
@@ -21,6 +21,7 @@ def readiness_stdout(logs, expected, execution_name, started, completed):
     markers = []
     for entry in logs:
         require(isinstance(entry, dict), "Malformed readiness log entry")
+        require_single_log_payload(entry)
         payload = entry.get("jsonPayload")
         if payload is None and isinstance(entry.get("textPayload"), str):
             try:

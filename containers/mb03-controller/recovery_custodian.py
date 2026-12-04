@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import select
 import signal
 import stat
@@ -22,6 +23,15 @@ TARGET = "docs/pbos-missions/MB03-MISSION-001.md"
 BRANCH = "pbos/mission-MB03-MISSION-001"
 RESOURCE = writer.RESOURCE.replace(writer.SECRET, h.APPROVAL)
 SIGNER = ["node", "--import", "tsx", "pbos/tools/mb03-sign-mission.ts"]
+
+
+def public_key_fingerprint(pem):
+    match = re.fullmatch(rb"-----BEGIN PUBLIC KEY-----\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n-----END PUBLIC KEY-----", pem.strip())
+    require(match is not None, "Expected one Ed25519 SPKI public key only")
+    der = writer.command(["openssl", "pkey", "-pubin", "-outform", "DER"], pem)
+    require(base64.b64encode(der) == b"".join(match[1].splitlines()), "Noncanonical public key")
+    # The caller compares the DER fingerprint with the reviewed Ed25519 signer.
+    return hashlib.sha256(der).hexdigest()
 
 
 def github_preflight(token):
@@ -87,6 +97,7 @@ class RecoveryCustody:
             require(path.is_absolute() and path.resolve(strict=True) == path and stat.S_ISREG(meta.st_mode)
                     and meta.st_uid == os.getuid() and not meta.st_mode & 0o077 and 0 < meta.st_size <= 65536,
                     "Protected signer path or permissions differ")
+        fingerprint = public_key_fingerprint(Path(self.public).read_bytes())
         writer.disabled_predecessors(self.approval_version, h.APPROVAL, RESOURCE)
         access = writer.preflight_access_token()
         needs = {"secretmanager.versions." + verb for verb in ("list", "get", "add", "disable")}
@@ -95,8 +106,7 @@ class RecoveryCustody:
                                      {"permissions": sorted(needs)})
         require(status == 200 and needs.issubset(iam.get("permissions", [])), "Approval custodian permissions incomplete")
         preview = json.loads(subprocess.check_output([*SIGNER, self.preview_mode], cwd=ROOT, timeout=30))
-        der = writer.command(["openssl", "pkey", "-pubin", "-in", self.public, "-outform", "DER"])
-        require(hashlib.sha256(der).hexdigest() == preview["operatorPublicKeySha256"], "Registered public key differs")
+        require(fingerprint == preview["operatorPublicKeySha256"], "Registered public key differs")
         self.check_preview(preview)
 
     def confirm(self, bound, grant, token):

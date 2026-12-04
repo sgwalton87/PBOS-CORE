@@ -153,6 +153,7 @@ class RehearsalGateTest(unittest.TestCase):
             with self.subTest(provider=key), self.assertRaisesRegex(gate.HandoffError, "provider identity"):
                 gate.prepare_broker_stream_proof(result, execution, archive, other, revision)
         for changes, reason in (
+            ({"textPayload": "second representation"}, "multiple payload"),
             ({"timestamp": "2026-12-02T23:58:39Z"}, "execution window"),
             ({"timestamp": "2026-12-02T23:59:01Z"}, "execution window"),
             ({"timestamp": "2026-12-02T23:58:50Z"}, "out of order"),

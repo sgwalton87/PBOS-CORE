@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey, createPublicKey, randomUUID, sign } from "node:crypto";
+import { createPrivateKey, randomUUID, sign } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -13,7 +13,7 @@ import { interruptedPlan } from "../production-runtime/hosted-plan-ready-inspect
 
 import reviewed from "../../infra/mb03/mission-001-continuation-review.json";
 import { policyDigest, successorLineage } from "../production-runtime/terminal-successor-admission";
-import { evidenceDigest, evidenceJson } from "../master-builder/remote-attestation";
+import { ed25519PublicPemFingerprint, evidenceDigest, evidenceJson } from "../master-builder/remote-attestation";
 
 export const MB03_PLAYBOOK_SOURCE_SHA = "b2c2259d67f30ca068f32cd1889542991f294e42";
 export const MB03_PLAYBOOK_REPOSITORY = "sgwalton87/playbook-platform";
@@ -119,9 +119,7 @@ async function hidden(prompt: string): Promise<string> {
 }
 
 export function assertRegisteredStagingKey(publicPem: string): void {
-  const key = createPublicKey(publicPem);
-  if (key.asymmetricKeyType !== "ed25519" ||
-      createHash("sha256").update(key.export({ type: "spki", format: "der" })).digest("hex") !== recoveryKeyFingerprint)
+  if (ed25519PublicPemFingerprint(publicPem) !== recoveryKeyFingerprint)
     throw Error("RECOVERY_PUBLIC_KEY_PIN");
 }
 

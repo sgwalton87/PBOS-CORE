@@ -155,6 +155,11 @@ class RehearsalReadinessTest(unittest.TestCase):
             with self.assertRaisesRegex(gate.HandoffError, "Duplicate JSON field"):
                 gate.read_review_export(export)
 
+    def test_rejects_a_log_entry_with_both_payload_formats(self):
+        with patch.dict(self.entry, textPayload=json.dumps({**self.receipt, "missionExecutionAuthorized": True})):
+            with self.assertRaisesRegex(gate.HandoffError, "multiple payload"):
+                self.verify()
+
     def test_cli_checks_only_local_evidence_and_emits_review_digest(self):
         with tempfile.TemporaryDirectory() as directory:
             command = [sys.executable, str(CONTROLLER / "rehearsal_readiness.py"), "--reviewed-manifest-sha", self.sha]

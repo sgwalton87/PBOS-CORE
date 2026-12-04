@@ -3,9 +3,10 @@
  * exact signed mission envelope, private canonical state, verified PPS Canon,
  * Google workload identity, durable Neon fencing, and a scoped GitHub App token.
  */
-import { createCipheriv, createHash, createPublicKey, randomBytes } from "node:crypto";
+import { createCipheriv, randomBytes } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
+import { ed25519PublicPemFingerprint } from "../master-builder/remote-attestation";
 import { neon } from "@neondatabase/serverless";
 import { GenesisStateRepository } from "../genesis-state";
 import { verifyPpsCanon } from "../boot/pps-canon-snapshot-verifier";
@@ -42,13 +43,7 @@ export function requireHostedExecutorEnvironment(env: NodeJS.ProcessEnv): Hosted
 
 export function verifyHostedOperatorKey(pem: string, expectedSha256: string): string {
   const publicPem = pem.trim();
-  if (!/^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+\r?\n-----END PUBLIC KEY-----$/.test(publicPem)) {
-    throw new Error("Hosted operator verification requires an SPKI public key only.");
-  }
-  const key = createPublicKey(publicPem);
-  if (key.asymmetricKeyType !== "ed25519") throw new Error("Hosted operator key must be Ed25519.");
-  const spki = key.export({ type: "spki", format: "der" });
-  if (createHash("sha256").update(spki).digest("hex") !== expectedSha256) {
+  if (ed25519PublicPemFingerprint(publicPem) !== expectedSha256) {
     throw new Error("Hosted operator key does not match the approved fingerprint.");
   }
   return publicPem;
