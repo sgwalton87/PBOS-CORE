@@ -13,6 +13,7 @@ from unittest.mock import patch
 CONTROLLER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CONTROLLER))
 import rehearsal_controller_rollout as protected_rollout
+import rehearsal_execution_manifest as execution_manifest
 import rehearsal_manifest as manifest
 import successor_handoff as transition
 import test_rehearsal_readiness as readiness_fixture
@@ -73,6 +74,69 @@ class RehearsalManifestTests(unittest.TestCase):
         historic = (CONTROLLER.parents[1] / "docs/reviews/mb03-staging-signer-rotation-20261130/public.pem").read_bytes()
         with self.assertRaisesRegex(manifest.HandoffError, "separately reviewed"):
             manifest.inspect_operator_key(self.signed, historic)
+
+    def execution_inputs(self):
+        return {"writerBotId": 365019426, "writerSecret": {"name": "fixture-rehearsal-writer", "version": "4"},
+                "vercelSecret": {"name": "fixture-rehearsal-vercel", "version": "5"}}
+
+    def test_execution_candidate_passes_the_actual_runtime_configuration_check(self):
+        baseline = manifest.render_rehearsal_job_manifest(self.signed, self.seed_receipt, self.seed_state, self.render_inputs)
+        readiness, reviewed_sha = baseline["manifest"], baseline["verification"]["manifestSha256"]
+        original = copy.deepcopy(readiness)
+        read_task = task(readiness)
+
+        def check_runtime(container):
+            env_values = {entry["name"]: entry.get("value", "fixture-secret") for entry in container["env"]}
+            env_values.update(CLOUD_RUN_JOB=manifest.REHEARSAL_JOB,
+                PBOS_DATABASE_URL="postgresql://pbos_mb03_rehearsal_executor:fixture@ep-rehearsal-pooler.neon.tech/mb03_rehearsal_clean?sslmode=require")
+            return subprocess.run(["node", "--import", "tsx", "-e", "const fs = require('node:fs'); "
+                "require('./pbos/tools/mb03-protected-playbook-codex.ts').requireProtectedMb03Environment("
+                "JSON.parse(fs.readFileSync(0, 'utf8')), false, true);"], cwd=CONTROLLER.parents[1],
+                input=json.dumps(env_values), text=True, capture_output=True, timeout=20)
+
+        missing = check_runtime(read_task["containers"][0])
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("MB-03 protected worker configuration missing", missing.stderr)
+        for ack in (False, True):
+            with self.subTest(ack=ack):
+                output = execution_manifest.prepare_execution_manifest(readiness, reviewed_sha, self.signed,
+                    self.execution_inputs(), ack_drill=ack)
+                proposed, report = output["manifest"], output["verification"]
+                candidate = task(proposed)
+                container, = candidate["containers"]
+                env = manifest.indexed(container["env"], "name", "candidate variable")
+                self.assertEqual(container["args"], [*manifest.ARGS, "--disposable-rehearsal"])
+                self.assertEqual(env["PBOS_MISSION_EXECUTION_APPROVED"]["value"], "false")
+                self.assertEqual(env["PBOS_REHEARSAL_EXECUTION_APPROVED"]["value"], "true")
+                self.assertEqual("PBOS_REHEARSAL_DRAFT_ACK_DRILL" in env, ack)
+                self.assertEqual(candidate["maxRetries"], 0)
+                self.assertEqual(candidate["volumes"][:-1], read_task["volumes"])
+                self.assertEqual(report["manifestSha256"], manifest.digest(proposed))
+                self.assertFalse(report["rehearsalExecutionAuthorized"])
+                self.assertEqual(set(report["credentialVersions"].values()), {
+                    manifest.STAGING_SECRETS + "fixture-rehearsal-writer/versions/4",
+                    manifest.STAGING_SECRETS + "fixture-rehearsal-vercel/versions/5",
+                })
+                execution = check_runtime(container)
+                self.assertEqual(execution.returncode, 0, execution.stderr)
+        self.assertEqual(readiness, original)
+
+    def test_execution_candidate_holds_on_drift_or_reused_credentials(self):
+        baseline = manifest.render_rehearsal_job_manifest(self.signed, self.seed_receipt, self.seed_state, self.render_inputs)
+        readiness, reviewed_sha = baseline["manifest"], baseline["verification"]["manifestSha256"]
+        inputs = self.execution_inputs()
+        with self.assertRaisesRegex(manifest.HandoffError, "independently reviewed digest"):
+            execution_manifest.prepare_execution_manifest(readiness, "0" * 64, self.signed, inputs)
+        changed_signed = copy.deepcopy(self.signed)
+        task(changed_signed)["timeoutSeconds"] = "1"
+        with self.assertRaisesRegex(manifest.HandoffError, "workload policy differ"):
+            execution_manifest.prepare_execution_manifest(readiness, reviewed_sha, changed_signed, inputs)
+        for changes in ({"writerBotId": True}, {"vercelSecret": inputs["writerSecret"]},
+                        {"writerSecret": {"name": "mb03-checkpoint-key", "version": "5"}},
+                        {"writerSecret": {"name": "mb03-rehearsal-neon", "version": "5"}},
+                        {"vercelSecret": {"name": "fixture-rehearsal-vercel", "version": "latest"}}):
+            with self.subTest(changes=changes), self.assertRaises(manifest.HandoffError):
+                execution_manifest.prepare_execution_manifest(readiness, reviewed_sha, self.signed, {**inputs, **changes})
 
     def operator_version_metadata(self):
         ref = self.render_inputs["operatorSecret"]

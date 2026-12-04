@@ -312,6 +312,23 @@ The record covers fixture setup. [Staging read-back](https://github.com/sgwalton
    and final rehearsal. The approval preview starts the 15-minute signature
    window, so create it when the run is ready for custody.
 
+Prepare the executable Job for review from the matching readiness render and
+signed controller export. The inputs file contains `writerBotId` as a number
+and `writerSecret` and `vercelSecret` as objects with `name` and numbered
+`version` strings. The renderer takes only references and emits a manifest
+digest for review. It preserves the existing read-only mounts, fixture UUID,
+controller identity, and task policy, and fills in the execution-only bindings.
+
+```sh
+python3 -B containers/mb03-controller/rehearsal_execution_manifest.py \
+  --readiness-job "$READINESS_MANIFEST" --reviewed-readiness-sha "$REVIEWED_MANIFEST_SHA" \
+  --signed-job "$SIGNED_JOB_EXPORT" --inputs "$REHEARSAL_EXECUTION_INPUTS" --ack-drill
+```
+
+Run the same command with the final rehearsal's own readiness manifest and
+credential references, omitting `--ack-drill`. Review the complete output and
+use the inner `manifest` object for a separately approved staging update.
+
 For the drill, both the preview and the package builder take `--ack-drill`:
 
 ```sh
