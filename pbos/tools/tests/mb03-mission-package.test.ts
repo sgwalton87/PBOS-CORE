@@ -174,6 +174,15 @@ describe("MB-03 disposable rehearsal package", () => {
         expect(() => previewProtectedRehearsalApproval(" ", bindings, now)).toThrow("test operator");
     });
 
+    it.each([" ", " rehearsal-custodian", "rehearsal-custodian "])(
+        "rejects a signed rehearsal package with a noncanonical operator ID %j", operatorId => {
+            const { approval, before, keys, bindings, now } = rehearsalFixture();
+            expect(() => previewProtectedRehearsalApproval(operatorId, bindings, now)).toThrow("test operator");
+            const payload = { ...approval.payload, operatorId };
+            const signed = { payload, signatureBase64: sign(null, hostedApprovalSigningBytes(payload), keys.privateKey).toString("base64") };
+            expect(() => buildProtectedRehearsalFile(signed, before, bindings, now)).toThrow("test operator");
+        });
+
     it("rejects Mission approval, known Mission keys, wrong writer or expired authority", () => {
         const { approval, before, keys, bindings, now } = rehearsalFixture();
         const build = (candidate = approval, options = bindings, at = now) => buildProtectedRehearsalFile(candidate, before, options, at);
