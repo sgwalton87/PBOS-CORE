@@ -50,14 +50,16 @@ describe("GitHub App Playbook transport",()=>{
 });
 
 describe("disposable rehearsal publication preflight", () => {
-  const repo = {id: 1481857849, full_name: "sgwalton87/mb03-staging-rehearsal"};
+  const repo = {private: true, id: 1481857849, full_name: "sgwalton87/mb03-staging-rehearsal"};
   const missionRepo = {id: 1273877600, full_name: "sgwalton87/playbook-platform"};
   const approvedUntil = () => new Date(Date.now() + 60_000).toISOString();
   const grant = (expiresAt: string) => ({token: "fixture-rehearsal-writer", expires_at: expiresAt,
     repositories: [repo], permissions: {contents: "write", pull_requests: "write", metadata: "read"}});
 
   it.each([
-    ["ready", undefined], ["base moved", "base or reviewed input"], ["input changed", "base or reviewed input"],
+    ["ready", undefined], ["sibling ref", undefined], ["public fixture", "REHEARSAL_WRITER_VISIBILITY"],
+    ["wrong ref", "ref identity"], ["noncommit ref", "ref identity"], ["unrelated inventory", "branch or proposal"],
+    ["base moved", "base or reviewed input"], ["input changed", "base or reviewed input"],
     ["branch exists", "branch or proposal"], ["closed draft exists", "branch or proposal"], ["invalid refs", "branch or proposal"]
   ] as const)("checks the exact fixture by GET before returning readiness when %s", async (scenario, error) => {
     const until = approvedUntil();
@@ -65,15 +67,18 @@ describe("disposable rehearsal publication preflight", () => {
     const branch = "pbos/mission-MB03-MISSION-001";
     const request = vi.fn<typeof fetch>(async input => {
       const url = new URL(String(input));
-      if (url.pathname === "/installation/repositories") return Response.json({total_count: 1, repositories: [repo]});
+      if (url.pathname === "/installation/repositories") return Response.json({total_count: 1, repositories: [{...repo, private: scenario !== "public fixture"}]});
       if (url.pathname === root + "/git/ref/heads/main") {
-        return Response.json({object: {sha: scenario === "base moved" ? "a".repeat(40) : rehearsalBase}});
+        return Response.json({ref: scenario === "wrong ref" ? "refs/heads/other" : "refs/heads/main",
+          object: {type: scenario === "noncommit ref" ? "tag" : "commit", sha: scenario === "base moved" ? "a".repeat(40) : rehearsalBase}});
       }
       if (url.pathname === root + "/git/trees/" + rehearsalBase) {
         return Response.json({truncated: false, tree: [{path: "docs/pbos-missions/MB03-MISSION-001.md",
           type: "blob", mode: "100644", sha: scenario === "input changed" ? "b".repeat(40) : rehearsalInputBlob}]});
       }
       if (url.pathname === root + "/git/matching-refs/heads/" + branch) {
+        if (scenario === "unrelated inventory") return Response.json([{ref: "refs/heads/unrelated"}]);
+        if (scenario === "sibling ref") return Response.json([{ref: "refs/heads/" + branch + "-notes", object: {type: "commit", sha: rehearsalBase}}]);
         if (scenario === "invalid refs") return Response.json({});
         return Response.json(scenario === "branch exists" ? [{ref: "refs/heads/" + branch}] : []);
       }
@@ -88,7 +93,8 @@ describe("disposable rehearsal publication preflight", () => {
     expect(request).toHaveBeenNthCalledWith(1, "https://api.github.com/installation/repositories?per_page=2",
       expect.objectContaining({method: "GET", redirect: "error", body: undefined,
         headers: expect.objectContaining({Authorization: "Bearer fixture-rehearsal-writer"})}));
-    expect(request.mock.calls).toHaveLength(scenario === "base moved" ? 2 : scenario === "input changed" ? 3 : 5);
+    expect(request.mock.calls).toHaveLength(scenario === "public fixture" ? 1 :
+      ["base moved", "wrong ref", "noncommit ref"].includes(scenario) ? 2 : scenario === "input changed" ? 3 : 5);
     for (const [, init] of request.mock.calls) expect(init).toMatchObject({method: "GET", body: undefined});
   });
 

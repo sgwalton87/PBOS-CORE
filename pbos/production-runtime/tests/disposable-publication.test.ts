@@ -148,7 +148,7 @@ describe("isolated Mission 001 publication", () => {
         const {request, writes} = provider();
         const advancedBase: typeof fetch = async (url, options) =>
             writes.includes("POST /graphql") && new URL(String(url)).pathname.endsWith("/git/ref/heads/main")
-                ? Response.json({object: {sha: "d".repeat(40)}})
+                ? Response.json({ref: "refs/heads/main", object: {type: "commit", sha: "d".repeat(40)}})
                 : request(url, options);
         await expect(runWithFixtureLeases(grant(), until(), lease, async () => true,
             context, checkpoint, archive, "publish", advancedBase)).rejects.toThrow(/main advanced/);
@@ -180,7 +180,8 @@ describe("isolated Mission 001 publication", () => {
                 if (contentRead) {
                     if (drift === "main moves" && endpoint.endsWith("/git/ref/heads/main") ||
                         drift === "head moves" && endpoint.endsWith("/git/ref/heads/" + branch)) {
-                        return Response.json({object: {sha: "d".repeat(40)}});
+                        return Response.json({ref: endpoint.endsWith("/main") ? "refs/heads/main" : "refs/heads/" + branch,
+                            object: {type: "commit", sha: "d".repeat(40)}});
                     }
                     if (drift === "draft disappears" && endpoint.endsWith("/pulls")) return Response.json([]);
                     if (drift === "draft changes" && endpoint.endsWith("/pulls")) {
@@ -242,7 +243,7 @@ describe("isolated Mission 001 publication", () => {
                 if (scenario === "different commit") return Response.json([{ ...draft, head: { ...draft.head, sha: replacementHead } }]);
             }
             if (scenario === "different commit") {
-                if (path.endsWith("/git/ref/heads/" + branch)) return Response.json({ object: { sha: replacementHead } });
+                if (path.endsWith("/git/ref/heads/" + branch)) return Response.json({ref: "refs/heads/" + branch, object: {type: "commit", sha: replacementHead}});
                 if (path.endsWith("/commits/" + replacementHead)) {
                     const commit = await (await request(String(url).replace(replacementHead, head), init)).json() as Record<string, unknown>;
                     return Response.json({ ...commit, sha: replacementHead });

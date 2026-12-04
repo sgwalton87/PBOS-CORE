@@ -771,8 +771,9 @@ def read_fixture_draft(execution, worker_digest, bot_id, api):
             and re.fullmatch(HASH, worker_digest), "Invalid disposable publication identity")
     root = f"repos/{FIXTURE_REPO}"
     repository = api(root)
-    require(isinstance(repository, dict) and repository.get("id") == FIXTURE_ID and repository.get("default_branch") == "main",
-            "Disposable GitHub repository or default branch changed")
+    require(isinstance(repository, dict) and exact_integer(repository.get("id"), FIXTURE_ID)
+            and repository.get("full_name") == FIXTURE_REPO and repository.get("private") is True
+            and repository.get("default_branch") == "main", "Disposable repository identity, visibility or default branch changed")
     drafts = api(root + "/pulls?" + urlencode({"state": "all", "head": "sgwalton87:" + FIXTURE_BRANCH, "per_page": 2}))
     require(isinstance(drafts, list) and len(drafts) == 1, "Expected exactly one disposable proposal")
     pr, = drafts

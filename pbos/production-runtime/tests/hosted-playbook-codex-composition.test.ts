@@ -42,7 +42,7 @@ import { HttpsModelLeaseIssuer } from "../../master-builder/remote-model-credent
 import { CodexModelLeaseBroker } from "../../master-builder/codex-model-lease-broker";
 import routes from "../../genesis-state/mb03-storage-routes.json";
 import { runHostedApprovedMission, type HostedExecutionDependencies } from "../hosted-approved-mission";
-import { grant as rehearsalGrant, output as rehearsalOutput, provider as rehearsalGithub } from "./fixtures/disposable-publication-provider";
+import { grant as rehearsalGrant, output as rehearsalOutput, provider as rehearsalGithub, repo as fixtureRepo } from "./fixtures/disposable-publication-provider";
 
 const temporary: string[] = [];
 afterEach(() => {
@@ -180,7 +180,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
     it.each(["published", "lost source fence", "corrupt archive", "wrong job", "wrong writer", "ordinary namespace",
         "ordinary journal", "wrong broker origin", "unverified durable state", "ordinary approval",
         "rehearsal approval in mission mode", "malformed writer grant", "wrong writer installation",
-        "writer installation changes before publication", "lost provision acknowledgment", "lost draft acknowledgment",
+        "writer installation changes before publication", "fixture becomes public", "lost provision acknowledgment", "lost draft acknowledgment",
         "previous draft", "base already moved", "base moves before publication"
     ] as const)("checks the disposable publication handoff: %s", async scenario => {
         const f = fixture("MB03-MISSION-001", GenesisStateRepository.createDisposable, false,
@@ -211,6 +211,9 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
                 } else {
                     expect(live.size).toBe(2);
                 }
+                if (scenario === "fixture becomes public" && installationReads === 2) {
+                    return Response.json({ total_count: 1, repositories: [{ ...fixtureRepo, private: false }] });
+                }
                 if (scenario === "wrong writer installation" ||
                     (scenario === "writer installation changes before publication" && installationReads === 2)) {
                     return Response.json({ total_count: 0, repositories: [] });
@@ -226,7 +229,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
             }
             if (path.endsWith("/git/ref/heads/main") && (scenario === "base already moved" ||
                 (scenario === "base moves before publication" && installationReads === 2))) {
-                return Response.json({ object: { sha: "a".repeat(40) } });
+                return Response.json({ref: "refs/heads/main", object: {type: "commit", sha: "a".repeat(40)}});
             }
             return github.request(url, init);
         };
@@ -324,10 +327,10 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         }
         expect(github.writes).toEqual([]);
         if (scenario === "lost source fence" || scenario === "corrupt archive" ||
-            scenario === "writer installation changes before publication" || scenario === "base moves before publication") {
+            scenario === "writer installation changes before publication" || scenario === "fixture becomes public" || scenario === "base moves before publication") {
             expect(readEvidence).toHaveBeenCalledOnce();
             expect(f.checkpoints.commit).toHaveBeenCalledOnce();
-            if (scenario === "writer installation changes before publication" || scenario === "base moves before publication") {
+            if (scenario === "writer installation changes before publication" || scenario === "fixture becomes public" || scenario === "base moves before publication") {
                 expect(installationReads).toBe(2);
             }
         } else {
@@ -732,7 +735,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         const adapters = prepareHostedPlaybookCodexMission(f.composition, f.api);
         const readGit = vi.fn(async (url: string | URL | Request) => {
             const route = new URL(String(url)).pathname;
-            if (route.endsWith("/git/ref/heads/main")) return Response.json({object:{sha:publicationBase}});
+            if (route.endsWith("/git/ref/heads/main")) return Response.json({ref: "refs/heads/main", object: {type: "commit", sha: publicationBase}});
             if (route.endsWith("/git/commits/" + pin.commit) || route.endsWith("/git/commits/" + publicationBase)) {
                 return Response.json({sha:route.split("/").at(-1),tree:{sha:"e".repeat(40)},parents:[{sha:pin.commit}]});
             }
@@ -750,7 +753,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         await expect(resume()).rejects.toThrow("RECOVERY_HOST_BINDINGS");
         Object.assign(admission, { durableStateVerified: vi.fn(async () => true) });
         await expect(resume(recovery, { ...owner.fence, fencingToken: 1n })).rejects.toThrow("RECOVERY_FENCE");
-        readGit.mockResolvedValueOnce(Response.json({object:{sha:"f".repeat(40)}}));
+        readGit.mockResolvedValueOnce(Response.json({ref: "refs/heads/main", object: {type: "commit", sha: "f".repeat(40)}}));
         await expect(resume()).rejects.toThrow("RECOVERY_PUBLICATION_BASE");
         vi.mocked(admission.assertFencedLease).mockResolvedValueOnce(false);
         await expect(resume()).rejects.toThrow("RECOVERY_FENCE_OR_EXPIRY");
@@ -927,7 +930,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
             const api = new GitHubAppPlaybookPrApi("fixture", async (url, options) => {
                 expect(options?.method).toBe("GET");
                 const path = new URL(String(url)).pathname;
-                if (path.endsWith("/heads/main")) return Response.json({ object: { sha: base } });
+                if (path.endsWith("/heads/main")) return Response.json({ref: "refs/heads/main", object: {type: "commit", sha: base}});
                 if (path.endsWith(source)) return Response.json({ sha: source, tree: { sha: tree } });
                 return Response.json({ sha: defect === "wrong SHA" ? source : base,
                     tree: defect === "missing tree" ? {} : { sha: defect === "different tree" ? base : tree },
@@ -1106,9 +1109,9 @@ async function verifyPublicationFixture(f: ReturnType<typeof fixture>, execute: 
         const method = options?.method ?? "GET";
         if (method !== "GET") writes.push(method + " " + route);
         const body = options?.body ? JSON.parse(String(options.body)) : {};
-        if (method === "GET" && route === "/git/ref/heads/main") return Response.json({object:{sha:mainHead}});
+        if (method === "GET" && route === "/git/ref/heads/main") return Response.json({ref: "refs/heads/main", object: {type: "commit", sha: mainHead}});
         if (method === "GET" && route === "/git/ref/heads/" + scope.branch) return head ?
-            Response.json({object:{sha:head}}) : new Response(null, {status:404});
+            Response.json({ref: "refs/heads/" + scope.branch, object: {type: "commit", sha: head}}) : new Response(null, {status:404});
         if (method === "GET" && route.startsWith("/git/commits/")) {
             const sha = route.slice("/git/commits/".length);
             expect([request.commit, publicationBase]).toContain(sha);

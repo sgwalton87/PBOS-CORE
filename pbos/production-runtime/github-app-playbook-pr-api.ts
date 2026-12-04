@@ -94,6 +94,9 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     const live = await client.api("GET", "/installation/repositories?per_page=2");
     if (live.total_count !== 1 || !Array.isArray(live.repositories) ||
         live.repositories.length !== 1 || !repo(live.repositories[0])) throw Error("RECOVERY_WRITER_REPOSITORY");
+    if (repository === rehearsalRepository && live.repositories[0].private !== true) {
+      throw Error("REHEARSAL_WRITER_VISIBILITY");
+    }
     return client;
   }
   private async api(method: string, path: string, body?: Json): Promise<Json> {
@@ -128,7 +131,9 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   async getBranchSha(repository:string,branch:string):Promise<string> {
     if(!/^(main|pbos\/mission-[a-zA-Z0-9_-]{1,90})$/.test(branch))throw new Error("GitHub branch not allowlisted.");
     const j=await this.api("GET",`${this.repo(repository)}/git/ref/heads/${branch}`);
-    const sha=(j.object as Json|undefined)?.sha;
+    const target = j.object as Json | undefined;
+    if (j.ref !== "refs/heads/" + branch || target?.type !== "commit") throw Error("GitHub ref identity mismatch.");
+    const sha = target.sha;
     if(typeof sha!=="string"||!/^[a-f0-9]{40}$/i.test(sha))throw new Error("GitHub ref SHA invalid.");
     return sha;
   }
@@ -176,7 +181,10 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     const repo = this.repo(repository);
     const refs = await this.api("GET", repo + "/git/matching-refs/heads/" + branch);
     const prs = await this.api("GET", repo + "/pulls?state=all&head=sgwalton87%3A" + encodeURIComponent(branch) + "&per_page=1");
-    return Array.isArray(refs) && refs.every(ref => typeof ref?.ref === "string" && ref.ref !== "refs/heads/" + branch) &&
+    const prefix = "refs/heads/" + branch;
+    return Array.isArray(refs) && refs.every(ref => typeof ref?.ref === "string" && ref.ref.startsWith(prefix)
+      && ref.ref !== prefix && ref.object?.type === "commit" && typeof ref.object.sha === "string"
+      && /^[a-f0-9]{40}$/.test(ref.object.sha)) &&
       Array.isArray(prs) && prs.length === 0;
   }
 

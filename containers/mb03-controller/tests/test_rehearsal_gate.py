@@ -526,7 +526,7 @@ class RehearsalGateTest(unittest.TestCase):
         receipt["missionContract"]["repositoryId"] = "1273877600"
         receipt.update(ciRunId=10, draftNumber=1, writerBotId=123, ciRunAttempt=1,
                        executionStartedAt="2026-12-02T23:55:00Z")
-        repo = {"id": gate.FIXTURE_ID, "default_branch": "main"}
+        repo = {"id": gate.FIXTURE_ID, "full_name": gate.FIXTURE_REPO, "private": True, "default_branch": "main"}
         head, branch = receipt["draftHead"], "pbos/mission-MB03-MISSION-001"
         pr = {"number": 1, "user": {"id": 123, "type": "Bot"},
               "body": f"Disposable rehearsal execution {receipt['execution']}\nWorker evidence SHA-256 " +
@@ -593,6 +593,8 @@ class RehearsalGateTest(unittest.TestCase):
                           "workflow": {"repository": gate.FIXTURE_REPO, "id": gate.CI_WORKFLOW_ID, "ref": branch,
                                        "inputs": {"expected_head": head, "expected_base": gate.FIXTURE_BASE}}})
         for key, value, reason in (
+            (root, dict(repo, private=False), "repository identity"),
+            (root, dict(repo, full_name="owner/another-repository"), "repository identity"),
             (root, dict(repo, default_branch="other"), "default branch changed"),
             (main_ref_url, dict(main_ref, object={"type": "commit", "sha": "b"*40}), "Git ref changed or is malformed: main"),
             (head_ref_url, dict(head_ref, object={"type": "commit", "sha": "b"*40}), "Git ref changed or is malformed"),
@@ -632,7 +634,7 @@ class RehearsalGateTest(unittest.TestCase):
             gate.verify_github(receipt, (live | {run_url: in_progress}).__getitem__)
 
     def test_ci_discovery_stops_on_real_mission_or_missing_draft(self):
-        api = Mock(side_effect=[{"id": gate.FIXTURE_ID, "default_branch": "main"}, []])
+        api = Mock(side_effect=[{"id": gate.FIXTURE_ID, "full_name": gate.FIXTURE_REPO, "private": True, "default_branch": "main"}, []])
         signed = "projects/pbos-genesis-staging/locations/us-west1/jobs/" + gate.JOB + "/executions/" + gate.JOB + "-abc"
         with self.assertRaisesRegex(gate.HandoffError, "execution mismatch"):
             gate.inspect_fixture_ci(signed, "b" * 64, 123, api)
