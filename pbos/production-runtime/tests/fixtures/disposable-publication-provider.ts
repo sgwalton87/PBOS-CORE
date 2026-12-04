@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { expect } from "vitest";
 import { rehearsalBase, rehearsalRepository } from "../../fenced-playbook-pr-executor";
 
-export const repo = { full_name: rehearsalRepository, id: 1481857849 };
+export const repo = { private: true, full_name: rehearsalRepository, id: 1481857849 };
 export const branch = "pbos/mission-MB03-MISSION-001";
 export const path = "docs/pbos-missions/MB03-MISSION-001.md";
 export const head = "c".repeat(40);
@@ -41,8 +41,8 @@ export function provider(loseCreateResponse = true) {
         const root = "/repos/" + rehearsalRepository;
         expect(u.pathname.startsWith(root + "/")).toBe(true);
         const api = u.pathname.slice(root.length);
-        if (api === "/git/ref/heads/main") return Response.json({object: {sha: rehearsalBase}});
-        if (api === "/git/ref/heads/" + branch) return tip ? Response.json({object: {sha: tip}}) : new Response(null,{status: 404});
+        if (api === "/git/ref/heads/main") return Response.json({ref: "refs/heads/main", object: {type: "commit", sha: rehearsalBase}});
+        if (api === "/git/ref/heads/" + branch) return tip ? Response.json({ref: "refs/heads/" + branch, object: {type: "commit", sha: tip}}) : new Response(null,{status: 404});
         if (api.startsWith("/git/trees/")) return Response.json({truncated: false, tree: [{
             path, type: "blob", mode: "100644", sha: api.endsWith(rehearsalBase) ? "7e046b0a3b1526a8a683eef2e3a9991c40325094" : blob
         }]});
