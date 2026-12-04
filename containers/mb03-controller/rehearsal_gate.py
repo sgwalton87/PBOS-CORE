@@ -1214,6 +1214,21 @@ def require_passing_rehearsal(controller_mode):
         raise HandoffError("Rehearsal receipt, independent review or live deployment metadata unavailable or malformed") from exc
 
 
+def public_key_fingerprint(pem):
+    match = re.fullmatch(rb"-----BEGIN PUBLIC KEY-----\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n-----END PUBLIC KEY-----", pem.strip())
+    require(match is not None, "Expected one Ed25519 SPKI public key only")
+    encoded = b"".join(match[1].splitlines())
+    try:
+        der = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise HandoffError("Invalid public key encoding") from None
+    # RFC 8410 Ed25519 SPKI has absent parameters and a 32-byte key in a BIT STRING.
+    prefix = bytes.fromhex("302a300506032b6570032100")
+    require(der.startswith(prefix) and len(der) == len(prefix) + 32 and base64.b64encode(der) == encoded,
+            "Expected canonical Ed25519 SPKI public key")
+    return hashlib.sha256(der).hexdigest()
+
+
 def read_evidence_export(path, maximum):
     require(path.is_file(), "Expected a regular local evidence export")
     with path.open("rb") as source:

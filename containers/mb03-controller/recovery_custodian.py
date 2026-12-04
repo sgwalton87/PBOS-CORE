@@ -1,6 +1,5 @@
 """Use only during a separately authorized recovery, in the custodians' protected local session."""
 import base64
-import hashlib
 import json
 import os
 import re
@@ -13,7 +12,7 @@ import time
 from pathlib import Path
 
 import recovery_handoff as h
-from rehearsal_gate import require_passing_rehearsal
+from rehearsal_gate import public_key_fingerprint, require_passing_rehearsal
 import writer_custodian as writer
 from writer_handoff import HandoffError, require, timestamp
 
@@ -23,15 +22,6 @@ TARGET = "docs/pbos-missions/MB03-MISSION-001.md"
 BRANCH = "pbos/mission-MB03-MISSION-001"
 RESOURCE = writer.RESOURCE.replace(writer.SECRET, h.APPROVAL)
 SIGNER = ["node", "--import", "tsx", "pbos/tools/mb03-sign-mission.ts"]
-
-
-def public_key_fingerprint(pem):
-    match = re.fullmatch(rb"-----BEGIN PUBLIC KEY-----\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n-----END PUBLIC KEY-----", pem.strip())
-    require(match is not None, "Expected one Ed25519 SPKI public key only")
-    der = writer.command(["openssl", "pkey", "-pubin", "-outform", "DER"], pem)
-    require(base64.b64encode(der) == b"".join(match[1].splitlines()), "Noncanonical public key")
-    # The caller compares the DER fingerprint with the reviewed Ed25519 signer.
-    return hashlib.sha256(der).hexdigest()
 
 
 def verify_publication_absent(read):

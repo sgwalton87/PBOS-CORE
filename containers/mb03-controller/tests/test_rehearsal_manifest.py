@@ -1,3 +1,4 @@
+import base64
 import copy
 import hashlib
 import json
@@ -44,6 +45,28 @@ class RehearsalManifestTests(unittest.TestCase):
                                               ATTEMPT, str(seed)], cwd=CONTROLLER.parents[1], timeout=30)
             cls.authority = json.loads(output)["authorityId"]
             cls.seed_bytes = seed.read_bytes()
+
+    def test_inspect_public_key_algorithm_and_separation(self):
+        # Public test vector 1 from RFC 8032. No private material is needed.
+        der = bytes.fromhex("302a300506032b6570032100" + "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+        def pem(raw):
+            return b"-----BEGIN PUBLIC KEY-----\n" + base64.b64encode(raw) + b"\n-----END PUBLIC KEY-----\n"
+        candidate = pem(der)
+        fingerprint = hashlib.sha256(der).hexdigest()
+        report = manifest.inspect_operator_key(self.signed, candidate)
+        self.assertEqual(report, {"status": "REHEARSAL_OPERATOR_PUBLIC_KEY_INSPECTED", "operatorPublicKeySha256": fingerprint,
+                                  "independentReviewRequired": True, "missionExecutionAuthorized": False})
+        for name in ("PBOS_APPROVAL_PUBLIC_KEY_SHA256", "PBOS_PROVIDER_PUBLIC_KEY_SHA256"):
+            signed = copy.deepcopy(self.signed)
+            set_env(task(signed)["containers"][0], name, fingerprint)
+            with self.assertRaisesRegex(manifest.HandoffError, "separately reviewed"):
+                manifest.inspect_operator_key(signed, candidate)
+        for raw in (der.replace(bytes.fromhex("2b6570"), bytes.fromhex("2b656e")), der[:-1], der+b"x"):
+            with self.assertRaisesRegex(manifest.HandoffError, "Ed25519"):
+                manifest.inspect_operator_key(self.signed, pem(raw))
+        historic = (CONTROLLER.parents[1] / "docs/reviews/mb03-staging-signer-rotation-20261130/public.pem").read_bytes()
+        with self.assertRaisesRegex(manifest.HandoffError, "separately reviewed"):
+            manifest.inspect_operator_key(self.signed, historic)
 
     def setUp(self):
         self.seed_state = self.seed_bytes
