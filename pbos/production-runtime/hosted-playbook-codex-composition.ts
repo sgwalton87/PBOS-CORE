@@ -106,7 +106,7 @@ export async function executeHostedPlaybookCodexRehearsal(
     sandbox?: ConstructorParameters<typeof VercelPlaybookProvider>[1], request?: typeof fetch
 ) {
     const digest = hostedRehearsalScopeDigest(composition.input.scope, composition.adapters.admission.disposableNamespace,
-        publication.writerBotId);
+        publication.writerBotId, publication.ackDrill);
     const adapters = prepareHostedWorker({ ...composition, policy: { ...composition.policy,
         dispatch: publication.journal.forRehearsal(), modelLeases: publication.modelLeases.forRehearsal() } }, digest, sandbox);
     return executeHostedRemoteWorkerRehearsal(composition.input, adapters, publication, request);

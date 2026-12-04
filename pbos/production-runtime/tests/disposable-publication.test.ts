@@ -168,9 +168,27 @@ describe("isolated Mission 001 publication", () => {
         expect(writes).toEqual(["POST /repos/" + rehearsalRepository + "/git/refs", "POST /graphql"]);
     });
 
+    it("checks only the signed draft destination before admission, including closed proposals", async () => {
+        const drillBranch = branch + "-ack-drill";
+        const {request} = provider();
+        const inventory: typeof fetch = async (url, options) => {
+            const endpoint = new URL(String(url));
+            if (endpoint.pathname.endsWith("/git/matching-refs/heads/pbos")) return Response.json([]);
+            if (endpoint.pathname.endsWith("/pulls")) {
+                expect(endpoint.searchParams.get("state")).toBe("all");
+                return Response.json(endpoint.searchParams.get("head") === "sgwalton87:" + drillBranch ? [{state: "closed"}] : []);
+            }
+            return request(url, options);
+        };
+        await expect(GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(grant(), until(), inventory))
+            .resolves.toBeUndefined();
+        await expect(GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(grant(), until(), inventory, true))
+            .rejects.toThrow("already exists");
+    });
+
     it.each(["accepted", "missing request ID", "no original response", "wrong original head"] as const)(
         "retains evidence only for a matched GitHub create and real publisher read-back: %s", async outcome => {
-            const {request, writes} = provider(outcome === "no original response");
+            const {request, writes} = provider(outcome === "no original response", "pbos/mission-MB03-MISSION-001-ack-drill");
             const {context, checkpoint, archive} = workerResult();
             const github: typeof fetch = async (url, init) => {
                 const response = await request(url, init);
@@ -184,8 +202,9 @@ describe("isolated Mission 001 publication", () => {
                 return response;
             };
             const drill = rehearsalDraftAckDrill(github, context.writerBotId);
+            const drillContext = { ...context, ackDrill: true };
             const draft = await runWithFixtureLeases(grant(), until(), lease, async () => true,
-                context, checkpoint, archive, "publish", drill.transport);
+                drillContext, checkpoint, archive, "publish", drill.transport);
             if (outcome === "accepted") {
                 expect(drill.evidence(draft)).toEqual({createAttempts: 1, withheld: {number: 7, head, requestId: "TEST:123"}, recovered: draft});
                 await expect(drill.transport("https://api.github.com/repos/" + rehearsalRepository + "/pulls",

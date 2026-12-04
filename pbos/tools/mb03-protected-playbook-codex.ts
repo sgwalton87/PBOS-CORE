@@ -481,7 +481,7 @@ export async function runProtectedMb03PlaybookCodex(
         if (rehearsal) {
             if (!rehearsalWriter || !isRehearsalFile(mission)) throw Error("REHEARSAL_SIGNED_SCOPE");
             validateProtectedRehearsalFile(mission, {
-                storageId: rehearsal.nonce, writerBotId: rehearsalWriter.writerBotId, publicKeyPem: operatorPublicKey
+                storageId: rehearsal.nonce, ackDrill: Boolean(ackDrill), writerBotId: rehearsalWriter.writerBotId, publicKeyPem: operatorPublicKey
             }, new Date(startedAt));
         } else if (isRehearsalFile(mission)) {
             throw Error("REHEARSAL_AUTHORITY_ON_MISSION_PATH");
@@ -661,7 +661,7 @@ export async function runProtectedMb03PlaybookCodex(
         const drill = ackDrill ? rehearsalDraftAckDrill(fetch, rehearsalWriter.writerBotId) : undefined;
         const { sequence, draft, workerEvidenceSha256, checkpointSha256, modelBindingSha256 } = await executeHostedPlaybookCodexRehearsal(
             { ...worker, input: mission }, {
-                execution: rehearsal.execution, executionStartedAt: startedAt, ...rehearsalWriter,
+                execution: rehearsal.execution, executionStartedAt: startedAt, ackDrill: Boolean(ackDrill), ...rehearsalWriter,
                 journal: policy.dispatch, modelLeases: policy.modelLeases,
                 readEvidence: digest => trust.archive.readBytes(digest)
             }, undefined, drill?.transport);

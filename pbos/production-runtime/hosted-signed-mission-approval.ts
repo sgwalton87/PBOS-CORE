@@ -98,17 +98,20 @@ export interface SignedHostedRehearsalApproval {
   readonly signatureBase64: string;
 }
 
-export function hostedRehearsalScopeDigest(scope: HostedMissionScope, namespace: string, writerBotId: number): string {
+export const rehearsalDraftBranch = "pbos/mission-MB03-MISSION-001";
+export const rehearsalDrillBranch = "pbos/mission-MB03-MISSION-001-ack-drill";
+
+export function hostedRehearsalScopeDigest(scope: HostedMissionScope, namespace: string, writerBotId: number, ackDrill = false): string {
   return createHash("sha256").update(JSON.stringify([
     "pbos-mb03-playbook-rehearsal", "sgwalton87/mb03-staging-rehearsal", namespace, writerBotId,
-    hostedMissionScopeDigest(scope)
+    hostedMissionScopeDigest(scope), ...(ackDrill ? [rehearsalDrillBranch] : [])
   ])).digest("hex");
 }
 
 export function verifyHostedRehearsalApproval(approval: SignedHostedRehearsalApproval, expected: HostedMissionLineage,
-  namespace: string, writerBotId: number, key: string, now = new Date()): boolean {
+  namespace: string, writerBotId: number, key: string, now = new Date(), ackDrill = false): boolean {
   return verifyEnvelope(approval, expected, key, now, "pbos.hosted-disposable-rehearsal.v1",
-    hostedRehearsalScopeDigest(expected.scope, namespace, writerBotId));
+    hostedRehearsalScopeDigest(expected.scope, namespace, writerBotId, ackDrill));
 }
 
 type HostedApproval = SignedHostedMissionApproval | SignedPlanReadyApproval | SignedTerminalSuccessorApproval | SignedHostedRehearsalApproval;

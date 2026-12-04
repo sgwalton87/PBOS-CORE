@@ -3,12 +3,12 @@
  * No merge, workflow dispatch, or arbitrary repository writes are exposed.
  */
 import type { FencedPrInput, GithubDraftReference, GitHubPrApi } from "./fenced-playbook-pr-executor";
-import { MissingDraftAcknowledgment, createFencedRehearsalPr, rehearsalBase, rehearsalInputBlob, rehearsalRepository } from "./fenced-playbook-pr-executor";
+import { matchesPublicationBranch, MissingDraftAcknowledgment, createFencedRehearsalPr, rehearsalBase, rehearsalInputBlob, rehearsalRepository } from "./fenced-playbook-pr-executor";
 import { withRehearsalPublisherFence, type HostedExecutionLease, type RehearsalWorkerFence } from "./hosted-approved-mission";
 import { verifyRehearsalWorkerOutput, type RehearsalPublicationContext } from "./rehearsal-worker-output";
 import { rehearsalRepositoryId } from "./fenced-playbook-pr-executor";
+import { rehearsalDraftBranch, rehearsalDrillBranch } from "./hosted-signed-mission-approval";
 type Json = Record<string,unknown>;
-const rehearsalBranch = "pbos/mission-MB03-MISSION-001";
 const rehearsalPath = "docs/pbos-missions/MB03-MISSION-001.md";
 export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   private repository: FencedPrInput["repository"] = "sgwalton87/playbook-platform";
@@ -23,13 +23,13 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   }
 
   /** Verify the writer and the exact unused fixture destination before consuming approval. */
-  static async verifyRehearsalPublicationReadiness(raw: string, requiredUntil: string, request: typeof fetch = fetch): Promise<void> {
+  static async verifyRehearsalPublicationReadiness(raw: string, requiredUntil: string, request: typeof fetch = fetch, ackDrill = false): Promise<void> {
     const client = await this.fromGrant(raw, requiredUntil, rehearsalRepository, rehearsalRepositoryId, request);
     if (await client.getBranchSha(rehearsalRepository, "main") !== rehearsalBase ||
         await client.getTrackedFileBlob(rehearsalRepository, rehearsalBase, rehearsalPath) !== rehearsalInputBlob) {
       throw Error("Disposable rehearsal base or reviewed input changed.");
     }
-    if (!await client.publicationSlotIsEmpty(rehearsalRepository, rehearsalBranch)) {
+    if (!await client.publicationSlotIsEmpty(rehearsalRepository, ackDrill ? rehearsalDrillBranch : rehearsalDraftBranch)) {
       throw Error("Disposable rehearsal branch or proposal already exists or could not be verified.");
     }
   }
@@ -63,7 +63,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
       client.rehearsalDraft = { body, writerBotId };
       const draft = await createFencedRehearsalPr(client, lease, guard, {
         repository: rehearsalRepository, baseSha: rehearsalBase, missionId: "MB03-MISSION-001",
-        branch: rehearsalBranch, path: rehearsalPath,
+        branch: context.ackDrill ? rehearsalDrillBranch : rehearsalDraftBranch, path: rehearsalPath,
         content: output.content, title: "Review disposable Mission 001 edit", body
       }, operation);
       if (!await guard(lease)) throw Error("Disposable publication authority expired or lost; reconcile the draft.");
@@ -225,7 +225,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   }
   async updateTrackedFile(input: FencedPrInput): Promise<string> {
     this.repo(input.repository);
-    if (!/^MB03-MISSION-(001|002)$/.test(input.missionId) || input.branch !== `pbos/mission-${input.missionId}` ||
+    if (!/^MB03-MISSION-(001|002)$/.test(input.missionId) || !matchesPublicationBranch(input) ||
         input.path !== `docs/pbos-missions/${input.missionId}.md` || !/^[a-f0-9]{40}$/.test(input.baseSha)) {
       throw new Error("Tracked mission commit is outside the allowed scope.");
     }
@@ -256,7 +256,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   }
   async findPullRequest(repository:string,branch:string,base:string):Promise<GithubDraftReference|null> {
     if(base!=="main"||!/^pbos\/mission-[a-zA-Z0-9_-]{1,90}$/.test(branch))throw new Error("PR lookup invalid.");
-    const state = /^pbos\/mission-MB03-MISSION-(001|002)$/.test(branch) ? "all" : "open";
+    const state = /^pbos\/mission-MB03-MISSION-(001|002)$/.test(branch) || repository === rehearsalRepository ? "all" : "open";
     // A closed or retargeted tracked proposal still accounts for this mission branch.
     const query = new URLSearchParams({state, head: "sgwalton87:" + branch, per_page: "2"});
     if (state === "open") query.set("base", base);
@@ -303,7 +303,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     const url=j.html_url,number=j.number;
     if(typeof url!=="string"||url!==`https://github.com/${this.repository}/pull/${number}`||
       typeof number!=="number"||!Number.isSafeInteger(number)||number<1)throw new Error("Untrusted GitHub PR response.");
-    if (/^pbos\/mission-MB03-MISSION-(001|002)$/.test(branch)) {
+    if (/^pbos\/mission-MB03-MISSION-(001|002)$/.test(branch) || repository === rehearsalRepository) {
       const head = j.head as Json | undefined;
       const base = j.base as Json | undefined;
       if (this.repository === rehearsalRepository && (!this.rehearsalDraft || j.body !== this.rehearsalDraft.body ||

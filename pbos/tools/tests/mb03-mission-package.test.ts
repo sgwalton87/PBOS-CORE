@@ -144,6 +144,17 @@ describe("MB-03 disposable rehearsal package", () => {
             .toThrow("signature or lineage");
     });
 
+    it("binds a drill signature to its separate draft branch in both directions", () => {
+        const { approval, before, bindings, now, keys } = rehearsalFixture();
+        const drillBindings = { ...bindings, ackDrill: true };
+        const preview = previewProtectedRehearsalApproval(approval.payload.operatorId, drillBindings, now);
+        expect(preview.publicationBranch).toBe("pbos/mission-MB03-MISSION-001-ack-drill");
+        const signed = { payload: preview.payload, signatureBase64: sign(null, Buffer.from(preview.signingBytesBase64, "base64"), keys.privateKey).toString("base64") };
+        expect(buildProtectedRehearsalFile(signed, before, drillBindings, now).approval).toEqual(signed);
+        expect(() => buildProtectedRehearsalFile(signed, before, bindings, now)).toThrow("signature or lineage");
+        expect(() => buildProtectedRehearsalFile(approval, before, drillBindings, now)).toThrow("signature or lineage");
+    });
+
     it.each(["preview", "build"])("rejects the pinned staging provider fingerprint during %s", operation => {
         const { approval, before, bindings, now } = rehearsalFixture();
         const manifest = readFileSync(join(__dirname, "../../../infra/mb03/job.signed-mission.review-only.yaml"), "utf8");

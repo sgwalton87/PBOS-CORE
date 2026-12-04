@@ -118,7 +118,7 @@ class RehearsalGateTest(unittest.TestCase):
         with patch.dict(self.receipt, execution=self.receipt["execution"] + "drill", executionUid="drill-uid",
                         attemptNonce="2185a508-4b87-4610-8898-6d3fc7833d27"):
             result, obj, *_ = self.broker_exports()
-        result["draft"].update(number=2, url=f"https://github.com/{gate.FIXTURE_REPO}/pull/2")
+        result["draft"].update(number=2, branch=gate.DRILL_BRANCH, url=f"https://github.com/{gate.FIXTURE_REPO}/pull/2")
         container = obj["spec"]["template"]["spec"]["containers"][0]
         container["command"] = ["fixture-entry"]
         obj["spec"]["template"]["spec"]["serviceAccountName"] = "fixture-identity"
@@ -768,6 +768,21 @@ class RehearsalGateTest(unittest.TestCase):
                   default_workflow_url: workflow_file, workflow_meta_url: workflow_meta,
                   main_ref_url: main_ref, head_ref_url: head_ref, jobs_url: jobs,
                   list_url: {"total_count": 1, "workflow_runs": [run]}}
+        # Both proposals coexist. The verifier must still find exactly one on each authorized head.
+        drill = receipt["lostAcknowledgmentProof"]
+        drill_pr = dict(pr, number=2, head=dict(pr["head"], ref=gate.DRILL_BRANCH),
+                        body=f"Disposable rehearsal execution {drill['execution']}\nWorker evidence SHA-256 {drill['workerEvidenceSha256']}")
+        drill_query = draft_url.replace("001&", "001-ack-drill&")
+        github[drill_query] = [drill_pr]
+        github[f"{root}/git/ref/heads/{gate.DRILL_BRANCH}"] = dict(head_ref, ref="refs/heads/" + gate.DRILL_BRANCH)
+        def read_drill():
+            return gate.read_fixture_draft(drill["execution"], drill["workerEvidenceSha256"], 123,
+                                           github.__getitem__, ack_drill=True)
+        self.assertEqual(read_drill(), (2, head))
+        with patch.dict(github, {drill_query: [drill_pr, drill_pr]}), self.assertRaisesRegex(gate.HandoffError, "exactly one"):
+            read_drill()
+        with patch.dict(github, {drill_query: [pr]}), self.assertRaisesRegex(gate.HandoffError, "lineage"):
+            read_drill()
         gate.verify_github(receipt, github.__getitem__)
         for steps in ([], [checkout], [dict(checkout, conclusion="skipped"), check_edit],
                       [checkout, dict(check_edit, status="in_progress")], [checkout, dict(check_edit, conclusion="skipped")],
