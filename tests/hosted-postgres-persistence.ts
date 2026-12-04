@@ -19,9 +19,11 @@ async function main() {
     const data = join(root, "data");
     const env = { PATH: process.env.PATH, HOME: root, LC_ALL: "C" };
     const client = ["-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-h", root, "-p", "5432"];
+    const migrations = resolve("infra/neon");
     function psql(sql: string, db = "postgres", variables: string[] = [], role = "fixture"): Promise<string> {
         return new Promise((resolveQuery, reject) => {
-            const proc = execFile("psql", [...client, "-U", role, "-d", db, ...variables], { env, timeout: 15000 }, (error, stdout) =>
+            const proc = execFile(join(bin, "psql"), [...client, "-U", role, "-d", db, ...variables],
+                { cwd: migrations, env, timeout: 30000 }, (error, stdout) =>
                 error ? reject(error) : resolveQuery(stdout.trim()));
             proc.stdin!.end(sql);
         });
@@ -38,7 +40,7 @@ async function main() {
         } };
     }
     const applyMigration = (name: string, db = "postgres") =>
-        psql(readFileSync(resolve("infra/neon", name + ".sql"), "utf8"), db);
+        psql(readFileSync(join(migrations, name + ".sql"), "utf8"), db);
     async function installRunner(db = "postgres") {
         // These host-owned tables are prerequisites of the versioned runner migrations.
         await psql(`CREATE SCHEMA pbos_runner;
@@ -143,22 +145,74 @@ async function main() {
         const sibling = HOSTED_NEON_DATABASE;
         const role = "pbos_mb03_rehearsal_executor";
         const stagingRole = "pbos_mb03_staging_executor";
-        const identity = { branch: "br-fixture-clean", endpoint: "ep-fixture-clean" };
-        await psql(`CREATE DATABASE ${database} TEMPLATE template0;`);
+        const owner = "pbos_runner_owner";
+        const existingLogins = ["neon_service", "pbos_canon_archive_reader", stagingRole, owner];
+        const identity = { branch: "br-blue-thunder-arwow6zx", endpoint: "ep-crimson-hall-arwa9ba2" };
+        await psql(`DROP OWNED BY ${role};`, sibling);
+        await psql(`DROP ROLE ${role};
+            ALTER ROLE ${stagingRole} LOGIN;
+            CREATE ROLE neon_service LOGIN;
+            CREATE ROLE neon_superuser;
+            CREATE ROLE pbos_canon_archive_reader LOGIN;
+            CREATE ROLE ${owner} LOGIN CREATEROLE IN ROLE neon_superuser;
+            ALTER DATABASE ${sibling} OWNER TO ${owner};`);
+        await psql(`GRANT CONNECT ON DATABASE ${sibling} TO neon_superuser;`, "postgres", [], owner);
+        await psql(`CREATE DATABASE ${database} OWNER ${owner} TEMPLATE template0 ALLOW_CONNECTIONS false;`);
         await psql(`CREATE TABLE pbos_runner.canonical_state (fixture text);
             INSERT INTO pbos_runner.canonical_state VALUES ('existing original');`, sibling);
         const originalOid = await psql(`SELECT oid FROM pg_database WHERE datname = '${sibling}';`);
-        await installRunner(database);
-        await applyMigration("mb03-disposable-genesis-state", database);
-        await applyMigration("mb03-disposable-genesis-state-inspection-v2", database);
+        const cleanOid = await psql(`SELECT oid FROM pg_database WHERE datname = '${database}';`);
+        const script = (name: string) => readFileSync(join(migrations, name + ".sql"), "utf8")
+            .replace(/(?:16394|24576)::oid/g, pin => (pin === "16394::oid" ? originalOid : cleanOid) + "::oid");
+        const stage = (sql: string, db: string, reportedIdentity = identity) => psql(
+            "SET neon.branch_id = :'branch';\nSET neon.endpoint_id = :'endpoint';\n" + sql,
+            db, ["-v", "branch=" + reportedIdentity.branch, "-v", "endpoint=" + reportedIdentity.endpoint], owner);
+        const open = script("mb03-rehearsal-clean-open");
+        const bootstrap = script("mb03-rehearsal-clean-bootstrap");
+        await assert.rejects(stage(open, "postgres", { ...identity, branch: "br-other" }), /maintenance identity/);
+        await psql("CREATE ROLE unreviewed_login LOGIN;");
+        await assert.rejects(stage(open, "postgres"), /connection privileges|authorized login set/);
+        await psql("DROP ROLE unreviewed_login;");
+        const active = execFile(join(bin, "psql"), [...client, "-U", owner, "-d", sibling], { env, timeout: 10000 });
+        const closed = new Promise<void>(resolveExit => active.once("close", () => resolveExit()));
+        try {
+            const online = new Promise<void>((resolveConnected, reject) => {
+                active.stdout!.once("data", () => resolveConnected());
+                active.once("error", reject);
+                active.once("exit", () => reject(new Error("The existing login disconnected early")));
+            });
+            active.stdin!.write("SELECT 1;\n");
+            await online;
+            await assert.rejects(stage(open, "postgres"), /databases are in use/);
+            assert.equal(active.exitCode, null);
+        } finally {
+            active.stdin!.end();
+            await closed;
+        }
+        await assert.rejects(stage(open.replace("COMMIT;", "SELECT 1 / 0;\nCOMMIT;"), "postgres"), /division by zero/);
+        assert.equal(await psql(`SELECT EXISTS (SELECT FROM pg_database d, aclexplode(d.datacl) a
+            WHERE d.datname = '${sibling}' AND a.grantee = 0 AND a.privilege_type = 'CONNECT');`), "t");
+        await assert.rejects(psql("SELECT 1;", database, [], owner), /not currently accepting connections/);
+        await stage(open, "postgres");
+        await assert.rejects(stage(open, "postgres"), /Unexpected clean database/);
+        for (const login of existingLogins) assert.equal(await psql("SELECT 1;", sibling, [], login), "1");
+        assert.equal(await psql(`SELECT EXISTS (SELECT FROM pg_database d, aclexplode(d.datacl) a
+            WHERE d.datname = '${sibling}' AND a.grantee = 0 AND a.privilege_type = 'TEMPORARY');`), "t");
+        await assert.rejects(psql("SELECT 1;", database, [], stagingRole), /permission denied for database/);
+        await assert.rejects(stage(bootstrap, database, { ...identity, endpoint: "ep-other" }), /identity|endpoint/);
+        await psql("CREATE SCHEMA pbos_runner;", database);
+        await assert.rejects(stage(bootstrap, database), /runner schema or executor role already exists/);
+        await psql("DROP SCHEMA pbos_runner;", database);
+        await assert.rejects(stage(bootstrap.replace("COMMIT;", "SELECT 1 / 0;\nCOMMIT;"), database), /division by zero/);
+        assert.equal(await psql(`SELECT to_regnamespace('pbos_runner') IS NULL AND to_regrole('${role}') IS NULL;`, database), "t");
+        await stage(bootstrap, database);
+        await assert.rejects(stage(bootstrap, database), /pre-existing|already|rehearsal role/i);
+        assert.equal(await psql(`SELECT rolcanlogin FROM pg_roles WHERE rolname = '${role}';`), "f");
+        await assert.rejects(psql("SELECT 1;", database, [], role), /is not permitted to log in/);
+        // A synthetic LOGIN on this private Unix socket exercises the runtime's actual permissions.
+        await psql(`ALTER ROLE ${role} LOGIN;`);
         const grantRehearsalRole = () => applyMigration("mb03-rehearsal-executor-grants", database);
         const ready = (expected = identity) => verifyHostedNeonRehearsalReadiness(connection(database, role, true, identity), database, role, expected);
-        await assert.rejects(grantRehearsalRole(), /clean rehearsal database isolation/);
-        await psql(`REVOKE ALL ON DATABASE ${database} FROM PUBLIC; GRANT CONNECT ON DATABASE ${database} TO ${role};`);
-        await assert.rejects(grantRehearsalRole(), /clean rehearsal database isolation/);
-        await psql(`ALTER ROLE ${stagingRole} LOGIN; REVOKE CONNECT ON DATABASE ${sibling} FROM PUBLIC;
-            GRANT CONNECT ON DATABASE ${sibling} TO ${stagingRole};`);
-        await grantRehearsalRole();
         assert.equal(await ready(), true);
         assert.equal(await ready({ ...identity, branch: "br-other" }), false);
         assert.equal(await ready({ ...identity, endpoint: "ep-other" }), false);
@@ -176,12 +230,11 @@ async function main() {
             assert.equal(await ready(), true);
         }
 
-        const namespace = "mb03-rehearsal-" + randomUUID();
-        const authorityId = randomUUID();
-        const sourceState = "c".repeat(64);
-        await new NeonDisposableGenesisState(connection(database), namespace).initialize(sourceState, authorityId);
-        assert.equal(await new NeonDisposableGenesisState(connection(database, role, true), namespace)
-            .matchesBinding(sourceState, authorityId), true);
+        const state = new NeonDisposableGenesisState(connection(database, role, true),
+            "mb03-rehearsal-fe459ed7-a16f-408f-b870-64db012dd8f0");
+        const authorityId = "e33dc788-dc62-4b86-a26a-21e54ac20d58";
+        assert.equal(await state.matchesBinding("2f48068fc89fd278cf4f932ac4ea3cd9ec4e9e2990a330cf78d7551b33ccb47d", authorityId), true);
+        assert.equal(await state.matchesBinding("4f5883b268e6408d9e9070427400b6f88faddd147b27ade2203b624b36d0ddf4", authorityId), false);
         assert.equal(await psql(`SELECT oid FROM pg_database WHERE datname = '${sibling}';`), originalOid);
         assert.equal(await psql("SELECT fixture FROM pbos_runner.canonical_state;", sibling), "existing original");
     }
@@ -225,7 +278,7 @@ async function main() {
         await leases.release(next);
 
         const dump = join(root, "runner.sql");
-        execFileSync("pg_dump", ["-h", root, "-p", "5432", "-U", "fixture", "-d", "postgres",
+        execFileSync(join(bin, "pg_dump"), ["-h", root, "-p", "5432", "-U", "fixture", "-d", "postgres",
             "--schema=pbos_runner", "--no-owner", "-f", dump], { env });
         await psql("CREATE DATABASE restored;");
         await psql(readFileSync(dump, "utf8"), "restored");
@@ -256,7 +309,8 @@ async function main() {
             nonceContenders: 8, nonceWinners: 1, checkpointContenders: 2, checkpointWinners: 1,
             staleWriteRejected: true, restoredVersion: 2, restoredNonceReplayRejected: true,
             independentRehearsalCheckpoints: 2, rehearsalCheckpointReplayRejected: true,
-            restrictedRehearsalRoleVerified: true, cleanRehearsalDatabaseIsolationVerified: true}));
+            restrictedRehearsalRoleVerified: true, cleanRehearsalDatabaseIsolationVerified: true,
+            cleanRehearsalBootstrapVerified: true, originalRehearsalLoginsPreserved: true}));
     } finally {
         if (started) execFileSync(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"], { env });
         rmSync(root, {recursive: true, force: true});
