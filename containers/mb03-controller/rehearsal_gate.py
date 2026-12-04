@@ -306,7 +306,9 @@ def deployment(controller_mode, read=describe):
                 f"Deployed controller and broker differ from the reviewed {field}")
     mounted = storage_bindings(task)
     verify_write_routes(JOB, task, mounted)
-    return {**pins, "storageBindings": mounted, "playbookSource": reviewed_playbook_source(container),
+    return {**pins, "providerPublicKeySha256": literal_env(container, "PBOS_PROVIDER_PUBLIC_KEY_SHA256"),
+            "providerId": literal_env(container, "PBOS_PROVIDER_ID"),
+            "providerAuthorityId": literal_env(container, "PBOS_PROVIDER_AUTHORITY_ID"), "storageBindings": mounted, "playbookSource": reviewed_playbook_source(container),
             "controllerEntrypoint": entrypoint, "rehearsalControllerEntrypoint": rehearsal_entrypoint,
             "controllerImage": container["image"], "controllerIdentity": task["serviceAccountName"],
             "brokerIdentity": broker["serviceAccountName"], "upstreamVersion": upstream_version, "brokerAdminVersion": admin_version,
@@ -422,6 +424,54 @@ def derive_worker_archive_binding_sha256(worker_archive, result, container):
     require(binding_sha256 == result["modelBindingSha256"],
             "Rehearsal controller model binding does not match the worker archive")
     return binding_sha256
+
+
+def shutdown_digest(proof):
+    require(isinstance(proof, dict) and set(proof) == {"archive", "providerPublicKeyPem"}
+            and isinstance(proof["providerPublicKeyPem"], str) and 0 < len(proof["providerPublicKeyPem"]) <= 4096,
+            "Missing or malformed rehearsal worker shutdown proof")
+    archive = proof["archive"]
+    require(isinstance(archive, dict) and set(archive) == {"value", "retainUntil"}
+            and isinstance(archive["value"], dict)
+            and set(archive["value"]) == {"schema", "binding", "manifest", "provision", "receipt", "disposal"},
+            "Missing or unexpected fields in rehearsal worker shutdown archive")
+    for field in ("provision", "receipt", "disposal"):
+        envelope = archive["value"][field]
+        require(isinstance(envelope, dict) and set(envelope) == {"payload", "signature"}
+                and isinstance(envelope["payload"], dict) and isinstance(envelope["signature"], str)
+                and re.fullmatch(r"[a-f0-9]{128}", envelope["signature"]), "Malformed signed worker " + field)
+    return digest(archive["value"]["disposal"])
+
+
+def verify_worker_shutdown(proof, result, container, completed):
+    shutdown_sha = shutdown_digest(proof)
+    archive = proof["archive"]
+    # encodeRetainedEvidence writes canonical JSON. Reconstruct its exact bytes before trusting any envelope.
+    encoded = json.dumps(archive, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    derive_worker_archive_binding_sha256(encoded, result, container)
+    worker = archive["value"]
+    times = [result["executionStartedAt"], worker["provision"]["payload"].get("issuedAt"),
+             worker["receipt"]["payload"].get("completedAt"), worker["disposal"]["payload"].get("disposedAt"), completed]
+    observed = [evidence_time(t) for t in times]
+    require(observed == sorted(observed), "Worker shutdown chronology differs from the executed rehearsal window")
+    require(evidence_time(archive["retainUntil"]) > observed[-1], "Worker archive retention ended before execution completion")
+    inputs = {field: literal_env(container, CONTROLLER_ENV_PINS[field]) for field in
+              ("workerImage", "codexBinary", "model", "modelOrigin", "sandboxTeam", "sandboxProject")}
+    inputs.update(worker=worker, providerPublicKeyPem=proof["providerPublicKeyPem"],
+                  providerPublicKeySha256=literal_env(container, "PBOS_PROVIDER_PUBLIC_KEY_SHA256"),
+                  providerId=literal_env(container, "PBOS_PROVIDER_ID"))
+    root = Path(__file__).resolve().parents[2]
+    try:
+        verifier = subprocess.run(["node", "--import", "tsx", "pbos/tools/mb03-verify-rehearsal-shutdown.ts"],
+                                  input=json.dumps(inputs), cwd=root, text=True, capture_output=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        raise HandoffError("Worker shutdown verifier unavailable or timed out") from None
+    if verifier.returncode:
+        reason = verifier.stderr.strip()
+        # Node startup errors may include local paths. Only forward a single short diagnostic.
+        diagnostic = reason if re.fullmatch(r"[A-Za-z .]{1,96}", reason) else "offline verifier unavailable"
+        raise HandoffError("Worker shutdown verification failed: " + diagnostic)
+    return shutdown_sha
 
 
 def require_single_log_payload(entry):
@@ -712,6 +762,9 @@ def check(packet, review, current, now):
     for field in current:
         require(expected[field] == current[field], f"Rehearsal deployment changed: {field}")
     check_broker_stream_receipt(receipt)
+    require(shutdown_digest(receipt.get("workerShutdownProof")) == receipt["checks"]["workerShutdown"]["evidenceSha256"]
+            and digest(receipt["workerShutdownProof"]["archive"]) == receipt["checks"]["workerEdit"]["evidenceSha256"],
+            "Worker shutdown evidence differs from the reviewed worker archive or disposal digest")
     check_secret_version_retirement(receipt)
 
 
@@ -840,6 +893,13 @@ def verify_execution(receipt, read=describe_execution):
     retired = receipt["secretVersionRetirementProof"]["versions"]
     require({item["environmentVariable"]: item["resource"] for item in retired} == execution_credential_versions(obj, container),
             "Rehearsal Secret Manager retirement proof does not match the executed credential versions")
+
+    for field, env in (("providerPublicKeySha256", "PBOS_PROVIDER_PUBLIC_KEY_SHA256"), ("providerId", "PBOS_PROVIDER_ID"),
+                       ("providerAuthorityId", "PBOS_PROVIDER_AUTHORITY_ID")):
+        require(receipt["plannedDeployment"][field] == literal_env(container, env),
+                "Rehearsal worker shutdown provider differs from the signed deployment")
+    require(verify_worker_shutdown(receipt["workerShutdownProof"], receipt["brokerStreamProof"], container, completed)
+            == receipt["checks"]["workerShutdown"]["evidenceSha256"], "Executed worker shutdown digest mismatch")
 
 
 # Tree of FIXTURE_BASE with only the reviewed 100644 document replaced.
@@ -1035,6 +1095,11 @@ if __name__ == "__main__":
     broker.add_argument("--worker-archive", type=Path, required=True)
     broker.add_argument("--broker-logs", type=Path, required=True)
     broker.add_argument("--broker-revision", required=True)
+    shutdown = commands.add_parser("verify-worker-shutdown", help="Check signed worker lifecycle against local execution exports")
+    shutdown.add_argument("--controller-result", type=Path, required=True)
+    shutdown.add_argument("--execution-export", type=Path, required=True)
+    shutdown.add_argument("--worker-archive", type=Path, required=True)
+    shutdown.add_argument("--provider-public-pem", type=Path, required=True)
     retirement = commands.add_parser("verify-secret-version-retirement", help="Prepare proof for local Secret Manager version metadata")
     retirement.add_argument("--execution", required=True)
     retirement.add_argument("--attempt-nonce", required=True)
@@ -1061,6 +1126,19 @@ if __name__ == "__main__":
                 read_review_export(args.broker_logs), args.broker_revision)
             print(json.dumps({"status": "BROKER_STREAM_EVIDENCE_PREPARED", "proof": proof, "proofSha256": digest(proof),
                               "independentReviewRequired": True, "missionExecutionAuthorized": False}))
+        elif args.operation == "verify-worker-shutdown":
+            result = read_review_export(args.controller_result)
+            execution = read_review_export(args.execution_export)
+            started, completed = completed_rehearsal_execution(result["execution"], execution)
+            require(evidence_time(started) <= evidence_time(result["executionStartedAt"]), "Worker start predates execution")
+            container, = execution["spec"]["template"]["spec"]["containers"]
+            require_rehearsal_execution_mode(container, result["attemptNonce"])
+            archive = read_evidence_export(args.worker_archive, MAX_WORKER_ARCHIVE)
+            require(hashlib.sha256(archive).hexdigest() == result["workerEvidenceSha256"], "Worker archive byte digest mismatch")
+            proof = {"archive": parse_evidence_json(archive), "providerPublicKeyPem": read_evidence_export(args.provider_public_pem, 4096).decode()}
+            sha = verify_worker_shutdown(proof, result, container, completed)
+            print(json.dumps({"workerShutdownProof": proof, "checks": {"workerShutdown": {"execution": result["execution"],
+                              "evidenceSha256": sha}}, "independentReviewRequired": True}))
         elif args.operation == "verify-secret-version-retirement":
             proof = prepare_secret_version_retirement(args.execution, args.attempt_nonce, read_review_export(args.execution_export),
                                                        read_review_export(args.secret_version_exports))
