@@ -39,6 +39,8 @@ export function provider(loseCreateResponse = true) {
             return Response.json({data: {createCommitOnBranch: {commit: {oid: head}}}});
         }
         const root = "/repos/" + rehearsalRepository;
+        if (u.pathname === root && method === "GET") return Response.json({...repo,
+            archived: false, disabled: false, default_branch: "main", has_pull_requests: true});
         expect(u.pathname.startsWith(root + "/")).toBe(true);
         const api = u.pathname.slice(root.length);
         if (api === "/git/ref/heads/main") return Response.json({ref: "refs/heads/main", object: {type: "commit", sha: rehearsalBase}});

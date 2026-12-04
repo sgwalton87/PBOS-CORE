@@ -25,6 +25,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   /** Verify the writer and the exact unused fixture destination before consuming approval. */
   static async verifyRehearsalPublicationReadiness(raw: string, requiredUntil: string, request: typeof fetch = fetch): Promise<void> {
     const client = await this.fromGrant(raw, requiredUntil, rehearsalRepository, rehearsalRepositoryId, request);
+    await client.verifyRehearsalRepositorySettings();
     if (await client.getBranchSha(rehearsalRepository, "main") !== rehearsalBase ||
         await client.getTrackedFileBlob(rehearsalRepository, rehearsalBase, rehearsalPath) !== rehearsalInputBlob) {
       throw Error("Disposable rehearsal base or reviewed input changed.");
@@ -60,6 +61,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
       const guard = async (fence: HostedExecutionLease) => await isCurrent(fence) && Date.now() < deadline;
       if (!await guard(lease)) throw Error("Fenced lease lost or publication authority expired.");
       const client = await this.fromGrant(raw, requiredUntil, rehearsalRepository, rehearsalRepositoryId, request);
+      if (operation === "publish") await client.verifyRehearsalRepositorySettings();
       client.rehearsalDraft = { body, writerBotId };
       const draft = await createFencedRehearsalPr(client, lease, guard, {
         repository: rehearsalRepository, baseSha: rehearsalBase, missionId: "MB03-MISSION-001",
@@ -73,6 +75,17 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
       return withRehearsalPublisherFence(authority, context.executionAttemptNonce, current, publish);
     }
     return publish(authority, current);
+  }
+
+  private async verifyRehearsalRepositorySettings(): Promise<void> {
+    const settings = await this.api("GET", this.repo(rehearsalRepository));
+    if (settings?.id !== rehearsalRepositoryId || settings.full_name !== rehearsalRepository || settings.private !== true) {
+      throw Error("Disposable rehearsal repository identity or visibility changed.");
+    }
+    if (settings.archived !== false) throw Error("Disposable rehearsal repository is archived or archive status is unknown.");
+    if (settings.disabled !== false) throw Error("Disposable rehearsal repository is disabled or its status is unknown.");
+    if (settings.default_branch !== "main") throw Error("Disposable rehearsal default branch differs from the reviewed main branch.");
+    if (settings.has_pull_requests !== true) throw Error("Disposable rehearsal pull requests are disabled or availability is unknown.");
   }
 
   private static async fromGrant(raw: string, requiredUntil: string, repository: FencedPrInput["repository"],
