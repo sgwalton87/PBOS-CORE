@@ -66,7 +66,9 @@ def storage_access_plan(attempt, sibling=None):
         other = controller_storage_routes(REHEARSAL_JOB, sibling)
         require((other["bucket"], other["journalBucket"]) == (data, journal), "Rehearsal bucket routing changed")
         other_state = other["statePrefix"] + "/genesis-state.json"
+        other_lock = other_state + ".lock"
         forbidden.extend([(data, other_state, CREATE), (data, other_state, DELETE),
+                          (data, other_lock, CREATE), (data, other_lock, DELETE),
                           (data, other["evidencePrefix"] + "/" + "0" * 64, CREATE),
                           (journal, "pbos-dispatch/rehearsals/" + sibling, CREATE)])
     checks = [{"bucket": bucket, "object": key, "permission": permission, "expected": expected}

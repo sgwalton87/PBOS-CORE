@@ -98,6 +98,7 @@ class RehearsalStorageAccessTest(unittest.TestCase):
                   (DATA, EVIDENCE.removesuffix("/") + "-other/" + DIGEST_FIXTURE, CREATE), (DATA, evidence, DELETE),
                   (JOURNAL, RESERVATION, READ), (JOURNAL, RESERVATION, DELETE), (JOURNAL, RESERVATION + "-other", CREATE),
                   (DATA, neighbor_state, CREATE), (DATA, neighbor_state, DELETE),
+                  (DATA, neighbor_state + ".lock", CREATE), (DATA, neighbor_state + ".lock", DELETE),
                   (DATA, f"rehearsals/{NEIGHBOR}/evidence/{DIGEST_FIXTURE}", CREATE),
                   (JOURNAL, f"pbos-dispatch/rehearsals/{NEIGHBOR}", CREATE)]
         self.assertCountEqual(checks, [(*case, "CAN_ACCESS") for case in allowed] + [(*case, "CANNOT_ACCESS") for case in denied])

@@ -313,8 +313,9 @@ The record covers fixture setup. [Staging read-back](https://github.com/sgwalton
    window, so create it when the run is ready for custody.
 
 Prepare the executable Job for review from the matching readiness render and
-signed controller export. Set `writerBotId` to the verified fixture bot user ID
-`365019426`. The App ID and installation ID identify different records. [Fixture writer setup](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7426735129)
+signed controller export. Use the verified fixture bot user ID `365019426` for
+both `writerBotId` and `WRITER_BOT_ID` in the commands below. The App ID and
+installation ID identify different records. [Fixture writer setup](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7426735129)
 
 Set `writerSecret` and `vercelSecret` to objects with `name` and numbered
 `version` strings. The renderer takes only references and emits a manifest
@@ -388,15 +389,16 @@ staging custom roles, and skip entries with an empty `addedBindings`. If an
 etag changes, get fresh snapshots and review the new proposals. [Cloud Storage policy update API](https://docs.cloud.google.com/storage/docs/json_api/v1/buckets/setIamPolicy)
 
 For read-back from an authenticated staging session, run the plan command
-with `--inspect` in place of the policy files. The
-command reads both buckets' metadata and checks IAM allow and deny policies
-using the runtime service account as the principal. Each object check supplies
-its name and type as condition context. A bucket-level create denial alone
-cannot answer an object-name condition. The report includes expected allows
-and denials for the two attempts. The command exits nonzero for mismatches or
-inconclusive evidence. Review data-bucket retention and object holds before
-using the state writer. Journal absence stays an independent read on the exact
-reservation. Save the actual write for the separately approved rehearsal.
+with `--inspect` in place of the policy files. This tests effective access for
+the runtime service account using both buckets' metadata and IAM allow and deny
+policies. Each object check supplies its name and type as condition context.
+A bucket-level create denial alone cannot answer an object-name condition.
+The report includes expected allows and denials for the two attempts, including
+denials for creating and deleting the neighboring attempt's lock. The command
+exits nonzero for mismatches or inconclusive evidence. Review data-bucket
+retention and object holds before using the state writer. Journal absence stays
+an independent read on the exact reservation. Save the actual write for the
+separately approved rehearsal.
 [Policy Troubleshooter](https://docs.cloud.google.com/policy-intelligence/docs/troubleshoot-access)
 
 ## Independent rehearsal draft acknowledgment evidence
