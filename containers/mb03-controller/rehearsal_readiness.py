@@ -94,7 +94,7 @@ def verify_readiness_manifest_policy(manifest, task, container):
     return neon_binding
 
 
-def verify_readiness_execution(manifest, reviewed_sha, job, execution, logs, controller_index=None):
+def reviewed_readiness_workload(manifest, reviewed_sha):
     require(isinstance(reviewed_sha, str) and re.fullmatch(HASH, reviewed_sha) and digest(manifest) == reviewed_sha,
             "Rehearsal manifest does not match the independently reviewed digest")
     expected = job_template(manifest, REHEARSAL_JOB)
@@ -107,7 +107,11 @@ def verify_readiness_execution(manifest, reviewed_sha, job, execution, logs, con
             and all(literal_env(planned, name) == "false" for name in
                     ("PBOS_MISSION_EXECUTION_APPROVED", "PBOS_REHEARSAL_EXECUTION_APPROVED")),
             "Reviewed manifest does not describe the one-task read-only rehearsal")
-    neon_binding = verify_readiness_manifest_policy(manifest, planned_task, planned)
+    return planned_task, planned, verify_readiness_manifest_policy(manifest, planned_task, planned)
+
+
+def verify_readiness_execution(manifest, reviewed_sha, job, execution, logs, controller_index=None):
+    planned_task, planned, neon_binding = reviewed_readiness_workload(manifest, reviewed_sha)
     meta, status = job["metadata"], job["status"]
     generation = str(meta["generation"])
     require(job["kind"] == "Job" and meta["name"] == REHEARSAL_JOB and meta["namespace"] == STAGING_PROJECT_NUMBER
