@@ -244,14 +244,16 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
             });
         }
         const journalHttp = vi.fn<typeof fetch>(async (url, init) => {
-            expect(new URL(String(url)).pathname).toContain("/b/" + routes.rehearsalJournalBucket);
+            const endpoint = new URL(String(url));
+            expect(endpoint.pathname).toContain("/b/" + routes.rehearsalJournalBucket);
             if (init?.method === "GET") return Response.json({
                 retentionPolicy: { isLocked: true, retentionPeriod: "31536000" },
                 iamConfiguration: { publicAccessPrevention: "enforced", uniformBucketLevelAccess: { enabled: true } }
             });
             expect(init?.method).toBe("POST");
-            expect(new URL(String(url)).searchParams.get("ifGenerationMatch")).toBe("0");
-            return new Response(null, { status: 200 });
+            expect(endpoint.searchParams.get("ifGenerationMatch")).toBe("0");
+            return Response.json({ kind: "storage#object", bucket: routes.rehearsalJournalBucket,
+                name: endpoint.searchParams.get("name"), generation: "1" });
         });
         const journal = new GcsRemoteDispatchJournal(
             scenario === "ordinary journal" ? routes.missionJournalBucket : routes.rehearsalJournalBucket,

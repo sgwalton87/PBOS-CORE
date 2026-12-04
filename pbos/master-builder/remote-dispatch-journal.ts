@@ -102,6 +102,12 @@ export class GcsRemoteDispatchJournal {
         const response = await this.createOnly(name, {
             bindingDigest: evidenceDigest(evidenceJson(binding)), sourceSha: mission.sourceSha
         }, signal);
+        if (response.status === 200 && this.bucket === storagePolicy.rehearsalJournalBucket) {
+            // An unreadable acknowledgment may still have consumed the slot. Stop without another write.
+            const receipt: unknown = await response.json().catch(() => null);
+            this.confirmedGeneration(receipt, name, "REHEARSAL_JOURNAL_RECEIPT_UNCONFIRMED");
+            return;
+        }
         await response.body?.cancel();
         if (response.status === 412) throw new Error("Remote mission is already reserved in the independent dispatch journal.");
         if (response.status !== 200) throw new Error("Independent dispatch journal is unavailable or refused admission.");
@@ -127,10 +133,14 @@ export class GcsRemoteDispatchJournal {
             await response.body?.cancel();
             throw Error(response.status === 412 ? "SUCCESSOR_ALREADY_RESERVED" : "SUCCESSOR_CLAIM_UNCONFIRMED");
         }
-        const receipt = await response.json() as { bucket?: unknown; name?: unknown; generation?: unknown } | null;
+        return this.confirmedGeneration(await response.json(), name, "SUCCESSOR_CLAIM_UNCONFIRMED");
+    }
+
+    private confirmedGeneration(value: unknown, name: string, diagnostic: string): string {
+        const receipt = value as { bucket?: unknown; name?: unknown; generation?: unknown } | null;
         if (receipt?.bucket !== this.bucket || receipt.name !== name ||
             typeof receipt.generation !== "string" || !/^[1-9][0-9]*$/.test(receipt.generation)) {
-            throw Error("SUCCESSOR_CLAIM_UNCONFIRMED");
+            throw Error(diagnostic);
         }
         return receipt.generation;
     }

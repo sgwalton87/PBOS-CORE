@@ -329,6 +329,38 @@ drill's approved live configuration. For the final rehearsal, use its own UUID,
 signed approval, and package. Omit `--ack-drill` from both commands and leave the
 drill environment field unset.
 
+### Review access to the drill's storage
+
+The bindings-only run verified the mounts, seed, and journal protection. The
+Mac handoff still needs object-level write evidence for the drill. Review the
+proposed project roles and bucket conditions offline with the two recorded
+attempt UUIDs. The output is an IAM plan for review. [Mac checkpoint](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7426825158)
+
+```sh
+python3 -B containers/mb03-controller/rehearsal_storage_access.py \
+  --attempt-nonce d9ca1596-d6ec-4c70-b1be-de6f0861bdd6 \
+  --neighbor-attempt-nonce fe459ed7-a16f-408f-b870-64db012dd8f0
+```
+
+The runtime replaces `state/genesis-state.json` with a generation precondition
+and creates and removes `state/genesis-state.json.lock`. GCS requires both
+create and delete permission to replace the existing state object. The state
+writer role covers only those two names. The create-only role covers the
+drill's `evidence/` prefix and its exact journal reservation. The custodian
+supplies `state/mission.json` separately. The runtime retains read access to
+the fixture mounts and metadata access to the journal bucket. [GCS overwrite permissions](https://docs.cloud.google.com/storage/docs/json_api/v1/objects/insert) · [Bucket IAM conditions](https://docs.cloud.google.com/storage/docs/access-control/iam#conditions)
+
+For read-back from an authenticated staging session, add `--inspect`. The
+command reads both buckets' metadata and checks IAM allow and deny policies
+using the runtime service account as the principal. Each object check supplies
+its name and type as condition context. A bucket-level create denial alone
+cannot answer an object-name condition. The report includes expected allows
+and denials for the two attempts. The command exits nonzero for mismatches or
+inconclusive evidence. Review data-bucket retention and object holds before
+using the state writer. Journal absence stays an independent read on the exact
+reservation. Save the actual write for the separately approved rehearsal.
+[Policy Troubleshooter](https://docs.cloud.google.com/policy-intelligence/docs/troubleshoot-access)
+
 ## Independent rehearsal draft acknowledgment evidence
 
 The drill lets one draft create reach GitHub, records the request ID and draft
