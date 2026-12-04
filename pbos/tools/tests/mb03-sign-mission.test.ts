@@ -12,6 +12,7 @@ describe("MB-03 custodian signer", () => {
     const reviewed = readFileSync("docs/reviews/mb03-staging-signer-rotation-20261130/public.pem", "utf8");
     expect(() => assertRegisteredStagingKey(reviewed)).not.toThrow();
     expect(() => assertRegisteredStagingKey(publicPem)).toThrow("RECOVERY_PUBLIC_KEY_PIN");
+    expect(() => assertRegisteredStagingKey(reviewed + privatePem.toString())).toThrow("public key only");
     expect(recoveryPreview().operatorPublicKeySha256).toBe("44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a");
   });
   it.each(["MB03-MISSION-001", "MB03-MISSION-002"] as const)("signs and verifies %s", missionId => {

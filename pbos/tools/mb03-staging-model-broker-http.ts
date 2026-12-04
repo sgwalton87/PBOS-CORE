@@ -81,18 +81,23 @@ class RehearsalStreamCompletion {
       }
       const fields = frame.split(/\r?\n/);
       const event = fields.filter(line => line.startsWith("event:")).at(-1)?.slice(6).trim();
-      if (event && UNSUCCESSFUL_RESPONSES.has(event)) {
+      const data = fields.filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
+      if (!data && (!event || event === "ping" || event === "keepalive")) continue;
+      if (!event && data === "[DONE]") {
+        if (!this.completed) this.invalid = true;
+        continue;
+      }
+      if (this.completed || (event && UNSUCCESSFUL_RESPONSES.has(event))) {
         this.invalid = true;
-      } else if (!event || event === "response.completed") {
-        const data = fields.filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
-        if (!event && (!data || data === "[DONE]")) continue;
-        const result = JSON.parse(data) as { type?: string; response?: { status?: unknown } } | null;
-        if (result?.type && UNSUCCESSFUL_RESPONSES.has(result.type)) {
-          this.invalid = true;
-        } else if (event === "response.completed" || result?.type === "response.completed") {
-          this.invalid = this.completed || result?.type !== "response.completed" || result?.response?.status !== "completed";
-          this.completed = !this.invalid;
-        }
+        break;
+      }
+      const result = JSON.parse(data) as { type?: string; response?: { status?: unknown } } | null;
+      if (typeof result?.type !== "string" || !result.type || (event && event !== result.type) ||
+          UNSUCCESSFUL_RESPONSES.has(result.type)) {
+        this.invalid = true;
+      } else if (result?.type === "response.completed") {
+        this.completed = result.response?.status === "completed";
+        this.invalid = !this.completed;
       }
     }
   }

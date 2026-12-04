@@ -31,6 +31,7 @@ import {
 } from "../production-runtime/hosted-playbook-codex-composition";
 import type { PlanReadyRecoveryAuthorization } from "../production-runtime/hosted-signed-mission-approval";
 import { inspectHostedPlanReady, interruptedPlan, prepareHostedPlanReadyHandoff } from "../production-runtime/hosted-plan-ready-inspection";
+import { ed25519PublicPemFingerprint } from "../master-builder/remote-attestation";
 import { checkpointSealer } from "./mb03-hosted-executor";
 import { probeVercelWorkerBoot, rehearsalWorker, VercelPlaybookProvider } from "../master-builder/vercel-remote-provider";
 import { PLAYBOOK_REMOTE_REPOSITORY } from "../master-builder/playbook-remote-mission";
@@ -180,7 +181,7 @@ function requireRehearsalSettings(config: ProtectedMb03Environment, verifyOnly: 
     if (config.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT !== CONTROLLER_IDENTITY ||
         config.PBOS_EXPECTED_NEON_ROLE !== REHEARSAL_WRITER_ROLE ||
         neonEndpoint === MISSION_NEON_ENDPOINT ||
-        [recoveryKeyFingerprint, publicFingerprint(originalPlanReadyPublicKey(interruptedPlan, ""))]
+        [recoveryKeyFingerprint, ed25519PublicPemFingerprint(originalPlanReadyPublicKey(interruptedPlan, ""))]
             .includes(config.PBOS_APPROVAL_PUBLIC_KEY_SHA256) ||
         config.PBOS_MISSION_INPUT_FILE !== "/var/lib/pbos-missions/mission.json" ||
         config.PBOS_DISPOSABLE_STATE_FILE !== "/var/lib/pbos-missions/genesis-state.json" ||
@@ -289,12 +290,6 @@ export function readProtectedMb03File(
     if (meta.size > maximum) throw new Error(protectedMb03FileBoundaryCode(category, "oversized"));
     if ((meta.mode & 0o077) !== 0) throw new Error(protectedMb03FileBoundaryCode(category, "exposed-permissions"));
     return readFileSync(full);
-}
-
-function publicFingerprint(pem: string): string {
-    const key = createPublicKey(pem);
-    if (key.asymmetricKeyType !== "ed25519") throw new Error("Ed25519 public key is required.");
-    return createHash("sha256").update(key.export({ type: "spki", format: "der" })).digest("hex");
 }
 
 function readPublicKeyForReadiness(path: string, envName: string, env: NodeJS.ProcessEnv, verifyOnly: boolean): string {
@@ -465,8 +460,8 @@ export async function runProtectedMb03PlaybookCodex(
         config.PBOS_APPROVAL_PUBLIC_KEY_FILE, "PBOS_APPROVAL_PUBLIC_KEY_PEM", env, verifyOnly);
     const providerPublicKey = readPublicKeyForReadiness(
         config.PBOS_PROVIDER_PUBLIC_KEY_FILE, "PBOS_PROVIDER_PUBLIC_KEY_PEM", env, verifyOnly);
-    if (publicFingerprint(operatorPublicKey) !== config.PBOS_APPROVAL_PUBLIC_KEY_SHA256 ||
-        publicFingerprint(providerPublicKey) !== config.PBOS_PROVIDER_PUBLIC_KEY_SHA256 ||
+    if (ed25519PublicPemFingerprint(operatorPublicKey) !== config.PBOS_APPROVAL_PUBLIC_KEY_SHA256 ||
+        ed25519PublicPemFingerprint(providerPublicKey) !== config.PBOS_PROVIDER_PUBLIC_KEY_SHA256 ||
         config.PBOS_APPROVAL_PUBLIC_KEY_SHA256 === config.PBOS_PROVIDER_PUBLIC_KEY_SHA256) {
         throw new Error("Independently pinned operator and provider public keys are invalid or reused.");
     }
@@ -592,7 +587,7 @@ export async function runProtectedMb03PlaybookCodex(
         readProtectedMb03File(config.PBOS_PROVIDER_SIGNING_KEY_FILE, 32_768, "provider-signing-key").toString("utf8");
     const providerSigningKey = createPrivateKey(providerSigningPem);
     if (providerSigningKey.asymmetricKeyType !== "ed25519" ||
-        publicFingerprint(createPublicKey(providerSigningKey).export({ type: "spki", format: "pem" }).toString()) !==
+        ed25519PublicPemFingerprint(createPublicKey(providerSigningKey).export({ type: "spki", format: "pem" }).toString()) !==
             config.PBOS_PROVIDER_PUBLIC_KEY_SHA256) {
         throw new Error("Provider signer and independently reviewed public key differ.");
     }

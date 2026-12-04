@@ -75,14 +75,21 @@ describe("MB-03 separate protected remote Codex job configuration", () => {
             PBOS_DATABASE_URL: env.PBOS_DATABASE_URL!.replace("/pbos_runner", "/mb03_rehearsal_clean") }, verifyOnly))
             .toThrow(/Neon connection/);
     });
-    it("rejects fixture keys in the actual terminal-successor CLI before opening a mission package", () => {
+    it.each(["pin mismatch", "operator private PEM", "provider mixed PEM"] as const)("rejects %s before opening a mission package", scenario => {
         const dir = realpathSync(mkdtempSync(join(tmpdir(), "mb03-fixture-identity-")));
         try {
             const config = fixture();
             for (const field of ["PBOS_APPROVAL_PUBLIC_KEY_FILE", "PBOS_PROVIDER_PUBLIC_KEY_FILE"]) {
                 config[field] = join(dir, field + ".pem");
-                const publicKey = generateKeyPairSync("ed25519").publicKey;
-                writeFileSync(config[field]!, publicKey.export({ format: "pem", type: "spki" }), { mode: 0o600 });
+                const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+                const publicPem = publicKey.export({ format: "pem", type: "spki" });
+                const privatePem = privateKey.export({ format: "pem", type: "pkcs8" });
+                let pem = publicPem;
+                if (scenario === "operator private PEM" && field === "PBOS_APPROVAL_PUBLIC_KEY_FILE") pem = privatePem;
+                if (scenario === "provider mixed PEM" && field === "PBOS_PROVIDER_PUBLIC_KEY_FILE") pem += privatePem;
+                if (scenario !== "pin mismatch") config[field.replace("_FILE", "_SHA256")] = createHash("sha256")
+                    .update(publicKey.export({ format: "der", type: "spki" })).digest("hex");
+                writeFileSync(config[field]!, pem, { mode: 0o600 });
             }
             config.PBOS_MISSION_INPUT_FILE = join(dir, "absent-package.json");
             const metadata = join(dir, "simulate-cloud-metadata.cjs");
@@ -110,7 +117,9 @@ describe("MB-03 separate protected remote Codex job configuration", () => {
             expect(result.status).toBe(2);
             expect(result.stdout).toBe("");
             expect(JSON.parse(result.stderr)).toMatchObject({
-                status: "BLOCKED", reason: "Independently pinned operator and provider public keys are invalid or reused."
+                status: "BLOCKED", reason: scenario === "pin mismatch"
+                    ? "Independently pinned operator and provider public keys are invalid or reused."
+                    : "Expected one Ed25519 SPKI public key only."
             });
         } finally {
             rmSync(dir, { recursive: true, force: true });

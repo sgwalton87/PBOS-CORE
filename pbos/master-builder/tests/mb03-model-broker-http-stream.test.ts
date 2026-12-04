@@ -115,12 +115,28 @@ it.each([
   ["clean EOF after a partial response", firstEvent],
   ["provider failure event", completedEvent + 'event: response.failed\ndata: {"type":"response.failed"}\n\n'],
   ["data-only cancellation", completedEvent + 'data: {"type":"response.cancelled"}\n\n'],
+  ["premature stream terminator", "data: [DONE]\n\n" + completedEvent],
+  ["a data event without a response type", "data: {}\n\n" + completedEvent],
+  ["output after completion", completedEvent + firstEvent],
+  ["a failed payload with a nonterminal event label", firstEvent.replace(
+    '"type":"response.output_text.delta"', '"type":"response.failed"') + completedEvent],
   ["invalid terminal response", completedEvent.replace('"completed","output"', '"incomplete","output"')],
 ] as const)("does not record a rehearsal stream with %s", async (_label, body) => {
   const { client, close, evidence } = await openFixture(async () => new Response(body, { headers: sse }), "fixture-model", 2);
   try {
     await expect(finishRequest(client)).resolves.toEqual({ status: 200, body });
     expect(evidence).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
+
+it("accepts keepalives and the stream terminator after a completed response", async () => {
+  const body = completedEvent + ": keepalive\n\nevent: ping\n\ndata: [DONE]\n\n";
+  const { client, close, evidence } = await openFixture(async () => new Response(body, { headers: sse }), "fixture-model", 2);
+  try {
+    expect(await finishRequest(client)).toEqual({ status: 200, body });
+    expect(evidence.mock.calls).toEqual([[completionEvidence(1)]]);
   } finally {
     await close();
   }
