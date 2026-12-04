@@ -776,6 +776,21 @@ def check_credential_controls(pins, retired=()):
         return list(pool.map(observe, expected))
 
 
+def require_separate_ack_drill(ack, receipt):
+    require_disposable_execution(receipt.get("execution"))
+    require_disposable_execution(ack.get("execution"))
+    # Both allowed project identifiers address the same regional Cloud Run job.
+    require(ack["execution"].rsplit("/", 1)[-1] != receipt["execution"].rsplit("/", 1)[-1],
+            "The acknowledgment drill requires a separate Cloud Run execution")
+    for key in ("executionUid", "attemptNonce", "draftNumber"):
+        left, right = ack.get(key), receipt.get(key)
+        if key == "draftNumber":
+            valid = all(type(value) is int and value > 0 for value in (left, right))
+        else:
+            valid = all(isinstance(value, str) and value for value in (left, right))
+        require(valid and left != right, f"The acknowledgment drill requires a separate {key}")
+
+
 def check(packet, review, current, now):
     receipt = packet["receipt"]
     require(receipt["schema"] == "pbos.mb03.disposable-rehearsal.v1" and
@@ -794,7 +809,7 @@ def check(packet, review, current, now):
     ack = receipt.get("lostAcknowledgmentProof")
     require(isinstance(ack, dict) and digest(ack) == receipt.get("lostAcknowledgmentEvidenceSha256"),
             "Missing or changed lost acknowledgment drill proof")
-    require_disposable_execution(ack.get("execution"))
+    require_separate_ack_drill(ack, receipt)
     require(exact_integer(receipt["draftCount"], 1) and exact_integer(receipt["changedFileCount"], 1) and
             re.fullmatch(r"[a-f0-9]{40}", receipt["draftHead"]) and receipt["checkoutSha"] == receipt["draftHead"],
             "Exact draft, changed file, or checked-out commit mismatch")
@@ -946,6 +961,8 @@ def verify_execution(receipt, read=describe_execution):
     expected = contract["controllerImage"]
     check_controller_image(container, expected, receipt.get("controllerIndexBase64"))
     require_rehearsal_execution_mode(container, receipt.get("attemptNonce"))
+    require(all(entry["name"] != "PBOS_REHEARSAL_DRAFT_ACK_DRILL" for entry in container["env"]),
+            "Full-chain execution used the acknowledgment drill override")
     require(literal_env(container, "PBOS_REHEARSAL_STATE_SHA256") == receipt["seedStateSha256"],
             "Executed rehearsal seed state digest differs from the reviewed receipt")
     require(rehearsal_neon_binding(container) == receipt["brokerStreamProof"].get("neonBinding", LEGACY_NEON_BINDING),
@@ -1185,12 +1202,7 @@ def verify_ack_drill(receipt):
     require(task["serviceAccountName"] == contract["controllerIdentity"]
             and digest({"command": container["command"], "args": container["args"]}) == contract["controllerEntrypoint"],
             "Acknowledgment drill controller identity or command differs from the reviewed rehearsal")
-    if resource.split("/locations/")[-1] == receipt["execution"].split("/locations/")[-1]:
-        require(actual["executionUid"] == receipt["executionUid"] and actual["attemptNonce"] == receipt["attemptNonce"]
-                and exact_integer(actual["writerBotId"], receipt["writerBotId"])
-                and exact_integer(actual["draftNumber"], receipt["draftNumber"]) and actual["draftHead"] == receipt["draftHead"]
-                and actual["workerEvidenceSha256"] == receipt["checks"]["workerEdit"]["evidenceSha256"],
-                "Acknowledgment drill and full-chain receipt disagree about the same execution")
+    require_separate_ack_drill(actual, receipt)
     check_controller_image(container, contract["controllerImage"], receipt.get("controllerIndexBase64"))
 
 
