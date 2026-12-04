@@ -15,14 +15,15 @@ const lease = { resource: `pbos:mission:${rehearsalRepository}:MB03-MISSION-001`
 const sourceResource = (attemptId: string) => `pbos:mission:${PLAYBOOK_REMOTE_REPOSITORY}:${rehearsalCheckpointMissionId(attemptId)}`;
 
 // Synthetic provider signatures over the same checkpoint and archive format produced by the hosted worker.
-function workerResult(source = "b2c2259d67f30ca068f32cd1889542991f294e42") {
+const attemptId = "964d9946-79c8-4185-bbdf-3594d0a735b5";
+function workerResult(source = "b2c2259d67f30ca068f32cd1889542991f294e42", namespace = "mb03-rehearsal-" + attemptId) {
     const now = Date.now();
     const iso = (offset: number) => new Date(now + offset).toISOString();
     const keys = generateKeyPairSync("ed25519");
     const signed = <T>(domain: string, payload: T) => ({payload,
         signature: sign(null, evidenceSignatureInput(domain, payload), keys.privateKey).toString("hex")});
     const mission = createRemotePlaybookMission(source, "fixture-worker",
-        "fixture-state", "964d9946-79c8-4185-bbdf-3594d0a735b5", {missionId: "MB03-MISSION-001", before: "before", after: output.content});
+        namespace, attemptId, {missionId: "MB03-MISSION-001", before: "before", after: output.content});
     const binding = {mission, authorityId: "fixture-authority", deadline: iso(60_000), fence: lease.ownerId, approvalDigest: "c".repeat(64)};
     const trust = {authorityId: binding.authorityId, publicKey: keys.publicKey, providerId: "fixture-provider", isolationProfile: "fixture-profile"};
     const identity = {sandboxId: "fixture-sandbox", providerId: trust.providerId, bindingDigest: evidenceDigest(evidenceJson(binding))};
@@ -112,6 +113,16 @@ describe("isolated Mission 001 publication", () => {
         await expect(GitHubAppPlaybookPrApi.publishRehearsalOutput(grant(), until(), lease, async () => true,
             context, checkpoint, archive, "publish", request)).rejects.toThrow(/lease owners/);
         expect(request).not.toHaveBeenCalled();
+    });
+
+    it.each(["publish", "reconcile"] as const)("rejects a signed archive for a different rehearsal namespace before GitHub %s", async operation => {
+        const {context, checkpoint, archive} = workerResult(undefined, "mb03-rehearsal-11111111-1111-4111-8111-111111111111");
+        const {request, writes} = provider(false);
+        const transport = vi.fn(request);
+        await expect(runWithFixtureLeases(grant(), until(), lease, async () => true,
+            context, checkpoint, archive, operation, transport)).rejects.toThrow(/attempt or state namespace mismatch/);
+        expect(transport).not.toHaveBeenCalled();
+        expect(writes).toEqual([]);
     });
 
     it("rejects signed worker evidence from another Playbook commit before any GitHub request", async () => {
@@ -319,7 +330,7 @@ describe("isolated Mission 001 publication", () => {
         const forbidden = async () => { calls++; throw Error("unexpected network call"); };
         const attempt = (ctx = context, bytes = checkpoint, stored = archive) =>
             runWithFixtureLeases(grant(), until(), lease, async () => true, ctx, bytes, stored, "publish", forbidden);
-        await expect(attempt({...context, executionAttemptNonce: "other"})).rejects.toThrow(/binding/);
+        await expect(attempt({...context, executionAttemptNonce: "other"})).rejects.toThrow(/attempt or state namespace mismatch/);
         await expect(attempt({...context, binding: {...context.binding, fence: "different"}})).rejects.toThrow(/lease owners differ/);
         await expect(attempt({...context, executionStartedAt: Date.now() + 1000})).rejects.toThrow(/window/);
         await expect(attempt(context, Buffer.from("{}"))).rejects.toThrow(/checkpoint digest/);
