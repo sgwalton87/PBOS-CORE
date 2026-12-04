@@ -15,6 +15,7 @@ sys.path.insert(0, str(CONTROLLER))
 import rehearsal_controller_rollout as protected_rollout
 import rehearsal_manifest as manifest
 import successor_handoff as transition
+import test_rehearsal_readiness as readiness_fixture
 from test_continuation_review import failed_execution
 
 ATTEMPT = "d4a53f92-b93d-49d9-85db-adfc9b0c5870"
@@ -463,12 +464,62 @@ class RehearsalManifestTests(unittest.TestCase):
             output = subprocess.run([*command, "--render-inputs", str(inputs)], env=env, capture_output=True,
                                     text=True, timeout=60, check=True)
             rendered = json.loads(output.stdout)
-            rehearsal.write_text(json.dumps(rendered["manifest"]), encoding="utf-8")
-            result = subprocess.run([*command, "--rehearsal-job", str(rehearsal)], env=env, capture_output=True,
-                                    text=True, timeout=60, check=True)
-            self.assertEqual(json.loads(result.stdout), rendered["verification"])
             self.assertEqual(output.stderr, "")
-            self.assertEqual(result.stderr, "")
+            for document in (output.stdout, json.dumps(rendered["manifest"])):
+                rehearsal.write_text(document, encoding="utf-8")
+                result = subprocess.run([*command, "--rehearsal-job", str(rehearsal)], env=env, capture_output=True,
+                                        text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), rendered["verification"])
+                self.assertEqual(result.stderr, "")
+
+            provider = readiness_fixture.RehearsalReadinessTest()
+            provider.setUp()
+            provider.job["spec"] = copy.deepcopy(rendered["manifest"]["spec"])
+            provider.execution["spec"] = copy.deepcopy(rendered["manifest"]["spec"]["template"]["spec"])
+            verified = rendered["verification"]
+            provider.receipt.update(attemptNonce=ATTEMPT, stateNamespace=self.seed_receipt["namespace"],
+                seedStateSha256=verified["seedStateSha256"], neonRole=verified["neonRole"],
+                neonDatabase=verified["neonDatabase"], neonBranch=verified["neonBranch"], neonEndpoint=verified["neonEndpoint"])
+            readiness = [sys.executable, str(CONTROLLER / "rehearsal_readiness.py"), "--manifest", str(rehearsal)]
+            for name, evidence in (("job-export", provider.job), ("execution-export", provider.execution),
+                                   ("stdout-export", [provider.entry])):
+                path = root / (name + ".json")
+                path.write_text(json.dumps(evidence), encoding="utf-8")
+                readiness.extend(["--" + name, str(path)])
+
+            for document in (output.stdout, json.dumps(rendered["manifest"])):
+                rehearsal.write_text(document, encoding="utf-8")
+                result = subprocess.run([*readiness, "--reviewed-manifest-sha", verified["manifestSha256"]], env=env,
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["status"], "REHEARSAL_READINESS_EXECUTION_VERIFIED")
+                self.assertEqual(report["manifestSha256"], verified["manifestSha256"])
+                self.assertEqual(report["receiptSha256"], manifest.digest(provider.receipt))
+
+            rehearsal.write_text(output.stdout, encoding="utf-8")
+            result = subprocess.run([*readiness, "--reviewed-manifest-sha", manifest.digest(rendered)], env=env,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("independently reviewed digest", result.stderr)
+
+    def test_readiness_job_rejects_conflicting_renderer_output(self):
+        rendered = self.render()
+        report = rendered["verification"]
+        with tempfile.TemporaryDirectory() as directory:
+            document = Path(directory) / "job.json"
+            documents = (
+                ({"manifest": rendered["manifest"]}, "Malformed rehearsal renderer output"),
+                ({**rendered, "verification": []}, "Malformed rehearsal renderer output"),
+                ({**rendered, "verification": {**report, "manifestSha256": "0" * 64}}, "verification differs"),
+                ({**rendered, "verification": {**report, "rehearsalExecutionAuthorized": True}}, "verification differs"),
+            )
+            for evidence, error in documents:
+                with self.subTest(error=error):
+                    document.write_text(json.dumps(evidence), encoding="utf-8")
+                    with self.assertRaisesRegex(manifest.HandoffError, error):
+                        manifest.read_readiness_job(document)
 
     def transition_inputs(self):
         before = copy.deepcopy(self.baseline)

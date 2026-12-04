@@ -320,6 +320,54 @@ class RehearsalReadinessTest(unittest.TestCase):
                     read_job=Mock(side_effect=[self.job, after]), read_execution=Mock(return_value=self.execution),
                     read_logs=Mock(return_value=[self.entry]))
 
+    def test_live_collection_waits_for_stdout_ingestion_and_rechecks_job(self):
+        expected = self.verify()
+        unrelated = {"textPayload": "controller startup"}
+        for after in (self.job, {**self.job, "metadata": {**self.job["metadata"], "generation": 4}}):
+            read_job = Mock(side_effect=[self.job, after])
+            read_logs = Mock(side_effect=[[], [unrelated], [self.entry]])
+            pause = Mock()
+            reads = dict(read_job=read_job, read_execution=Mock(return_value=self.execution), read_logs=read_logs,
+                         pause=pause, monotonic=lambda: 100)
+            if after is self.job:
+                self.assertEqual(gate.collect_readiness_execution(self.manifest, self.sha, self.receipt["execution"],
+                                                                  self.index, **reads), expected)
+            else:
+                with self.assertRaisesRegex(gate.HandoffError, "changed during"):
+                    gate.collect_readiness_execution(self.manifest, self.sha, self.receipt["execution"], self.index, **reads)
+            self.assertEqual([call.args[0] for call in pause.call_args_list], [2, 4])
+            self.assertEqual(read_logs.call_count, 3)
+            self.assertEqual(read_job.call_count, 2)
+            reads["read_execution"].assert_called_once_with(self.name)
+
+    def test_live_collection_does_not_retry_invalid_or_duplicate_stdout(self):
+        wrong_task = {**self.entry, "labels": {**self.entry["labels"], "run.googleapis.com/task_attempt": "1"}}
+        invalid_marker = {**self.entry, "jsonPayload": {**self.receipt, "seedStateSha256": None}}
+        mixed_payload = {**self.entry, "textPayload": "another log payload"}
+        for logs, reason in (([wrong_task], "executed task"), ([invalid_marker], "reviewed bindings"),
+                             ([self.entry, self.entry], "exactly one"), ([mixed_payload], "multiple payload fields")):
+            read_logs = Mock(side_effect=[logs, [self.entry]])
+            pause = Mock()
+            with self.subTest(reason=reason), self.assertRaisesRegex(gate.HandoffError, reason) as held:
+                gate.collect_readiness_execution(self.manifest, self.sha, self.receipt["execution"], self.index,
+                    read_job=Mock(return_value=self.job), read_execution=Mock(return_value=self.execution),
+                    read_logs=read_logs, pause=pause, monotonic=lambda: 100)
+            self.assertNotIsInstance(held.exception, gate.MissingRehearsalStdoutMarker)
+            read_logs.assert_called_once()
+            pause.assert_not_called()
+
+    def test_live_collection_caps_read_attempts_and_the_total_stdout_window(self):
+        for clock, timeouts, delays in ((lambda: 100, [25] * 4, [2, 4, 8]),
+                                        (Mock(side_effect=[100, 100, 146, 148, 149]), [25, 2], [2])):
+            read_logs = Mock(return_value=[])
+            pause = Mock()
+            with self.subTest(timeouts=timeouts), self.assertRaisesRegex(gate.MissingRehearsalStdoutMarker, "exactly one"):
+                gate.collect_readiness_execution(self.manifest, self.sha, self.receipt["execution"], self.index,
+                    read_job=Mock(return_value=self.job), read_execution=Mock(return_value=self.execution),
+                    read_logs=read_logs, pause=pause, monotonic=clock)
+            self.assertEqual([call.kwargs["timeout"] for call in read_logs.call_args_list], timeouts)
+            self.assertEqual([call.args[0] for call in pause.call_args_list], delays)
+
     def test_readiness_cli_does_not_mix_live_and_local_exports(self):
         base = ["rehearsal_readiness.py", "--manifest", "manifest.json", "--reviewed-manifest-sha", self.sha]
         live = ["--live-execution", self.receipt["execution"]]

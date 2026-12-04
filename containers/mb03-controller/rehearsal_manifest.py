@@ -30,6 +30,7 @@ OPERATOR_MOUNT = "/var/run/secrets/mb03/operator"
 SECRET_ANNOTATION = "run.googleapis.com/secrets"
 STAGING_SECRETS = f"projects/{STAGING_PROJECT_NUMBER}/secrets/"
 OPERATOR_KEY_REVIEW_SCHEMA = "pbos.mb03.rehearsal-operator-key-review.v1"
+MANIFEST_VERIFIED_STATUS = "REHEARSAL_READINESS_MANIFEST_VERIFIED"
 MAX_OPERATOR_KEY_EVIDENCE_BYTES = 4096
 MAX_STATE_BYTES = 32 * 1024 * 1024
 REHEARSAL_PINS = {
@@ -84,6 +85,24 @@ def job_template(job, expected_name):
             and meta.get("labels", {}).get("cloud.googleapis.com/location", REGION) == REGION,
             "Expected the named Cloud Run v1 job in staging")
     return job["spec"]["template"]["spec"]
+
+
+def read_readiness_job(path):
+    """Read a bare Job or select the Job from the offline renderer's output."""
+    document = read_review_export(path)
+    require(isinstance(document, dict), "Expected a readiness Job or renderer output")
+    if not document.keys() & {"manifest", "verification"}:
+        return document
+    require(set(document) == {"manifest", "verification"} and isinstance(document["manifest"], dict)
+            and isinstance(document["verification"], dict), "Malformed rehearsal renderer output")
+    job, verification = document["manifest"], document["verification"]
+    require(verification.get("status") == MANIFEST_VERIFIED_STATUS
+            and verification.get("job") == REHEARSAL_JOB
+            and verification.get("manifestSha256") == digest(job)
+            and verification.get("rehearsalExecutionAuthorized") is False
+            and verification.get("missionExecutionAuthorized") is False,
+            "Rehearsal renderer verification differs from its manifest or read-only scope")
+    return job
 
 
 def verify_state_seed(receipt, state_bytes, attempt, authority, expected_sha):
@@ -339,7 +358,7 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state, *,
     require(digest(expected) == digest(actual),
             "Unexpected readiness workload, networking, or container settings")
     inspect_seed_admission(seed_state, attempt, authority, state_sha)
-    return {"status": "REHEARSAL_READINESS_MANIFEST_VERIFIED", "job": REHEARSAL_JOB, "attemptNonce": attempt,
+    return {"status": MANIFEST_VERIFIED_STATUS, "job": REHEARSAL_JOB, "attemptNonce": attempt,
             "controllerImage": image, "workerImage": REHEARSAL_WORKER_IMAGE, "bindings": observed_storage,
             "signedSpecSha256": digest(signed["spec"]), "manifestSha256": digest(proposed), "seedStateSha256": state_sha,
             **neon_binding, **key_review, "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False}
@@ -439,7 +458,7 @@ def main():
     parser.add_argument("--latest-execution", type=Path, help="Latest signed execution export used for the transition preview")
     parser.add_argument("--controller-index", type=Path, help="Published candidate controller OCI index bytes")
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--rehearsal-job", type=Path, help="Verify a proposed readiness-only job JSON")
+    mode.add_argument("--rehearsal-job", type=Path, help="Verify a readiness Job JSON or the complete renderer output")
     mode.add_argument("--render-inputs", type=Path, help="Render from local Neon/operator pins and numbered secret references")
     mode.add_argument("--inspect-operator-public-key", type=Path, help="Inspect one local public PEM against the exported signed job before requesting independent review")
     parser.add_argument("--operator-key-version-metadata", type=Path, help="Metadata-only JSON with name and state for the numbered operator public-key version")
@@ -490,7 +509,7 @@ def main():
                                                    operator_key_review=operator_key_review)
             output["verification"].update(transition)
         else:
-            report = verify_rehearsal_job_manifest(candidate, read_review_export(args.rehearsal_job), seed_receipt, seed_state,
+            report = verify_rehearsal_job_manifest(candidate, read_readiness_job(args.rehearsal_job), seed_receipt, seed_state,
                                                     operator_key_review=operator_key_review)
             output = {**report, **transition}
         print(json.dumps(output, sort_keys=True))

@@ -380,6 +380,13 @@ def require_disposable_execution(execution):
         execution), "Disposable Cloud Run execution mismatch")
 
 
+def canonical_rehearsal_execution(execution):
+    """Normalize a discovery input to the exact project name emitted by the controller."""
+    require_disposable_execution(execution)
+    _, _, resource = execution.split("/", 2)
+    return f"projects/{PROJECT}/{resource}"
+
+
 def evidence_time(value):
     # Provider logs carry nanoseconds. Parse the whole second and fraction separately
     # so neither datetime's microseconds nor a floating-point epoch rounds a boundary.
@@ -509,6 +516,10 @@ def require_single_log_payload(entry):
             "Cloud Logging entry has multiple payload fields")
 
 
+class MissingRehearsalStdoutMarker(HandoffError):
+    pass
+
+
 def rehearsal_stdout_marker(logs, schema, status, execution_name, started, completed):
     require(isinstance(logs, list) and len(logs) <= 1000, "Unexpected rehearsal log export")
     markers = []
@@ -523,6 +534,8 @@ def rehearsal_stdout_marker(logs, schema, status, execution_name, started, compl
                 continue
         if isinstance(payload, dict) and (payload.get("schema") == schema or payload.get("status") == status):
             markers.append((entry, payload))
+    if not markers:
+        raise MissingRehearsalStdoutMarker("Expected exactly one rehearsal stdout marker")
     require(len(markers) == 1, "Expected exactly one rehearsal stdout marker")
     entry, payload = markers[0]
     resource, labels = entry.get("resource", {}), entry.get("labels", {})
@@ -1073,6 +1086,7 @@ def find_fixture_ci(head, api):
 
 def inspect_fixture_ci(execution, worker_digest, bot_id, api=gh_json):
     """Recover a candidate run ID by reading GitHub when a dispatch acknowledgment is unavailable."""
+    execution = canonical_rehearsal_execution(execution)
     number, head = read_fixture_draft(execution, worker_digest, bot_id, api)
     verify_fixture_workflow(head, api)
     run = find_fixture_ci(head, api)
@@ -1138,7 +1152,7 @@ def verify_github(receipt, api=gh_json):
     require(read_fixture_draft(*identity, api) == published, "Disposable draft changed during CI verification")
 
 
-def drill_stdout(execution, obj):
+def drill_stdout(execution, obj, *, timeout=25):
     require_disposable_execution(execution)
     name = execution.rsplit("/", 1)[-1]
     started, completed = completed_rehearsal_execution(execution, obj)
@@ -1148,7 +1162,7 @@ def drill_stdout(execution, obj):
     try:
         return parse_evidence_json(subprocess.check_output(["gcloud", "logging", "read", query,
             "--project=" + PROJECT, "--order=asc", "--limit=1001", "--format=json"],
-            timeout=25, stderr=subprocess.DEVNULL))
+            timeout=timeout, stderr=subprocess.DEVNULL))
     except (OSError, ValueError, subprocess.SubprocessError):
         raise HandoffError("Cannot read the staging draft acknowledgment drill stdout") from None
 
@@ -1187,7 +1201,7 @@ def draft_ack_proof(resource, obj, logs):
 
 
 def inspect_draft_ack(resource, *, read=describe_execution, logs=drill_stdout, api=gh_json):
-    require_disposable_execution(resource)
+    resource = canonical_rehearsal_execution(resource)
     obj = read(resource.rsplit("/", 1)[-1])
     proof = draft_ack_proof(resource, obj, logs(resource, obj))
     number, head = read_fixture_draft(resource, proof["workerEvidenceSha256"], proof["writerBotId"], api, ack_drill=True)

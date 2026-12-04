@@ -144,6 +144,30 @@ describe("MB-03 disposable rehearsal package", () => {
             .toThrow("signature or lineage");
     });
 
+    it("accepts a rewrapped Ed25519 public PEM without changing its fingerprint or package", () => {
+        const { before, approval, bindings, now } = rehearsalFixture();
+        const [header, base64, footer] = bindings.publicKeyPem.trim().split("\n");
+        const publicKeyPem = [header, base64.slice(0, 48), base64.slice(48), footer, ""].join("\r\n");
+        const rewrapped = { ...bindings, publicKeyPem };
+        expect(previewProtectedRehearsalApproval(approval.payload.operatorId, rewrapped, now))
+            .toEqual(previewProtectedRehearsalApproval(approval.payload.operatorId, bindings, now));
+        expect(buildProtectedRehearsalFile(approval, before, rewrapped, now))
+            .toEqual(buildProtectedRehearsalFile(approval, before, bindings, now));
+    });
+
+    it("requires a single well-formed Ed25519 public key", () => {
+        const { approval, bindings, now } = rehearsalFixture();
+        const otherAlgorithm = generateKeyPairSync("x25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+        const malformed = bindings.publicKeyPem.replace(/\n[A-Za-z0-9+/=]+\n/, "\nAA==\n");
+        const invalid = [malformed, otherAlgorithm, "unexpected prefix\n" + bindings.publicKeyPem,
+            bindings.publicKeyPem + "unexpected suffix\n",
+            bindings.publicKeyPem + "-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n"];
+        for (const publicKeyPem of invalid) {
+            expect(() => previewProtectedRehearsalApproval(approval.payload.operatorId, { ...bindings, publicKeyPem }, now))
+                .toThrow("distinct test public key");
+        }
+    });
+
     it("binds a drill signature to its separate draft branch in both directions", () => {
         const { approval, before, bindings, now, keys } = rehearsalFixture();
         const drillBindings = { ...bindings, ackDrill: true };
@@ -161,7 +185,7 @@ describe("MB-03 disposable rehearsal package", () => {
         const match = /name: PBOS_PROVIDER_PUBLIC_KEY_SHA256\s+value: ([a-f0-9]{64})/.exec(manifest);
         expect(match).not.toBeNull();
         // Substitute only the candidate's computed fingerprint; all keys and signatures are test fixtures.
-        const fingerprint = vi.spyOn(attestation, "remoteKeyFingerprint").mockReturnValueOnce(match![1]);
+        const fingerprint = vi.spyOn(attestation, "ed25519PublicPemFingerprint").mockReturnValueOnce(match![1]);
         try {
             expect(() => operation === "preview" ? previewProtectedRehearsalApproval("test-operator", bindings, now)
                 : buildProtectedRehearsalFile(approval, before, bindings, now)).toThrow("staging provider");

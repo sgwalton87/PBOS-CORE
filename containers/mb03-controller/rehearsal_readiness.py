@@ -3,9 +3,10 @@ import argparse
 import copy
 import json
 import re
+import time
 from pathlib import Path
 
-from rehearsal_gate import (ATTEMPT_ID, HASH, PROJECT, REGION, REHEARSAL_JOB, STAGING_PROJECT_NUMBER,
+from rehearsal_gate import (ATTEMPT_ID, HASH, PROJECT, REGION, REHEARSAL_JOB, STAGING_PROJECT_NUMBER, MissingRehearsalStdoutMarker,
                             cloud_run_secret_aliases, cloud_run_secret_version, completed_rehearsal_execution,
                             controller_runtime_policy_sha, describe, describe_execution, digest, drill_stdout,
                             evidence_time, exact_count, literal_env, read_evidence_export, read_review_export,
@@ -13,13 +14,15 @@ from rehearsal_gate import (ATTEMPT_ID, HASH, PROJECT, REGION, REHEARSAL_JOB, ST
                             reviewed_playbook_source, storage_bindings)
 from rehearsal_manifest import (ARGS, COMMAND, OPERATOR_MOUNT, REHEARSAL_PINS, REHEARSAL_ROLE, SERVICE_ACCOUNT,
                                 SHARED_MOUNTS, SHARED_SECRET_MOUNTS, STATE_MOUNTS, STAGING_SECRETS, indexed, job_template,
-                                readiness_env, secret_volume)
+                                read_readiness_job, readiness_env, secret_volume)
 from successor_handoff import REHEARSAL_WORKER_IMAGE, h
 from writer_handoff import HandoffError, require
 
 SCHEMA = "pbos.mb03.rehearsal-bindings.v1"
 STATUS = "REHEARSAL_BINDINGS_VERIFIED"
 STORAGE_POLICY = Path(__file__).resolve().parents[2] / "pbos/genesis-state/mb03-storage-routes.json"
+STDOUT_COLLECTION_SECONDS = 50
+STDOUT_RETRY_DELAYS = (2, 4, 8)
 
 
 def readiness_stdout(logs, expected, execution_name, started, completed):
@@ -174,7 +177,8 @@ def readiness_job_binding(job):
 
 
 def collect_readiness_execution(manifest, reviewed_sha, resource, controller_index=None, *,
-                                read_job=describe, read_execution=describe_execution, read_logs=drill_stdout):
+                                read_job=describe, read_execution=describe_execution, read_logs=drill_stdout,
+                                pause=time.sleep, monotonic=time.monotonic):
     """Read the exact completed staging execution and verify its readiness receipt."""
     require(isinstance(reviewed_sha, str) and re.fullmatch(HASH, reviewed_sha) and digest(manifest) == reviewed_sha,
             "Rehearsal manifest does not match the independently reviewed digest")
@@ -187,19 +191,31 @@ def collect_readiness_execution(manifest, reviewed_sha, resource, controller_ind
     binding = readiness_job_binding(before)
     execution = read_execution(execution_name)
     completed_rehearsal_execution(resource, execution)
-    try:
-        logs = read_logs(resource, execution)
-    except HandoffError as exc:
-        raise HandoffError("Cannot read the staging readiness stdout") from exc
-    report = verify_readiness_execution(manifest, reviewed_sha, before, execution, logs, controller_index)
-    require(readiness_job_binding(read_job("jobs", REHEARSAL_JOB)) == binding,
-            "Rehearsal job changed during readiness evidence collection")
-    return report
+    deadline = monotonic() + STDOUT_COLLECTION_SECONDS
+    for retry_delay in (*STDOUT_RETRY_DELAYS, None):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        try:
+            logs = read_logs(resource, execution, timeout=min(25, remaining))
+        except HandoffError as exc:
+            raise HandoffError("Cannot read the staging readiness stdout") from exc
+        try:
+            report = verify_readiness_execution(manifest, reviewed_sha, before, execution, logs, controller_index)
+        except MissingRehearsalStdoutMarker:
+            if retry_delay is None or deadline - monotonic() <= retry_delay:
+                break
+            pause(retry_delay)
+        else:
+            require(readiness_job_binding(read_job("jobs", REHEARSAL_JOB)) == binding,
+                    "Rehearsal job changed during readiness evidence collection")
+            return report
+    raise MissingRehearsalStdoutMarker("Expected exactly one rehearsal stdout marker")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Verify one completed read-only rehearsal from local exports or live staging reads")
-    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--manifest", type=Path, required=True, help="Readiness Job JSON or the complete renderer output")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--job-export", type=Path)
     source.add_argument("--live-execution", help="Full staging rehearsal execution resource to read")
@@ -215,7 +231,7 @@ def main():
         parser.error("--job-export requires --execution-export and --stdout-export")
     try:
         index = read_evidence_export(args.controller_index, 1024 * 1024) if args.controller_index else None
-        manifest = read_review_export(args.manifest)
+        manifest = read_readiness_job(args.manifest)
         if live:
             report = collect_readiness_execution(manifest, args.reviewed_manifest_sha, args.live_execution, index)
         else:

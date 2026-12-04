@@ -25,6 +25,12 @@ packager and prints the Ed25519 SPKI SHA-256 in the manifest's
 reviewer compares that digest with the fingerprint of the public key in the
 specific numbered staging secret version proposed for the rehearsal.
 
+`mb03-rehearsal-neon` is the database connection credential. The rehearsal
+operator public key needs its own secret name and numbered version, separate
+from the mission operator and provider keys already in staging. If the
+dedicated key has not been staged, start with the public PEM from the
+rehearsal custodian. Keep the private PEM in custody.
+
 To bind the fingerprint to that version in the readiness manifest, save the
 provider's metadata with only `name` and `state`. Use the full version resource
 `projects/211508256780/secrets/<name>/versions/<number>` and verify its state is
@@ -254,6 +260,7 @@ The staging read-back recorded these seeds and Neon bindings. Compare the
 current generation and digest with the matching row before preparing each job
 configuration. Both bindings use the isolated database `mb03_rehearsal_clean`
 on branch `br-blue-thunder-arwow6zx`, compute `ep-crimson-hall-arwa9ba2`.
+The reviewed database credential is `mb03-rehearsal-neon` version `1`.
 The observed source-state pin was
 `2f48068fc89fd278cf4f932ac4ea3cd9ec4e9e2990a330cf78d7551b33ccb47d`.
 The record covers fixture setup. [Staging read-back](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7422163249)
@@ -273,10 +280,18 @@ The record covers fixture setup. [Staging read-back](https://github.com/sgwalton
    must both resolve to that UUID's GCS prefixes. Changing the UUID in the
    execution environment leaves the mounted paths on the previous attempt. The
    renderer produces a read-only configuration for `--verify-rehearsal-bindings`.
-   Verify the resulting readiness execution against its manifest before seeking
-   authorization for that attempt. From an authenticated staging session, set
-   `READINESS_EXECUTION` to the full Cloud Run execution resource. The verifier
-   reads the job, execution, and its stdout marker without starting a new run.
+   Keep the complete render output with its `verification.manifestSha256` for
+   review. Cloud Run needs the inner `manifest` Job object. When preparing the
+   provider input for an approved job update, extract that object into its own
+   file with `jq -e '.manifest' "$READINESS_RENDER_OUTPUT" > "$READINESS_JOB"`.
+
+   After the readiness execution completes, set `READINESS_EXECUTION` to its full
+   Cloud Run execution resource and verify it before seeking authorization for
+   that attempt. Pass the complete render output or the extracted Job JSON as
+   `READINESS_MANIFEST` and the independently reviewed manifest digest as
+   `REVIEWED_MANIFEST_SHA`. The verifier reads the job, execution, and stdout
+   marker without starting a new run. Allow up to 50 seconds for the marker
+   to arrive in Cloud Logging after the execution completes.
 
    ```sh
    python3 -B containers/mb03-controller/rehearsal_readiness.py \

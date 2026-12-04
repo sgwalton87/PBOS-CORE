@@ -5,7 +5,7 @@
  * signed file scope, and before/after target contents.  This module joins those
  * values without signing, uploading, or changing any authority.
  */
-import { createHash, createPublicKey } from "node:crypto";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -22,7 +22,7 @@ import { rehearsalDraftBranch, rehearsalDrillBranch, hostedApprovalSigningBytes,
 import storageRoutes from "../genesis-state/mb03-storage-routes.json";
 import { createRemotePlaybookMission, assertPlaybookRemoteTarget, isApprovedPlaybookMissionBranch, isPlaybookRehearsalScope, type PlaybookRemoteTarget } from "../master-builder/playbook-remote-mission";
 import { rehearsalWorker } from "../master-builder/vercel-remote-provider";
-import { remoteKeyFingerprint } from "../master-builder/remote-attestation";
+import { ed25519PublicPemFingerprint } from "../master-builder/remote-attestation";
 import type { Mb03Mission } from "../master-builder/mb03-disposable-mission";
 import { recoveryKeyFingerprint, recoveryPreview, MB03_MISSION_SCOPES, MB03_PLAYBOOK_REPOSITORY, MB03_PLAYBOOK_SOURCE_SHA } from "./mb03-sign-mission";
 
@@ -224,18 +224,18 @@ function buildPackageRequest(missionId: string, branch: string, commit: string, 
 }
 
 function rehearsalPublicKeyFingerprint(publicKeyPem: string): string {
-    if (!publicKeyPem.trimStart().startsWith("-----BEGIN PUBLIC KEY-----")) {
+    let fingerprint: string;
+    try {
+        fingerprint = ed25519PublicPemFingerprint(publicKeyPem);
+    } catch {
         throw new Error("Protected rehearsal package requires a distinct test public key.");
     }
-    const key = createPublicKey(publicKeyPem);
-    const historicalKey = createPublicKey(originalPlanReadyPublicKey(interruptedPlan, ""));
-    const fingerprint = remoteKeyFingerprint(key);
     // This staging key attests workers. It cannot authorize a rehearsal mission.
     if (fingerprint === "e4a807a070776cc37dae41c597a24d88a19c5a5d77feae187d57fec37e83345d") {
         throw new Error("The staging provider key cannot serve as the rehearsal operator key.");
     }
-    if (key.asymmetricKeyType !== "ed25519" || publicKeyPem.trim().replace(/\r\n/g, "\n") !== key.export({ type: "spki", format: "pem" }).toString().trim() ||
-        [recoveryKeyFingerprint, remoteKeyFingerprint(historicalKey)].includes(fingerprint)) {
+    const historicalFingerprint = ed25519PublicPemFingerprint(originalPlanReadyPublicKey(interruptedPlan, ""));
+    if ([recoveryKeyFingerprint, historicalFingerprint].includes(fingerprint)) {
         throw new Error("Protected rehearsal package requires a distinct test public key.");
     }
     return fingerprint;

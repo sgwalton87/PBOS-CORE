@@ -163,6 +163,13 @@ class RehearsalGateTest(unittest.TestCase):
             gate.inspect_draft_ack(resource, read=lambda _: obj, logs=lambda *_: [entry], api=Mock())
         with patch.object(gate, "read_fixture_draft", return_value=(2, proof["draftHead"])):
             self.assertEqual(gate.inspect_draft_ack(resource, read=lambda _: obj, logs=lambda *_: [entry], api=Mock()), proof)
+        numeric_resource = resource.replace(f"projects/{gate.PROJECT}/", f"projects/{gate.STAGING_PROJECT_NUMBER}/", 1)
+        api = Mock()
+        with patch.object(gate, "read_fixture_draft", return_value=(2, proof["draftHead"])) as read_draft:
+            self.assertEqual(gate.inspect_draft_ack(numeric_resource, read=lambda _: obj, logs=lambda *_: [entry], api=api), proof)
+            read_draft.assert_called_once_with(resource, proof["workerEvidenceSha256"], proof["writerBotId"], api, ack_drill=True)
+        with self.assertRaisesRegex(gate.HandoffError, "controller result identity"):
+            gate.draft_ack_proof(numeric_resource, obj, [entry])
 
     def test_ack_drill_rechecks_provider_record_and_candidate_image(self):
         result, obj, entry, proof = self.ack_fixture()
@@ -853,6 +860,11 @@ class RehearsalGateTest(unittest.TestCase):
         identity = (receipt["execution"], receipt["checks"]["workerEdit"]["evidenceSha256"], 123)
         located = gate.inspect_fixture_ci(*identity, github.__getitem__)
         self.assertEqual((located["status"], located["draftHead"], located["ciRunId"]), ("CI_RUN_LOCATED", head, 10))
+        numeric_resource = receipt["execution"].replace(
+            f"projects/{gate.PROJECT}/", f"projects/{gate.STAGING_PROJECT_NUMBER}/", 1)
+        self.assertEqual(gate.inspect_fixture_ci(numeric_resource, *identity[1:], github.__getitem__), located)
+        with self.assertRaisesRegex(gate.HandoffError, "execution or worker evidence mismatch"):
+            gate.verify_github(dict(receipt, execution=numeric_resource), github.__getitem__)
         empty = github | {list_url: {"total_count": 0, "workflow_runs": []}}
         self.assertEqual(gate.inspect_fixture_ci(*identity, empty.__getitem__),
                          {"status": "NO_CI_RUN_VISIBLE", "draftNumber": 1, "draftHead": head,
