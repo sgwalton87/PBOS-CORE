@@ -1,12 +1,14 @@
 """Plan and inspect object-scoped rehearsal IAM without exercising a write."""
 import argparse
+import copy
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 import re
 import subprocess
 
 from rehearsal_gate import (ATTEMPT_ID, JOB, PROJECT, REHEARSAL_JOB, STAGING_PROJECT_NUMBER,
-                            controller_storage_routes, evidence_time, parse_evidence_json)
+                            controller_storage_routes, digest, evidence_time, parse_evidence_json, read_review_export)
 from writer_handoff import HandoffError, require
 
 PRINCIPAL = f"{JOB}@{PROJECT}.iam.gserviceaccount.com"
@@ -64,7 +66,9 @@ def storage_access_plan(attempt, sibling=None):
         other = controller_storage_routes(REHEARSAL_JOB, sibling)
         require((other["bucket"], other["journalBucket"]) == (data, journal), "Rehearsal bucket routing changed")
         other_state = other["statePrefix"] + "/genesis-state.json"
+        other_lock = other_state + ".lock"
         forbidden.extend([(data, other_state, CREATE), (data, other_state, DELETE),
+                          (data, other_lock, CREATE), (data, other_lock, DELETE),
                           (data, other["evidencePrefix"] + "/" + "0" * 64, CREATE),
                           (journal, "pbos-dispatch/rehearsals/" + sibling, CREATE)])
     checks = [{"bucket": bucket, "object": key, "permission": permission, "expected": expected}
@@ -75,6 +79,56 @@ def storage_access_plan(attempt, sibling=None):
             "proposedRolePermissions": {STATE_WRITER: [CREATE, DELETE], OBJECT_CREATOR: [CREATE]},
             "proposedBucketBindings": bindings, "checks": checks,
             "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False}
+
+
+def prepare_bucket_policy(bucket, snapshot, additions):
+    """Retain the provider etag and every existing binding in a review-only policy."""
+    require(isinstance(snapshot, dict) and snapshot.get("kind") == "storage#policy"
+            and snapshot.get("resourceId") == f"projects/_/buckets/{bucket}",
+            f"Expected the Cloud Storage IAM snapshot for {bucket}")
+    etag, version, bindings = snapshot.get("etag"), snapshot.get("version"), snapshot.get("bindings")
+    require(isinstance(etag, str) and bool(etag) and not any(char.isspace() for char in etag)
+            and type(version) is int and version in (1, 3) and isinstance(bindings, list),
+            f"Expected a complete IAM policy with an etag for {bucket}")
+    for binding in bindings:
+        require(isinstance(binding, dict) and isinstance(binding.get("role"), str)
+                and "_withcond_" not in binding["role"] and isinstance(binding.get("members"), list)
+                and all(isinstance(member, str) and member for member in binding["members"]),
+                f"Incomplete IAM binding for {bucket}. Export the version-3 policy")
+        if "condition" in binding:
+            condition = binding["condition"]
+            require(version == 3 and isinstance(condition, dict) and isinstance(condition.get("title"), str)
+                    and isinstance(condition.get("expression"), str) and condition["expression"],
+                    f"Incomplete conditional IAM binding for {bucket}. Export the version-3 policy")
+
+    changes = []
+    for addition in additions:
+        role, title = addition["role"], addition["condition"]["title"]
+        unscoped_members = {*addition["members"], "allUsers", "allAuthenticatedUsers"}
+        require(not any(binding["role"] == role and "condition" not in binding
+                        and unscoped_members.intersection(binding["members"]) for binding in bindings),
+                f"The proposed rehearsal role already has an unconditional grant on {bucket}")
+        existing = [binding for binding in bindings if binding.get("condition", {}).get("title") == title]
+        require(not existing or (len(existing) == 1 and existing[0]["role"] == role
+                and set(existing[0]["members"]) == set(addition["members"])
+                and existing[0]["condition"]["expression"] == addition["condition"]["expression"]),
+                f"The reviewed rehearsal condition conflicts with an existing binding on {bucket}")
+        if not existing:
+            changes.append(addition)
+    policy = copy.deepcopy(snapshot)
+    if changes:
+        policy["version"] = 3
+        policy["bindings"].extend(copy.deepcopy(changes))
+    return {"bucket": bucket, "baselinePolicySha256": digest(snapshot), "proposedPolicySha256": digest(policy),
+            "addedBindings": changes, "policy": policy}
+
+
+def prepare_bucket_policies(plan, data_policy, journal_policy):
+    data, journal = plan["proposedBucketBindings"][0]["bucket"], plan["proposedBucketBindings"][-1]["bucket"]
+    policies = [prepare_bucket_policy(bucket, snapshot,
+        [entry["binding"] for entry in plan["proposedBucketBindings"] if entry["bucket"] == bucket])
+        for bucket, snapshot in ((data, data_policy), (journal, journal_policy))]
+    return {**plan, "status": "REHEARSAL_STORAGE_POLICIES_PREPARED", "proposedPolicies": policies}
 
 
 def read_gcloud(*args):
@@ -127,11 +181,17 @@ def main():
     parser.add_argument("--attempt-nonce", required=True)
     parser.add_argument("--neighbor-attempt-nonce")
     parser.add_argument("--inspect", action="store_true", help="Read bucket metadata and IAM Troubleshooter with gcloud")
+    parser.add_argument("--data-policy", type=Path, help="Version-3 API policy snapshot for the rehearsal data bucket")
+    parser.add_argument("--journal-policy", type=Path, help="Version-3 API policy snapshot for the rehearsal journal bucket")
     args = parser.parse_args()
+    if bool(args.data_policy) != bool(args.journal_policy) or (args.inspect and args.data_policy):
+        parser.error("Supply both local policy snapshots together, separately from --inspect")
     try:
         result = storage_access_plan(args.attempt_nonce, args.neighbor_attempt_nonce)
         if args.inspect:
             result = inspect_storage_access(result)
+        elif args.data_policy:
+            result = prepare_bucket_policies(result, read_review_export(args.data_policy), read_review_export(args.journal_policy))
         print(json.dumps(result, sort_keys=True))
         return int(args.inspect and not result["matchesExpected"])
     except HandoffError as error:

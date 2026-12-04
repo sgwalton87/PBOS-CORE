@@ -16,6 +16,9 @@ from writer_handoff import HandoffError, require
 
 PROVIDER_MOUNT = "/var/run/secrets/mb03/provider"
 PROVIDER_FILE = "/var/lib/pbos-private/provider-private.pem"
+# Dedicated fixture writer bot user ID from the reviewed App setup.
+# https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7426735129
+REHEARSAL_WRITER_BOT_ID = 365019426
 
 
 def prepare_execution_manifest(readiness, reviewed_sha, signed, inputs, *, ack_drill=False):
@@ -23,7 +26,8 @@ def prepare_execution_manifest(readiness, reviewed_sha, signed, inputs, *, ack_d
             "Expected a writer bot ID and two numbered rehearsal credential references")
     require(type(ack_drill) is bool, "Expected an explicit rehearsal mode")
     bot = inputs["writerBotId"]
-    require(type(bot) is int and 0 < bot <= (1 << 53) - 1, "Expected a positive GitHub bot ID")
+    require(type(bot) is int and bot == REHEARSAL_WRITER_BOT_ID,
+            f"Expected the reviewed rehearsal writer GitHub bot user ID ({REHEARSAL_WRITER_BOT_ID})")
     require(set(readiness) == {"apiVersion", "kind", "metadata", "spec"}
             and set(readiness["metadata"]) <= {"name", "namespace", "labels"}
             and set(readiness["metadata"].get("labels", {})) <= {"cloud.googleapis.com/location"},
@@ -117,7 +121,8 @@ def main():
     parser.add_argument("--reviewed-readiness-sha", required=True)
     parser.add_argument("--signed-job", type=Path, required=True)
     parser.add_argument("--inputs", type=Path, required=True,
-                        help="JSON with writerBotId, writerSecret, and vercelSecret. Each secret has name and version.")
+                        help=f"JSON with writerBotId {REHEARSAL_WRITER_BOT_ID}, writerSecret, and vercelSecret. "
+                             "Each secret has name and version.")
     parser.add_argument("--ack-drill", action="store_true")
     args = parser.parse_args()
     try:

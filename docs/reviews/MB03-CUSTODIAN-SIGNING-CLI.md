@@ -313,8 +313,11 @@ The record covers fixture setup. [Staging read-back](https://github.com/sgwalton
    window, so create it when the run is ready for custody.
 
 Prepare the executable Job for review from the matching readiness render and
-signed controller export. The inputs file contains `writerBotId` as a number
-and `writerSecret` and `vercelSecret` as objects with `name` and numbered
+signed controller export. Use the verified fixture bot user ID `365019426` for
+both `writerBotId` and `WRITER_BOT_ID` in the commands below. The App ID and
+installation ID identify different records. [Fixture writer setup](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7426735129)
+
+Set `writerSecret` and `vercelSecret` to objects with `name` and numbered
 `version` strings. The renderer takes only references and emits a manifest
 digest for review. It preserves the existing read-only mounts, fixture UUID,
 controller identity, and task policy, and fills in the execution-only bindings.
@@ -367,15 +370,35 @@ drill's `evidence/` prefix and its exact journal reservation. The custodian
 supplies `state/mission.json` separately. The runtime retains read access to
 the fixture mounts and metadata access to the journal bucket. [GCS overwrite permissions](https://docs.cloud.google.com/storage/docs/json_api/v1/objects/insert) · [Bucket IAM conditions](https://docs.cloud.google.com/storage/docs/access-control/iam#conditions)
 
-For read-back from an authenticated staging session, add `--inspect`. The
-command reads both buckets' metadata and checks IAM allow and deny policies
-using the runtime service account as the principal. Each object check supplies
-its name and type as condition context. A bucket-level create denial alone
-cannot answer an object-name condition. The report includes expected allows
-and denials for the two attempts. The command exits nonzero for mismatches or
-inconclusive evidence. Review data-bucket retention and object holds before
-using the state writer. Journal absence stays an independent read on the exact
-reservation. Save the actual write for the separately approved rehearsal.
+From the authenticated staging session, save the raw JSON API
+`buckets.getIamPolicy` response for each bucket named in `proposedBucketBindings`.
+Request `optionsRequestedPolicyVersion=3` so existing conditions are included.
+Set `REHEARSAL_DATA_POLICY` and `REHEARSAL_JOURNAL_POLICY` to those two local
+files. [Cloud Storage IAM policy API](https://docs.cloud.google.com/storage/docs/json_api/v1/buckets/getIamPolicy)
+
+```sh
+python3 -B containers/mb03-controller/rehearsal_storage_access.py \
+  --attempt-nonce d9ca1596-d6ec-4c70-b1be-de6f0861bdd6 \
+  --neighbor-attempt-nonce fe459ed7-a16f-408f-b870-64db012dd8f0 \
+  --data-policy "$REHEARSAL_DATA_POLICY" --journal-policy "$REHEARSAL_JOURNAL_POLICY"
+```
+
+Each report entry under `proposedPolicies` preserves the bucket's existing
+bindings and etag in `policy`. Match the proposed role permissions to the
+staging custom roles, and skip entries with an empty `addedBindings`. If an
+etag changes, get fresh snapshots and review the new proposals. [Cloud Storage policy update API](https://docs.cloud.google.com/storage/docs/json_api/v1/buckets/setIamPolicy)
+
+For read-back from an authenticated staging session, run the plan command
+with `--inspect` in place of the policy files. This tests effective access for
+the runtime service account using both buckets' metadata and IAM allow and deny
+policies. Each object check supplies its name and type as condition context.
+A bucket-level create denial alone cannot answer an object-name condition.
+The report includes expected allows and denials for the two attempts, including
+denials for creating and deleting the neighboring attempt's lock. The command
+exits nonzero for mismatches or inconclusive evidence. Review data-bucket
+retention and object holds before using the state writer. Journal absence stays
+an independent read on the exact reservation. Save the actual write for the
+separately approved rehearsal.
 [Policy Troubleshooter](https://docs.cloud.google.com/policy-intelligence/docs/troubleshoot-access)
 
 ## Independent rehearsal draft acknowledgment evidence
