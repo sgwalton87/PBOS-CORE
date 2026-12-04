@@ -1,4 +1,4 @@
-"""One protected staging broker revision, using the observed generation-1 precondition."""
+"""One protected staging broker revision, using a pinned serving baseline."""
 import argparse
 import copy
 import hashlib
@@ -7,6 +7,7 @@ import json
 import runpy
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 NAME = "pbos-mb03-model-broker"
@@ -20,6 +21,28 @@ IMAGE = PACKAGE + "@sha256:5c4e8b2092cf7cc26e431a0311bd213c0629c78bd5b6cf03d8242
 INDEX = HERE.parents[1] / "infra/mb03/model-broker-c5cb905.index.json"
 readiness = runpy.run_path(str(HERE / "verify-existing-readiness.py"))
 BASE_SPEC = "9a23064b9224578dea9d6eb65d66a041a8272a0c26b8c325a634954b04ea361b"
+
+
+class BrokerTransition(NamedTuple):
+    generation: int
+    previous_revision: str
+    previous_runtime_image: str
+    spec_sha256: str
+    candidate_image: str
+    index: Path
+    current_upstream_version: str
+
+
+INITIAL = BrokerTransition(1, PREVIOUS, OLD, BASE_SPEC, IMAGE, INDEX, "2")
+STREAM_REFRESH = BrokerTransition(
+    generation=2,
+    previous_revision=NAME + "-00002-n5l",
+    previous_runtime_image=PACKAGE + "@sha256:607de14a8322795645fb7391c68cec6927409c92a53e9ddde35d50d7ef2cf1b6",
+    spec_sha256="c436b27a142b6f53285fe57d8c8e782de5856d6dfad963d56fe73c3c00dd1621",
+    candidate_image=PACKAGE + "@sha256:cf53c61988453e21fce7373f7710b23d16a5a18aaef3d045933ef2ba4990055a",
+    index=HERE.parents[1] / "infra/mb03/model-broker-2dbe969.index.json",
+    current_upstream_version="3",
+)
 
 
 def require(ok, message):
@@ -42,10 +65,10 @@ def check_ready(service, generation):
     return name
 
 
-def manifest(service):
-    require(check_ready(service, 1) == PREVIOUS, "Unexpected serving baseline")
+def manifest(service, transition=INITIAL):
+    require(check_ready(service, transition.generation) == transition.previous_revision, "Unexpected serving baseline")
     encoded = json.dumps(service["spec"], sort_keys=True, separators=(",", ":")).encode()
-    require(hashlib.sha256(encoded).hexdigest() == BASE_SPEC, "Generation-1 service specification drift")
+    require(hashlib.sha256(encoded).hexdigest() == transition.spec_sha256, "Broker service specification drift")
     result = {k: copy.deepcopy(service[k]) for k in ("apiVersion", "kind", "spec")}
     meta = service["metadata"]
     # Carry the original resourceVersion through preview and the single write.
@@ -58,9 +81,9 @@ def manifest(service):
     result["metadata"]["annotations"] = {k: v for k, v in meta["annotations"].items() if k not in ignored}
     spec = result["spec"]["template"]["spec"]
     container, = spec["containers"]
-    container["image"] = IMAGE
+    container["image"] = transition.candidate_image
     upstream, = [v["secret"] for v in spec["volumes"] if v["secret"]["secretName"] == "mb03-model-upstream-api-key"]
-    require(upstream["items"] == [{"key": "2", "path": "key"}], "Unexpected upstream mount")
+    require(upstream["items"] == [{"key": transition.current_upstream_version, "path": "key"}], "Unexpected upstream mount")
     upstream["items"][0]["key"] = "3"
     return result
 
@@ -72,19 +95,20 @@ def check_settings(service, expected):
     require(service["metadata"]["labels"] == expected["metadata"]["labels"], "Changed service labels")
 
 
-def rollout(request, apply=False, pause=time.sleep):
+def rollout(request, apply=False, pause=time.sleep, *, transition=INITIAL):
     # Verify the index bytes and unique runtime child before any write.
-    runtime_image = readiness["execution_image"](IMAGE, INDEX)
+    target_generation = transition.generation + 1
+    runtime_image = readiness["execution_image"](transition.candidate_image, transition.index)
     original = request("GET", SERVICE)
-    candidate = manifest(original)
-    prior = request("GET", BASE + "/revisions/" + PREVIOUS)
-    require(prior["status"]["imageDigest"] == OLD, "Serving rollback digest changed")
+    candidate = manifest(original, transition)
+    prior = request("GET", BASE + "/revisions/" + transition.previous_revision)
+    require(prior["status"]["imageDigest"] == transition.previous_runtime_image, "Serving rollback digest changed")
     preview = request("PUT", SERVICE + "?dryRun=all", candidate)
     check_settings(preview, candidate)
     require(request("GET", SERVICE)["metadata"]["resourceVersion"] == candidate["metadata"]["resourceVersion"],
             "Service changed during server preview")
     if not apply:
-        return {"serverPreview": "passed", "baseline": PREVIOUS, "candidate": IMAGE, "upstreamVersion": 3}
+        return {"serverPreview": "passed", "baseline": transition.previous_revision, "candidate": transition.candidate_image, "upstreamVersion": 3}
     try:
         request("PUT", SERVICE, candidate)
     except (OSError, http.client.HTTPException, json.JSONDecodeError):
@@ -93,12 +117,12 @@ def rollout(request, apply=False, pause=time.sleep):
     for _ in range(60):
         current = request("GET", SERVICE)
         generation = str(current["metadata"]["generation"])
-        require(current["metadata"]["uid"] == UID and generation in ("1", "2"), "Concurrent broker change")
-        if generation == "2" and str(current["status"].get("observedGeneration")) == "2":
+        require(current["metadata"]["uid"] == UID and generation in (str(transition.generation), str(target_generation)), "Concurrent broker change")
+        if generation == str(target_generation) and str(current["status"].get("observedGeneration")) == generation:
             ready = [c["status"] for c in current["status"]["conditions"] if c["type"] == "Ready"]
             if ready in (["True"], ["False"]):
-                name = check_ready(current, 2)
-                require(name != PREVIOUS, "Old revision is still serving")
+                name = check_ready(current, target_generation)
+                require(name != transition.previous_revision, "Old revision is still serving")
                 check_settings(current, candidate)
                 revision = request("GET", BASE + "/revisions/" + name)
                 require(revision["metadata"]["name"] == name and revision["status"]["imageDigest"] == runtime_image
@@ -114,7 +138,8 @@ def rollout(request, apply=False, pause=time.sleep):
                             for k in ("env", "volumeMounts")), "Serving revision identity, environment or mounts differ")
                 require(all(actual["containers"][0].get(k, []) == expected["containers"][0].get(k, [])
                             for k in ("command", "args")), "Serving revision command or arguments differ")
-                return {"generation": 2, "servingRevision": name, "percent": 100, "image": IMAGE,
+                return {"generation": target_generation, "servingRevision": name, "percent": 100,
+                        "image": transition.candidate_image,
                         "servingImage": runtime_image, "upstreamVersion": 3}
         pause(4)
     raise ValueError("Rollout unconfirmed. Reconcile the existing service before further action.")
@@ -123,6 +148,7 @@ def rollout(request, apply=False, pause=time.sleep):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--stream-refresh", action="store_true", help="Use the reviewed generation-2 image-only transition")
     args = parser.parse_args()
     cloud = readiness["cloud_request"]
-    print(json.dumps(rollout(cloud, args.apply), indent=2))
+    print(json.dumps(rollout(cloud, args.apply, transition=STREAM_REFRESH if args.stream_refresh else INITIAL), indent=2))
