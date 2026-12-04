@@ -26,7 +26,7 @@ class RehearsalGateTest(unittest.TestCase):
             "seedStateSha256": "a" * 64,
             "expiresAt": "2026-12-04T00:00:00Z", "checks": {
                 name: {"execution": run, "evidenceSha256": "b" * 64} for name in gate.CHECKS},
-            "draftHead": "a" * 40, "checkoutSha": "a" * 40, "draftCount": 1, "changedFileCount": 1,
+            "draftNumber": 1, "writerBotId": 123, "draftHead": "a" * 40, "checkoutSha": "a" * 40, "draftCount": 1, "changedFileCount": 1,
             "lostAcknowledgmentEvidenceSha256": "b" * 64, "differences": [], "plannedDeployment": self.pins}
         contract = dict.fromkeys(gate.PATH_PINS, "fixture")
         contract["upstreamVersion"] = "3"
@@ -78,7 +78,9 @@ class RehearsalGateTest(unittest.TestCase):
         archive = json.dumps({"retainUntil": "2027-03-02T23:59:00.000Z", "value": {
             "schema": "pbos.mb03.hosted-remote-worker.v1", "binding": binding}},
             sort_keys=True, separators=(",", ":")).encode()
-        result.update(schema="pbos.mb03.disposable-rehearsal-result.v1", status="REHEARSAL_DRAFT_PUBLISHED",
+        result.update(writerBotId=123, draft={"url": f"https://github.com/{gate.FIXTURE_REPO}/pull/1", "number": 1,
+                      "headSha": receipt["draftHead"], "baseSha": gate.FIXTURE_BASE, "branch": gate.FIXTURE_BRANCH, "fileOperation": "modified"},
+                      schema="pbos.mb03.disposable-rehearsal-result.v1", status="REHEARSAL_DRAFT_PUBLISHED",
                       stopReason="INDEPENDENT_VERIFICATION_REQUIRED", missionExecutionAuthorized=False, certificationGranted=False,
                       checkpointSha256="c" * 64, workerEvidenceSha256=hashlib.sha256(archive).hexdigest(),
                       modelBindingSha256=gate.digest(binding))
@@ -86,7 +88,7 @@ class RehearsalGateTest(unittest.TestCase):
             ("PBOS_MISSION_EXECUTION_APPROVED", "false"), ("PBOS_REHEARSAL_EXECUTION_APPROVED", "true"),
             ("PBOS_REHEARSAL_STORAGE_ID", result["attemptNonce"]), ("PBOS_PLAYBOOK_SOURCE_SHA", source),
             ("PBOS_REHEARSAL_STATE_SHA256", receipt["seedStateSha256"]),
-            ("PBOS_WORKER_ID", worker_id))]
+            ("PBOS_WORKER_ID", worker_id), ("PBOS_PROVIDER_AUTHORITY_ID", binding["authorityId"]), ("PBOS_REHEARSAL_WRITER_BOT_ID", "123"))]
         env.extend(self.ephemeral_env())
         task = {"maxRetries": 0, "containers": [{"args": [gate.REHEARSAL_CONTROLLER_MODE], "env": env}]}
         execution = {"kind": "Execution",
@@ -110,6 +112,28 @@ class RehearsalGateTest(unittest.TestCase):
         review = {"id": 12, "user": {"id": author}, "issue_url": gate.ISSUE,
                   "body": body or "Independently verified MB-03 rehearsal PASS " + gate.digest(receipt)}
         gate.check({"receipt": receipt, "reviewComment": 12}, review, pins or self.pins, self.now)
+
+    def test_controller_publication_and_executed_bot_must_match_the_reviewed_draft(self):
+        result, execution, archive, logs, revision = self.broker_exports()
+        for changes in ({"url": "https://github.com/sgwalton87/playbook-platform/pull/1"}, {"number": True},
+                        {"baseSha": "1" * 40}, {"headSha": gate.FIXTURE_BASE}, {"branch": "main"},
+                        {"fileOperation": "added"}):
+            with self.subTest(changes=changes), patch.dict(result["draft"], changes), self.assertRaises(gate.HandoffError):
+                gate.prepare_broker_stream_proof(result, execution, archive, logs, revision)
+        for bot in (124, True, 2**53):
+            with self.subTest(bot=bot), patch.dict(result, writerBotId=bot), self.assertRaises(gate.HandoffError):
+                gate.prepare_broker_stream_proof(result, execution, archive, logs, revision)
+        env = execution["spec"]["template"]["spec"]["containers"][0]["env"]
+        authority, = [entry for entry in env if entry["name"] == "PBOS_PROVIDER_AUTHORITY_ID"]
+        with patch.dict(authority, value="unrelated-provider"), self.assertRaisesRegex(gate.HandoffError, "authority"):
+            gate.prepare_broker_stream_proof(result, execution, archive, logs, revision)
+        for changes in ({"writerBotId": 124}, {"draftNumber": 2}, {"draftNumber": True},
+                        {"draftHead": "b" * 40, "checkoutSha": "b" * 40}):
+            with self.subTest(changes=changes), patch.dict(self.receipt, changes), self.assertRaises(gate.HandoffError):
+                self.verify(self.receipt)
+        with patch.dict(result["draft"], creationAcknowledgment="RECOVERED_BY_READ_BACK"):
+            proof = gate.prepare_broker_stream_proof(result, execution, archive, logs, revision)
+            self.assertEqual(proof["publication"], {"writerBotId": 123, "draftNumber": 1, "draftHead": self.receipt["draftHead"]})
 
     def test_derive_actual_dispatch_arguments_for_each_custodian(self):
         args = ["./node_modules/.bin/tsx", "pbos/tools/mb03-protected-playbook-codex.ts", "--recover-plan-ready"]
@@ -838,9 +862,13 @@ class RehearsalGateTest(unittest.TestCase):
         source = "b2c2259d67f30ca068f32cd1889542991f294e42"
         receipt["plannedDeployment"]["playbookSource"] = source
         source_env = {"name": "PBOS_PLAYBOOK_SOURCE_SHA", "value": source}
+        container["env"].append({"name": "PBOS_REHEARSAL_WRITER_BOT_ID", "value": "123"})
+        container["env"].append({"name": "PBOS_PROVIDER_AUTHORITY_ID", "value": "reviewed-authority"})
         container["env"].append(source_env)
         gate.verify_execution(receipt, lookup)
         lookup.assert_called_once_with("pbos-mb03-playbook-rehearsal-abc")
+        with patch.dict(receipt, writerBotId=124), self.assertRaisesRegex(gate.HandoffError, "writer"):
+            gate.verify_execution(receipt, lookup)
         for label, field, malformed in (("jobUid", "executionJobUid", ""), ("jobGeneration", "executionJobGeneration", "0")):
             with (self.subTest(label=label), patch.dict(labels, {"run.googleapis.com/" + label: malformed}),
                   patch.dict(receipt, {field: malformed}), self.assertRaisesRegex(gate.HandoffError, "UID or generation")):
