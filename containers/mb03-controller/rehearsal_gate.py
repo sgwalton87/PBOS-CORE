@@ -634,6 +634,10 @@ def describe_execution(name):
         raise HandoffError(f"Cannot read disposable Cloud Run execution {name}") from None
 
 
+def exact_count(value, expected):
+    return (type(value) is int and value == expected) or (isinstance(value, str) and value == str(expected))
+
+
 def completed_rehearsal_execution(execution, obj):
     require_disposable_execution(execution)
     resource = execution.split("/")
@@ -644,9 +648,9 @@ def completed_rehearsal_execution(execution, obj):
             and labels["cloud.googleapis.com/location"] == REGION and labels["run.googleapis.com/job"] == job_name
             and isinstance(meta.get("uid"), str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", meta["uid"]),
             "Disposable execution resource or UID mismatch")
-    require(int(spec["taskCount"]) == 1 and int(spec["parallelism"]) == 1
-            and int(status.get("succeededCount", 0)) == 1 and int(spec["template"]["spec"]["maxRetries"]) == 0
-            and not any(int(status.get(k, 0)) for k in ("failedCount", "cancelledCount", "retriedCount"))
+    require(exact_count(spec.get("taskCount"), 1) and exact_count(spec.get("parallelism"), 1)
+            and exact_count(status.get("succeededCount"), 1) and exact_count(spec["template"]["spec"].get("maxRetries"), 0)
+            and all(exact_count(status.get(k, 0), 0) for k in ("failedCount", "cancelledCount", "retriedCount"))
             and [c["status"] for c in status["conditions"] if c["type"] == "Completed"] == ["True"]
             and evidence_time(status["startTime"]) <= evidence_time(status["completionTime"]),
             "Disposable execution did not complete once")

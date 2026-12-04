@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from rehearsal_gate import (ATTEMPT_ID, HASH, PROJECT, REGION, REHEARSAL_JOB, STAGING_PROJECT_NUMBER,
-                            cloud_run_secret_aliases, completed_rehearsal_execution, digest, evidence_time,
+                            cloud_run_secret_aliases, completed_rehearsal_execution, digest, evidence_time, exact_count,
                             literal_env, read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source)
 from rehearsal_manifest import ARGS, COMMAND, REHEARSAL_ROLE, SERVICE_ACCOUNT
 from successor_handoff import h
@@ -58,8 +58,8 @@ def verify_readiness_execution(manifest, reviewed_sha, job, execution, logs, con
     planned, = planned_task["containers"]
     require(manifest["kind"] == "Job" and manifest["metadata"]["name"] == REHEARSAL_JOB
             and planned["command"] == COMMAND and planned["args"] == [*ARGS, "--verify-rehearsal-bindings"]
-            and planned_task["serviceAccountName"] == SERVICE_ACCOUNT and int(expected["taskCount"]) == 1
-            and int(expected["parallelism"]) == 1 and int(planned_task["maxRetries"]) == 0
+            and planned_task["serviceAccountName"] == SERVICE_ACCOUNT and exact_count(expected.get("taskCount"), 1)
+            and exact_count(expected.get("parallelism"), 1) and exact_count(planned_task.get("maxRetries"), 0)
             and all(literal_env(planned, name) == "false" for name in
                     ("PBOS_MISSION_EXECUTION_APPROVED", "PBOS_REHEARSAL_EXECUTION_APPROVED")),
             "Reviewed manifest does not describe the one-task read-only rehearsal")
@@ -72,7 +72,7 @@ def verify_readiness_execution(manifest, reviewed_sha, job, execution, logs, con
             and [c["status"] for c in status["conditions"] if c["type"] == "Ready"] == ["True"],
             "Observed rehearsal job is missing, unready or outside staging")
     effective = h.promotion["effective_spec"]
-    require(effective(job["spec"]) == effective(manifest["spec"])
+    require(digest(effective(job["spec"])) == digest(effective(manifest["spec"]))
             and cloud_run_secret_aliases(job) == cloud_run_secret_aliases(manifest),
             "Observed rehearsal job differs from the reviewed manifest")
     execution_meta = execution["metadata"]
@@ -92,7 +92,7 @@ def verify_readiness_execution(manifest, reviewed_sha, job, execution, logs, con
                 h.readiness["common"]["execution_image_from_index"](planned["image"], controller_index),
                 "Executed readiness image differs from the reviewed image")
         executed["image"] = planned["image"]
-    require(actual_task == planned_task and cloud_run_secret_aliases(execution) == cloud_run_secret_aliases(manifest),
+    require(digest(actual_task) == digest(planned_task) and cloud_run_secret_aliases(execution) == cloud_run_secret_aliases(manifest),
             "Executed rehearsal task differs from the reviewed manifest")
 
     nonce = literal_env(planned, "PBOS_REHEARSAL_STORAGE_ID")
