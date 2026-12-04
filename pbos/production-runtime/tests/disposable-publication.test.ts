@@ -1,6 +1,8 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { rehearsalCheckpointMissionId, type HostedExecutionLease } from "../hosted-approved-mission";
+import { rehearsalDraftAckDrill } from "../rehearsal-draft-ack-drill";
+import { runProtectedMb03PlaybookCodex } from "../../tools/mb03-protected-playbook-codex";
 import { GitHubAppPlaybookPrApi } from "../github-app-playbook-pr-api";
 import { rehearsalBase, rehearsalRepository } from "../fenced-playbook-pr-executor";
 
@@ -164,6 +166,42 @@ describe("isolated Mission 001 publication", () => {
         await expect(runWithFixtureLeases(grant(), until(), lease, async () => true,
             context, checkpoint, archive, "publish", advancedBase)).rejects.toThrow(/main advanced/);
         expect(writes).toEqual(["POST /repos/" + rehearsalRepository + "/git/refs", "POST /graphql"]);
+    });
+
+    it.each(["accepted", "missing request ID", "no original response", "wrong original head"] as const)(
+        "retains evidence only for a matched GitHub create and real publisher read-back: %s", async outcome => {
+            const {request, writes} = provider(outcome === "no original response");
+            const {context, checkpoint, archive} = workerResult();
+            const github: typeof fetch = async (url, init) => {
+                const response = await request(url, init);
+                if (init?.method !== "POST" || !String(url).endsWith("/pulls")) return response;
+                if (outcome === "wrong original head") {
+                    const pr = await response.json() as {head: {sha: string}};
+                    pr.head.sha = "e".repeat(40);
+                    return Response.json(pr, {status: 201, headers: {"x-github-request-id": "TEST:123"}});
+                }
+                if (outcome === "accepted") response.headers.set("x-github-request-id", "TEST:123");
+                return response;
+            };
+            const drill = rehearsalDraftAckDrill(github, context.writerBotId);
+            const draft = await runWithFixtureLeases(grant(), until(), lease, async () => true,
+                context, checkpoint, archive, "publish", drill.transport);
+            if (outcome === "accepted") {
+                expect(drill.evidence(draft)).toEqual({createAttempts: 1, withheld: {number: 7, head, requestId: "TEST:123"}, recovered: draft});
+                await expect(drill.transport("https://api.github.com/repos/" + rehearsalRepository + "/pulls",
+                    {method: "POST"})).rejects.toThrow("second draft");
+                expect(() => drill.evidence(draft)).toThrow();
+            } else {
+                expect(() => drill.evidence(draft)).toThrow();
+            }
+            expect(writes.filter(w => w.endsWith("/pulls"))).toHaveLength(1);
+        });
+
+    it("refuses the drill on the signed mission, recovery and read-only paths before contacting a provider", async () => {
+        for (const mode of [false, "terminal-successor", "recover-plan-ready", "verify-rehearsal-bindings", true] as const) {
+            await expect(runProtectedMb03PlaybookCodex({PBOS_REHEARSAL_DRAFT_ACK_DRILL: "withhold-one-create-response"}, mode))
+                .rejects.toThrow("requires the disposable rehearsal");
+        }
     });
 
     it("returns the acknowledged draft and reads back the same head without a second write", async () => {

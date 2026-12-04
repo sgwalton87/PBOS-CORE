@@ -479,6 +479,39 @@ def require_single_log_payload(entry):
             "Cloud Logging entry has multiple payload fields")
 
 
+def rehearsal_stdout_marker(logs, schema, status, execution_name, started, completed):
+    require(isinstance(logs, list) and len(logs) <= 1000, "Unexpected rehearsal log export")
+    markers = []
+    for entry in logs:
+        require(isinstance(entry, dict), "Malformed rehearsal log entry")
+        require_single_log_payload(entry)
+        payload = entry.get("jsonPayload")
+        if payload is None and isinstance(entry.get("textPayload"), str):
+            try:
+                payload = parse_evidence_json(entry["textPayload"])
+            except json.JSONDecodeError:
+                continue
+        if isinstance(payload, dict) and (payload.get("schema") == schema or payload.get("status") == status):
+            markers.append((entry, payload))
+    require(len(markers) == 1, "Expected exactly one rehearsal stdout marker")
+    entry, payload = markers[0]
+    resource, labels = entry.get("resource", {}), entry.get("labels", {})
+    require(resource.get("type") == "cloud_run_job" and all(resource.get("labels", {}).get(k) == v for k, v in
+            {"job_name": REHEARSAL_JOB, "location": REGION, "project_id": PROJECT}.items()) and
+            entry.get("logName") == f"projects/{PROJECT}/logs/run.googleapis.com%2Fstdout",
+            "Rehearsal marker does not come from staging job stdout")
+    for name, value in (("execution_name", execution_name), ("task_index", "0"), ("task_attempt", "0")):
+        actual = [labels[key] for key in (name, "run.googleapis.com/" + name) if key in labels]
+        require(actual and all(item == value for item in actual), "Rehearsal marker does not match the executed task")
+    timestamp = entry.get("timestamp")
+    require(evidence_time(started) <= evidence_time(timestamp) <= evidence_time(completed),
+            "Rehearsal marker is outside the Cloud Run execution window")
+    log_id = entry.get("insertId")
+    require(isinstance(log_id, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", log_id),
+            "Rehearsal marker has no valid Cloud Logging identifier")
+    return entry, payload
+
+
 def require_executed_writer(bot, container):
     require(type(bot) is int and 0 < bot < 2**53 and literal_env(container, "PBOS_REHEARSAL_WRITER_BOT_ID") == str(bot),
             "Rehearsal writer bot ID differs from the executed configuration")
@@ -730,8 +763,10 @@ def check(packet, review, current, now):
     for name, evidence in receipt["checks"].items():
         require(evidence["execution"] == execution and re.fullmatch(HASH, evidence["evidenceSha256"]),
                 f"Missing or unrelated rehearsal evidence for {name}")
-    require(re.fullmatch(HASH, receipt["lostAcknowledgmentEvidenceSha256"]),
-            "Missing separate publication reconciliation evidence")
+    ack = receipt.get("lostAcknowledgmentProof")
+    require(isinstance(ack, dict) and digest(ack) == receipt.get("lostAcknowledgmentEvidenceSha256"),
+            "Missing or changed lost acknowledgment drill proof")
+    require_disposable_execution(ack.get("execution"))
     require(exact_integer(receipt["draftCount"], 1) and exact_integer(receipt["changedFileCount"], 1) and
             re.fullmatch(r"[a-f0-9]{40}", receipt["draftHead"]) and receipt["checkoutSha"] == receipt["draftHead"],
             "Exact draft, changed file, or checked-out commit mismatch")
@@ -826,6 +861,20 @@ def require_rehearsal_execution_mode(container, nonce):
             "Disposable execution carries Mission 001 execution authority")
 
 
+def check_controller_image(container, expected, index):
+    require(re.fullmatch(r"us-west1-docker\.pkg\.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:[0-9a-f]{64}", expected),
+            "Unpinned staging rehearsal controller image")
+    if container["image"] != expected:
+        require(isinstance(index, str) and 0 < len(index) <= 1024 * 1024,
+                "Missing reviewed registry index for executed controller image")
+        try:
+            resolver = runpy.run_path(str(Path(__file__).with_name("verify-existing-readiness.py")))["execution_image_from_index"]
+            child = resolver(expected, base64.b64decode(index, validate=True))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise HandoffError("Executed controller image index is invalid or differs from its pin") from exc
+        require(container["image"] == child, "Executed controller image differs from verified Linux image")
+
+
 def verify_execution(receipt, read=describe_execution):
     # check() has already bound this full resource to the independently reviewed packet.
     execution = receipt["execution"]
@@ -864,18 +913,7 @@ def verify_execution(receipt, read=describe_execution):
             digest({"command": container["command"], "args": args}) == contract["controllerEntrypoint"],
             "Executed controller command or arguments changed")
     expected = contract["controllerImage"]
-    require(re.fullmatch(r"us-west1-docker\.pkg\.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:[0-9a-f]{64}", expected),
-            "Unpinned staging rehearsal controller image")
-    if container["image"] != expected:
-        index = receipt.get("controllerIndexBase64")
-        require(isinstance(index, str) and 0 < len(index) <= 1024 * 1024,
-                "Missing reviewed registry index for executed controller image")
-        try:
-            resolver = runpy.run_path(str(Path(__file__).with_name("verify-existing-readiness.py")))["execution_image_from_index"]
-            child = resolver(expected, base64.b64decode(index, validate=True))
-        except (ValueError, KeyError, TypeError) as exc:
-            raise HandoffError("Executed controller image index is invalid or differs from its pin") from exc
-        require(container["image"] == child, "Executed controller image differs from verified Linux image")
+    check_controller_image(container, expected, receipt.get("controllerIndexBase64"))
     require_rehearsal_execution_mode(container, receipt.get("attemptNonce"))
     require(literal_env(container, "PBOS_REHEARSAL_STATE_SHA256") == receipt["seedStateSha256"],
             "Executed rehearsal seed state digest differs from the reviewed receipt")
@@ -1042,6 +1080,89 @@ def verify_github(receipt, api=gh_json):
     require(read_fixture_draft(*identity, api) == published, "Disposable draft changed during CI verification")
 
 
+def drill_stdout(execution, obj):
+    require_disposable_execution(execution)
+    name = execution.rsplit("/", 1)[-1]
+    started, completed = completed_rehearsal_execution(execution, obj)
+    query = (f'timestamp >= "{started}" AND timestamp <= "{completed}" AND resource.type="cloud_run_job" AND resource.labels.job_name="{REHEARSAL_JOB}" '
+             f'AND resource.labels.location="{REGION}" AND labels."run.googleapis.com/execution_name"="{name}" '
+             f'AND logName="projects/{PROJECT}/logs/run.googleapis.com%2Fstdout"')
+    try:
+        return parse_evidence_json(subprocess.check_output(["gcloud", "logging", "read", query,
+            "--project=" + PROJECT, "--order=asc", "--limit=1001", "--format=json"],
+            timeout=25, stderr=subprocess.DEVNULL))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise HandoffError("Cannot read the staging draft acknowledgment drill stdout") from None
+
+
+def draft_ack_proof(resource, obj, logs):
+    """Derive the public drill record from the executed job and its stdout."""
+    started, completed = completed_rehearsal_execution(resource, obj)
+    name = resource.rsplit("/", 1)[-1]
+    entry, result = rehearsal_stdout_marker(logs, "pbos.mb03.disposable-rehearsal-result.v1",
+                                          "REHEARSAL_DRAFT_PUBLISHED", name, started, completed)
+    require(evidence_time(started) <= evidence_time(result.get("executionStartedAt")) <= evidence_time(entry["timestamp"])
+            and result.get("schema") == "pbos.mb03.disposable-rehearsal-result.v1"
+            and result.get("execution") == resource and result.get("status") == "REHEARSAL_DRAFT_PUBLISHED"
+            and result.get("stopReason") == "INDEPENDENT_VERIFICATION_REQUIRED"
+            and result.get("certificationGranted") is False and result.get("missionExecutionAuthorized") is False,
+            "Draft acknowledgment controller result identity, status or time mismatch")
+    container, = obj["spec"]["template"]["spec"]["containers"]
+    require_rehearsal_execution_mode(container, result.get("attemptNonce"))
+    require(literal_env(container, "PBOS_REHEARSAL_DRAFT_ACK_DRILL") == "withhold-one-create-response",
+            "Executed configuration did not enable the acknowledgment drill")
+    publication = controller_publication(result, container)
+    trial = result.get("draftAckDrill")
+    require(isinstance(trial, dict) and exact_integer(trial.get("createAttempts"), 1)
+            and digest(trial.get("recovered")) == digest(result["draft"])
+            and result["draft"].get("creationAcknowledgment") == "RECOVERED_BY_READ_BACK",
+            "Missing single-create read-back in acknowledgment drill")
+    original = trial.get("withheld")
+    require(isinstance(original, dict) and exact_integer(original.get("number"), publication["draftNumber"])
+            and original.get("head") == publication["draftHead"] and isinstance(original.get("requestId"), str)
+            and re.fullmatch(r"[A-Za-z0-9:-]{1,128}", original["requestId"])
+            and isinstance(result.get("workerEvidenceSha256"), str) and re.fullmatch(HASH, result["workerEvidenceSha256"]),
+            "Withheld GitHub create response differs from the recovered draft")
+    return {**publication, "execution": resource, "executionUid": obj["metadata"]["uid"], "attemptNonce": result["attemptNonce"],
+            "controllerImage": container["image"], "workerEvidenceSha256": result["workerEvidenceSha256"],
+            "createRequestId": original["requestId"], "logInsertId": entry["insertId"], "executionCompletedAt": completed}
+
+
+def inspect_draft_ack(resource, *, read=describe_execution, logs=drill_stdout, api=gh_json):
+    require_disposable_execution(resource)
+    obj = read(resource.rsplit("/", 1)[-1])
+    proof = draft_ack_proof(resource, obj, logs(resource, obj))
+    number, head = read_fixture_draft(resource, proof["workerEvidenceSha256"], proof["writerBotId"], api)
+    require((number, head) == (proof["draftNumber"], proof["draftHead"]),
+            "Independent GitHub inventory differs from the recovered draft")
+    return proof
+
+
+def verify_ack_drill(receipt):
+    saved = receipt["lostAcknowledgmentProof"]
+    resource = saved["execution"]
+    # GitHub inventory was captured during independent review. A historical drill's
+    # draft may subsequently close. Re-read the immutable execution and original stdout.
+    obj = describe_execution(resource.rsplit("/", 1)[-1])
+    actual = draft_ack_proof(resource, obj, drill_stdout(resource, obj))
+    require(digest(actual) == receipt["lostAcknowledgmentEvidenceSha256"]
+            and evidence_time(actual["executionCompletedAt"]) <= evidence_time(receipt["verifiedAt"]),
+            "Reviewed acknowledgment drill differs from Cloud Run evidence")
+    container, = obj["spec"]["template"]["spec"]["containers"]
+    contract = receipt["observedContract"]
+    task = obj["spec"]["template"]["spec"]
+    require(task["serviceAccountName"] == contract["controllerIdentity"]
+            and digest({"command": container["command"], "args": container["args"]}) == contract["controllerEntrypoint"],
+            "Acknowledgment drill controller identity or command differs from the reviewed rehearsal")
+    if resource.split("/locations/")[-1] == receipt["execution"].split("/locations/")[-1]:
+        require(actual["executionUid"] == receipt["executionUid"] and actual["attemptNonce"] == receipt["attemptNonce"]
+                and exact_integer(actual["writerBotId"], receipt["writerBotId"])
+                and exact_integer(actual["draftNumber"], receipt["draftNumber"]) and actual["draftHead"] == receipt["draftHead"]
+                and actual["workerEvidenceSha256"] == receipt["checks"]["workerEdit"]["evidenceSha256"],
+                "Acknowledgment drill and full-chain receipt disagree about the same execution")
+    check_controller_image(container, contract["controllerImage"], receipt.get("controllerIndexBase64"))
+
+
 def require_passing_rehearsal(controller_mode):
     try:
         packet = load_packet()
@@ -1051,6 +1172,7 @@ def require_passing_rehearsal(controller_mode):
         check(packet, gh_json(review_path), deployment(controller_mode), Decimal(time.time_ns()).scaleb(-9))
         verify_execution(packet["receipt"])
         verify_github(packet["receipt"])
+        verify_ack_drill(packet["receipt"])
         check_credential_controls(packet["receipt"]["plannedDeployment"], packet["receipt"]["secretVersionRetirementProof"]["versions"])
         # Recheck both the serving pins and the reviewer’s decision after the provider queries.
         current = deployment(controller_mode)
@@ -1080,6 +1202,8 @@ if __name__ == "__main__":
     inspect.add_argument("--execution", required=True)
     inspect.add_argument("--worker-sha256", required=True)
     inspect.add_argument("--writer-bot-id", required=True, type=int)
+    ack = commands.add_parser("inspect-draft-ack", help="Read an existing disposable loss drill from Cloud Run and GitHub")
+    ack.add_argument("--execution", required=True)
     storage = commands.add_parser("inspect-storage", help="Compare deployed GCS mounts and journal before running a rehearsal")
     storage.add_argument("--job", required=True)
     controls = commands.add_parser("inspect-broker-credentials", help="Check the deployed staging broker credential version states without reading payloads")
@@ -1107,7 +1231,11 @@ if __name__ == "__main__":
     retirement.add_argument("--secret-version-exports", type=Path, required=True)
     args = parser.parse_args()
     try:
-        if args.operation == "inspect-storage":
+        if args.operation == "inspect-draft-ack":
+            proof = inspect_draft_ack(args.execution)
+            print(json.dumps({"lostAcknowledgmentProof": proof, "lostAcknowledgmentEvidenceSha256": digest(proof),
+                              "independentReviewRequired": True}))
+        elif args.operation == "inspect-storage":
             print(json.dumps(inspect_deployed_storage(args.job)))
         elif args.operation == "inspect-broker-credentials":
             pins = deployment("--" + args.controller_mode)

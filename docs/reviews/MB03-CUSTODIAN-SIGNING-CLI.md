@@ -245,3 +245,35 @@ controller and the executed rehearsal. The archive digest must match the worker
 edit check, and all three records must describe one Sandbox within the execution
 window. Independent review of the complete receipt and credential retirement
 are still required.
+
+## Independent rehearsal draft acknowledgment evidence
+
+In a separately approved disposable publication drill, the reviewed execution
+configuration can set `PBOS_REHEARSAL_DRAFT_ACK_DRILL=withhold-one-create-response`.
+The normal rehearsal leaves this field unset. The signed mission and read-only
+bindings modes reject it. The same publisher, writer identity, worker output
+and leases apply. The drill lets one real draft create reach GitHub, records
+the request ID and draft identity from its HTTP 201, and withholds that reply
+from the publisher. PBOS must find the exact draft by reading GitHub. A
+second create attempt invalidates the drill before it reaches GitHub.
+
+Approve the drill while the disposable publication slot is empty. If the
+authorized rehearsal also exercises the drill, its one draft can supply both
+sets of evidence. Collecting and verifying the drill record is read-only.
+An already published ordinary draft cannot retrospectively prove a lost reply.
+
+Once the authorized test has finished, use its full Cloud Run execution resource
+to collect the evidence from staging stdout and GitHub.
+
+```sh
+python3 -B containers/mb03-controller/rehearsal_gate.py inspect-draft-ack \
+  --execution "$DRILL_EXECUTION"
+```
+
+The command checks the private repository, all-state PR inventory, writer,
+base, head and exact one-file tree. Copy both returned evidence fields into
+the rehearsal receipt for independent review. Immediately before signing, the
+gate re-reads the executed configuration and stdout, matches the proof to the
+reviewed digest, and checks the candidate controller image, identity and command.
+A missing or expired provider record keeps the gate closed. The reader needs
+access to the disposable job, its stdout and the disposable repository.
