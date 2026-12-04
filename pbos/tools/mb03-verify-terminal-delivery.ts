@@ -7,7 +7,7 @@ import { join } from "node:path";
 import historical from "../../infra/mb03/mission-001-terminal-review.json";
 import reviewed from "../../infra/mb03/mission-001-continuation-review.json";
 import { GitHubDisposableProposalReader } from "../master-builder/independent-disposable-verifier";
-import { evidenceDigest, evidenceJson, evidenceSha256, remoteKeyFingerprint } from "../master-builder/remote-attestation";
+import { ed25519PublicPemFingerprint, evidenceDigest, evidenceJson, evidenceSha256 } from "../master-builder/remote-attestation";
 import { verifyProvision, verifyRemoteReturn, verifyRemoteDisposal } from "../master-builder/trusted-remote-worker";
 import type { RemoteWorkerBinding, RemoteProvision, RemoteReturn, RemoteDisposal } from "../master-builder/trusted-remote-worker";
 import type { SignedRemoteEvidence } from "../master-builder/remote-attestation";
@@ -152,12 +152,12 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
     const profile = vercelIsolationProfile({image: d.laterBoot.image, sourceSha: d.originalSource, teamId: d.laterBoot.teamId,
         projectId: d.laterBoot.projectId, codexBinaryDigest: "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
         model: "gpt-4.1-mini", playbook: target}, "https://mb03-model-ingress.playbookseriesinc.org");
-    const key = createPublicKey(cloud("secrets", "versions", "access", "1", "--secret=mb03-provider-public-key"));
+    const providerPem = cloud("secrets", "versions", "access", "1", "--secret=mb03-provider-public-key").toString("utf8");
     const operator = readFileSync(join(__dirname, "../../docs/reviews/mb03-staging-signer-rotation-20261130/public.pem"), "utf8");
-    assert.equal(remoteKeyFingerprint(key), "e4a807a070776cc37dae41c597a24d88a19c5a5d77feae187d57fec37e83345d");
-    assert.equal(remoteKeyFingerprint(createPublicKey(operator)), "44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a");
+    assert.equal(ed25519PublicPemFingerprint(providerPem), "e4a807a070776cc37dae41c597a24d88a19c5a5d77feae187d57fec37e83345d");
+    assert.equal(ed25519PublicPemFingerprint(operator), "44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a");
     const cleanup = verifySuccessorWorkerEvidence(archive(result.workerEvidenceSha256), result.nonce, operator,
-        {providerId: "vercel-pbos-canary", authorityId: "mb03-provider-e4a807a070776cc3", publicKey: key, isolationProfile: profile},
+        {providerId: "vercel-pbos-canary", authorityId: "mb03-provider-e4a807a070776cc3", publicKey: createPublicKey(providerPem), isolationProfile: profile},
         createRemotePlaybookMission(d.originalSource, "vercel-pbos-canary-01", "mb03-stage4-synthetic-20261125", result.nonce, target),
         Date.parse(job.status.startTime), Date.parse(job.status.completionTime), expectedDigest);
     const policy = {baseRef: "main", workflowId: 327448423, workflowPath: ".github/workflows/ci.yml",
