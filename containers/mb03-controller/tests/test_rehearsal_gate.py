@@ -57,12 +57,21 @@ class RehearsalGateTest(unittest.TestCase):
         self.receipt["lostAcknowledgmentEvidenceSha256"] = gate.digest(proof)
         self.now = gate.timestamp("2026-12-03T01:00:00Z")
 
-    def ephemeral_env(self):
+    def test_live_cloud_run_exports_reject_duplicate_fields(self):
+        for read, args in ((gate.describe, ("jobs", gate.REHEARSAL_JOB)),
+                           (gate.describe_execution, (gate.REHEARSAL_JOB + "-abc",))):
+            with self.subTest(read=read.__name__), patch.object(
+                    gate.subprocess, "check_output", return_value=b'{"status":{"failedCount":1,"failedCount":0}}'), \
+                    self.assertRaisesRegex(gate.HandoffError, "Duplicate JSON field"):
+                read(*args)
+
+    def ephemeral_env(self, *, drill=False):
+        prefix = "fixture-drill" if drill else "fixture-rehearsal"
         return [
             {"name": "PBOS_REHEARSAL_WRITER_GRANT_JSON", "valueFrom": {
-                "secretKeyRef": {"name": "fixture-rehearsal-writer", "key": "4"}}},
+                "secretKeyRef": {"name": prefix + "-writer", "key": "4"}}},
             {"name": "PBOS_VERCEL_SANDBOX_TOKEN", "valueFrom": {
-                "secretKeyRef": {"name": "fixture-rehearsal-vercel", "key": "2"}}},
+                "secretKeyRef": {"name": prefix + "-vercel", "key": "2"}}},
         ]
 
     def clean_neon_env(self):
@@ -123,6 +132,8 @@ class RehearsalGateTest(unittest.TestCase):
         container["command"] = ["fixture-entry"]
         obj["spec"]["template"]["spec"]["serviceAccountName"] = "fixture-identity"
         container["image"] = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:" + "c" * 64
+        container["env"] = [entry for entry in container["env"] if entry["name"] not in gate.EPHEMERAL_CREDENTIAL_ENV]
+        container["env"].extend(self.ephemeral_env(drill=True))
         container["env"].append({"name": "PBOS_REHEARSAL_DRAFT_ACK_DRILL", "value": "withhold-one-create-response"})
         result["draft"]["creationAcknowledgment"] = "RECOVERED_BY_READ_BACK"
         result["draftAckDrill"] = {"createAttempts": 1, "recovered": dict(result["draft"]),
@@ -170,7 +181,14 @@ class RehearsalGateTest(unittest.TestCase):
         receipt["observedContract"].update(controllerImage=proof["controllerImage"], controllerIdentity=task["serviceAccountName"],
             controllerEntrypoint=gate.digest({"command": container["command"], "args": container["args"]}))
         with patch.object(gate, "describe_execution", return_value=obj), patch.object(gate, "drill_stdout", return_value=[entry]):
-            gate.verify_ack_drill(receipt)
+            self.assertEqual(gate.verify_ack_drill(receipt), {
+                "PBOS_REHEARSAL_WRITER_GRANT_JSON": "projects/211508256780/secrets/fixture-drill-writer/versions/4",
+                "PBOS_VERCEL_SANDBOX_TOKEN": "projects/211508256780/secrets/fixture-drill-vercel/versions/2",
+            })
+            writer = next(entry for entry in container["env"] if entry["name"] == "PBOS_REHEARSAL_WRITER_GRANT_JSON")
+            with patch.dict(writer["valueFrom"]["secretKeyRef"], key="latest"), self.assertRaisesRegex(
+                    gate.HandoffError, "numbered secret reference"):
+                gate.verify_ack_drill(receipt)
             with patch.dict(task, timeoutSeconds="900"), self.assertRaisesRegex(gate.HandoffError, "runtime policy"):
                 gate.verify_ack_drill(receipt)
             with patch.dict(obj["metadata"]["annotations"], {"run.googleapis.com/vpc-access-egress": "all-traffic"}), \
@@ -905,7 +923,8 @@ class RehearsalGateTest(unittest.TestCase):
         with patch.object(gate, "load_packet", return_value=packet), \
                 patch.object(gate, "gh_json", side_effect=[review, dict(review, body="Withdrawn")]), \
                 patch.object(gate, "deployment", return_value=self.pins), patch.object(gate.time, "time_ns", return_value=int(self.now) * 10**9), \
-                patch.object(gate, "verify_execution"), patch.object(gate, "verify_ack_drill"), patch.object(gate, "verify_github"), patch.object(gate, "check_credential_controls"), \
+                patch.object(gate, "verify_execution"), patch.object(gate, "verify_ack_drill", return_value={}), \
+                patch.object(gate, "verify_github"), patch.object(gate, "check_credential_controls"), \
                 self.assertRaisesRegex(gate.HandoffError, "Independent review"):
             gate.require_passing_rehearsal("--terminal-successor")
 
@@ -915,15 +934,21 @@ class RehearsalGateTest(unittest.TestCase):
         review = {"id": 12, "user": {"id": gate.REVIEWER}, "issue_url": gate.ISSUE,
                   "body": "Independently verified MB-03 rehearsal PASS " + gate.digest(self.receipt)}
         prefix = "projects/" + gate.STAGING_PROJECT_NUMBER + "/secrets/"
-        upstream, admin, writer, sandbox = [prefix + suffix for suffix in (
+        upstream, admin, writer, sandbox, drill_writer, drill_sandbox = [prefix + suffix for suffix in (
             "mb03-model-upstream-api-key/versions/3", gate.BROKER_ADMIN_SECRET + "/versions/1",
-            "fixture-rehearsal-writer/versions/4", "fixture-rehearsal-vercel/versions/2")]
-        good = {upstream: "ENABLED", admin: "ENABLED", writer: "DISABLED", sandbox: "DESTROYED"}
-        for target, changed, reason in (
+            "fixture-rehearsal-writer/versions/4", "fixture-rehearsal-vercel/versions/2",
+            "fixture-drill-writer/versions/4", "fixture-drill-vercel/versions/2")]
+        good = {upstream: "ENABLED", admin: "ENABLED", writer: "DISABLED", sandbox: "DESTROYED",
+                drill_writer: "DISABLED", drill_sandbox: "DESTROYED"}
+        changes = (
                 (writer, "ENABLED", "fixture-rehearsal-writer"), (upstream, "DISABLED", "mb03-model-upstream"),
                 (admin, "DESTROYED", gate.BROKER_ADMIN_SECRET), (sandbox, "DISABLED", "fixture-rehearsal-vercel"),
                 (upstream, "swap", "identity"), (writer, "unavailable", "unavailable"),
-                (writer, "DESTROYED", None), (writer, "DISABLED", None)):
+                (writer, "DESTROYED", None), (writer, "DISABLED", None),
+                (drill_writer, "ENABLED", "fixture-drill-writer"), (drill_sandbox, "ENABLED", "fixture-drill-vercel"),
+                (drill_writer, "DESTROYED", None), (drill_sandbox, "DISABLED", None))
+        credentials = dict(zip(gate.EPHEMERAL_CREDENTIAL_ENV, (drill_writer, drill_sandbox)))
+        for target, changed, reason in changes:
             current = dict(good)
             def metadata(argv, **kwargs):
                 self.assertEqual(argv[:4], ["gcloud", "secrets", "versions", "describe"])
@@ -938,7 +963,8 @@ class RehearsalGateTest(unittest.TestCase):
                                    "state": "ENABLED" if state == "swap" else state}).encode()
             with self.subTest(target=target, changed=changed), patch.object(gate, "load_packet", return_value=packet), \
                     patch.object(gate, "gh_json", return_value=review), patch.object(gate, "deployment", return_value=self.pins), \
-                    patch.object(gate.time, "time_ns", return_value=int(self.now) * 10**9), patch.object(gate, "verify_execution"), patch.object(gate, "verify_ack_drill"), \
+                    patch.object(gate.time, "time_ns", return_value=int(self.now) * 10**9), patch.object(gate, "verify_execution"), \
+                    patch.object(gate, "verify_ack_drill", return_value=credentials), \
                     patch.object(gate, "verify_github", side_effect=lambda _: current.update({target: changed})), \
                     patch.object(gate.subprocess, "check_output", side_effect=metadata) as reads:
                 if reason:
@@ -946,7 +972,16 @@ class RehearsalGateTest(unittest.TestCase):
                         gate.require_passing_rehearsal("--terminal-successor")
                 else:
                     gate.require_passing_rehearsal("--terminal-successor")
-                    self.assertEqual(reads.call_count, 4)
+                    self.assertEqual(reads.call_count, 6)
+        for shared in (writer, upstream):
+            with self.subTest(shared=shared), patch.object(gate, "load_packet", return_value=packet), \
+                    patch.object(gate, "gh_json", return_value=review), patch.object(gate, "deployment", return_value=self.pins), \
+                    patch.object(gate.time, "time_ns", return_value=int(self.now) * 10**9), patch.object(gate, "verify_execution"), \
+                    patch.object(gate, "verify_ack_drill", return_value=credentials | {"PBOS_REHEARSAL_WRITER_GRANT_JSON": shared}), \
+                    patch.object(gate, "verify_github"), patch.object(gate.subprocess, "check_output") as reads, \
+                    self.assertRaisesRegex(gate.HandoffError, "Conflicting rehearsal credential version"):
+                gate.require_passing_rehearsal("--terminal-successor")
+            reads.assert_not_called()
 
     def test_pin_change_during_github_readback_blocks_signature(self):
         packet = {"receipt": self.receipt, "reviewComment": 12}
@@ -959,7 +994,9 @@ class RehearsalGateTest(unittest.TestCase):
 
         with patch.object(gate, "load_packet", return_value=packet), patch.object(gate, "gh_json", return_value=review), \
                 patch.object(gate, "deployment", side_effect=lambda mode: dict(current)), patch.object(gate.time, "time_ns", return_value=int(self.now) * 10**9), \
-                patch.object(gate, "check_credential_controls"), patch.object(gate, "verify_execution"), patch.object(gate, "verify_ack_drill"), patch.object(gate, "verify_github", side_effect=read_github), self.assertRaisesRegex(gate.HandoffError, "jobGeneration"):
+                patch.object(gate, "check_credential_controls"), patch.object(gate, "verify_execution"), \
+                patch.object(gate, "verify_ack_drill", return_value={}), patch.object(gate, "verify_github", side_effect=read_github), \
+                self.assertRaisesRegex(gate.HandoffError, "jobGeneration"):
             gate.require_passing_rehearsal("--terminal-successor")
 
     def test_execution_readback_binds_attempt_runtime_and_pinned_child_image(self):

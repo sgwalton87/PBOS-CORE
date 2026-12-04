@@ -273,8 +273,19 @@ The record covers fixture setup. [Staging read-back](https://github.com/sgwalton
    must both resolve to that UUID's GCS prefixes. Changing the UUID in the
    execution environment leaves the mounted paths on the previous attempt. The
    renderer produces a read-only configuration for `--verify-rehearsal-bindings`.
-   Verify the resulting readiness execution against its manifest with
-   `rehearsal_readiness.py` before seeking authorization for that attempt.
+   Verify the resulting readiness execution against its manifest before seeking
+   authorization for that attempt. From an authenticated staging session, set
+   `READINESS_EXECUTION` to the full Cloud Run execution resource. The verifier
+   reads the job, execution, and its stdout marker without starting a new run.
+
+   ```sh
+   python3 -B containers/mb03-controller/rehearsal_readiness.py \
+     --manifest "$READINESS_MANIFEST" --reviewed-manifest-sha "$REVIEWED_MANIFEST_SHA" \
+     --live-execution "$READINESS_EXECUTION" --controller-index "$CONTROLLER_INDEX"
+   ```
+
+   With local copies of the same provider records, use `--job-export`,
+   `--execution-export`, and `--stdout-export` in place of `--live-execution`.
 3. Verify that the fixture branch is available and has no prior PRs in any
    state. Review the one-shot execution configuration and planned credential
    references before custody issues short-lived test credentials and signs the
@@ -339,8 +350,11 @@ separate execution and draft. Obtain independent review of the complete receipt.
 Before signing, the gate re-reads the executed configuration and original drill
 stdout. It checks the drill's controller image, identity, command, and exact
 runtime policy against the reviewed staging pins and verifies its UUID-specific
-state and evidence mounts and rehearsal journal routing. The reader needs
-access to the disposable job, its stdout, and the disposable repository.
+state and evidence mounts and rehearsal journal routing. The gate reads the
+exact numbered versions of both attempts' temporary credentials in Secret
+Manager and requires them to be disabled or destroyed. The reader needs
+access to the disposable job, its stdout, the disposable repository, and
+secret-version metadata.
 
 ### Independent rehearsal shutdown evidence
 

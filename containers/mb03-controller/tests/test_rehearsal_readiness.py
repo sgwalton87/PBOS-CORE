@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 CONTROLLER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CONTROLLER))
@@ -17,7 +17,7 @@ class RehearsalReadinessTest(unittest.TestCase):
     def setUp(self):
         nonce = "964d9946-79c8-4185-bbdf-3594d0a735b5"
         source = "b2c2259d67f30ca068f32cd1889542991f294e42"
-        worker = "vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker@sha256:" + "b" * 64
+        worker = gate.REHEARSAL_WORKER_IMAGE
         self.name = gate.REHEARSAL_JOB + "-read1"
         self.index = json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": [{
             "platform": {"os": "linux", "architecture": "amd64"}, "digest": "sha256:" + "c" * 64,
@@ -25,16 +25,39 @@ class RehearsalReadinessTest(unittest.TestCase):
         repository = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:"
         self.child = repository + "c" * 64
         image = repository + hashlib.sha256(self.index).hexdigest()
-        env = {"PBOS_REHEARSAL_STORAGE_ID": nonce, "PBOS_STATE_NAMESPACE": "mb03-rehearsal-" + nonce,
+        snapshot = "f" * 64
+        env = {**gate.REHEARSAL_PINS, "PBOS_REHEARSAL_STORAGE_ID": nonce, "PBOS_STATE_NAMESPACE": "mb03-rehearsal-" + nonce,
                "PBOS_REHEARSAL_STATE_SHA256": "e" * 64, "PBOS_EXPECTED_NEON_ROLE": gate.REHEARSAL_ROLE,
                "PBOS_EXPECTED_NEON_DATABASE": "mb03_rehearsal_clean", "PBOS_EXPECTED_NEON_BRANCH": "br-rehearsal-fixture",
                "PBOS_EXPECTED_NEON_HOST": "ep-clean-pooler.neon.tech", "PBOS_PLAYBOOK_SOURCE_SHA": source,
                "PBOS_PLAYBOOK_IMAGE": worker, "PBOS_MISSION_EXECUTION_APPROVED": "false",
-               "PBOS_REHEARSAL_EXECUTION_APPROVED": "false"}
+               "PBOS_REHEARSAL_EXECUTION_APPROVED": "false", "PBOS_DISPOSABLE_AUTHORITY_ID": "a1a47f86-0498-41c8-b91b-ef4afaf325fa",
+               "PBOS_DISPATCH_JOURNAL_BUCKET": "pbos-genesis-staging-mb03-rehearsal-journal", "PBOS_EXPECTED_STATE_SET_SHA256": snapshot,
+               "PBOS_PPS_MANIFEST_SHA256": "d" * 64, "PBOS_APPROVAL_PUBLIC_KEY_SHA256": "a" * 64,
+               "PBOS_PROVIDER_PUBLIC_KEY_SHA256": "b" * 64}
+        database = {"name": "PBOS_DATABASE_URL", "valueFrom": {"secretKeyRef": {"name": "mb03-rehearsal-neon", "key": "1"}}}
+        mounts, volumes = [], []
+        fixture_bucket = "pbos-genesis-staging-mb03-rehearsal"
+        for name, path, bucket, prefix in (
+                ("execution-state", "/var/lib/pbos-missions", fixture_bucket, f"rehearsals/{nonce}/state"),
+                ("evidence-state", "/var/lib/pbos-evidence", fixture_bucket, f"rehearsals/{nonce}/evidence"),
+                ("observation-state", "/var/lib/pbos-observation", "pbos-genesis-staging-mb03-observation-state", f"mb03-admission/{snapshot}"),
+                ("pps-canon", "/var/run/pbos-canon", "pbos-genesis-staging-mb03-pps", "PPS")):
+            mounts.append({"name": name, "mountPath": path})
+            volumes.append({"name": name, "csi": {"driver": "gcsfuse.run.googleapis.com", "readOnly": True,
+                            "volumeAttributes": {"bucketName": bucket,
+                                                 "mountOptions": f"only-dir={prefix},uid=1000,gid=1000,file-mode=0400,dir-mode=0500"}}})
+        for name, path, secret, file in (
+                ("observation-key", "observation", "mb03-observation-seal-key", "key"),
+                ("provider-public-key", "provider-public", "mb03-provider-public-key", "public.pem"),
+                ("operator-public-key", "operator", "mb03-rehearsal-operator-public-key", "public.pem")):
+            mounts.append({"name": name, "mountPath": f"/var/run/secrets/mb03/{path}", "readOnly": True})
+            volumes.append({"name": name, "secret": {"secretName": secret, "items": [{"key": "1", "path": file}]}})
         task = {"serviceAccountName": gate.SERVICE_ACCOUNT, "maxRetries": 0, "timeoutSeconds": "600",
                 "containers": [{"image": image, "command": gate.COMMAND, "args": [*gate.ARGS, "--verify-rehearsal-bindings"],
-                                "env": [{"name": k, "value": v} for k, v in env.items()]}],
-                "volumes": [{"name": "state", "csi": {"readOnly": True}}]}
+                                "resources": {"limits": {"cpu": "1000m", "memory": "512Mi"}},
+                                "env": [{"name": k, "value": v} for k, v in env.items()] + [database],
+                                "volumeMounts": mounts}], "volumes": volumes}
         template = {"parallelism": 1, "taskCount": 1, "template": {"spec": task}}
         region = {"cloud.googleapis.com/location": gate.REGION}
         self.runtime = {"run.googleapis.com/execution-environment": "gen2"}
@@ -79,6 +102,36 @@ class RehearsalReadinessTest(unittest.TestCase):
         self.assertTrue(result["independentReviewRequired"])
         with patch.dict(self.entry, jsonPayload=None, textPayload=json.dumps(self.receipt)):
             self.assertEqual(self.verify(), result)
+
+    def review_matching_task_change(self, change):
+        for job in (self.manifest, self.job):
+            change(job["spec"]["template"]["spec"]["template"]["spec"])
+        change(self.executable_task)
+        self.sha = gate.digest(self.manifest)
+
+    def test_rejects_floating_controller_image_even_in_matching_reviewed_exports(self):
+        self.review_matching_task_change(lambda task: task["containers"][0].update(image="example.invalid/controller:latest"))
+        with self.assertRaisesRegex(gate.HandoffError, "Unpinned staging readiness controller image"):
+            self.verify()
+
+    def test_rejects_injected_execution_credential_even_in_matching_reviewed_exports(self):
+        credential = {"name": "PBOS_REHEARSAL_WRITER_GRANT_JSON", "valueFrom": {"secretKeyRef": {"name": "fixture-writer", "key": "1"}}}
+        self.review_matching_task_change(lambda task: task["containers"][0]["env"].append(credential))
+        with self.assertRaisesRegex(gate.HandoffError, "Unexpected readiness environment or credential reference"):
+            self.verify()
+
+    def test_rejects_writable_or_ambiguous_storage_even_in_matching_reviewed_exports(self):
+        for change, error in (
+                (lambda task: task["volumes"][0]["csi"].update(readOnly=False), "read-only GCS mounts"),
+                (lambda task: task["containers"][0]["volumeMounts"][1].update(name="execution-state"), "separate fixture and shared mounts"),
+                (lambda task: task["containers"][0]["volumeMounts"][0].update(subPath="redirect"), "writable or redirected"),
+                (lambda task: task["volumes"][0]["csi"]["volumeAttributes"].update(bucketName="another-rehearsal-bucket"),
+                 "storage routes differ")):
+            with self.subTest(error=error):
+                self.setUp()
+                self.review_matching_task_change(change)
+                with self.assertRaisesRegex(gate.HandoffError, error):
+                    self.verify()
 
     def test_requires_matching_cloud_run_lifecycle_times(self):
         latest = self.job["status"]["latestCreatedExecution"]
@@ -205,6 +258,77 @@ class RehearsalReadinessTest(unittest.TestCase):
             result = subprocess.run([*command, "--controller-index", str(index)], env={"PATH": directory, "PYTHONDONTWRITEBYTECODE": "1"},
                                     check=True, capture_output=True, text=True, timeout=10)
         self.assertEqual(json.loads(result.stdout), self.verify())
+
+    def test_live_collection_cli_reads_only_the_pinned_job_execution_and_stdout(self):
+        job = ["gcloud", "run", "jobs", "describe", gate.REHEARSAL_JOB,
+               "--project", gate.PROJECT, "--region", gate.REGION, "--format=json"]
+        execution = [*job[:3], "executions", "describe", self.name, *job[5:]]
+        expected_report = self.verify()
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "manifest.json"
+            manifest.write_text(json.dumps(self.manifest), encoding="utf-8")
+            index = Path(directory) / "image.index"
+            index.write_bytes(self.index)
+            argv = ["rehearsal_readiness.py", "--manifest", str(manifest), "--controller-index", str(index),
+                    "--reviewed-manifest-sha", self.sha, "--live-execution", self.receipt["execution"]]
+            with patch.object(sys, "argv", argv), patch("builtins.print") as output, patch(
+                    "rehearsal_gate.subprocess.check_output", side_effect=[
+                        json.dumps(obj).encode() for obj in (self.job, self.execution, [self.entry], self.job)
+                    ]) as reads:
+                gate.main()
+        self.assertEqual(json.loads(output.call_args.args[0]), expected_report)
+        first, second, log, last = [call.args[0] for call in reads.call_args_list]
+        self.assertEqual((first, second, last), (job, execution, job))
+        self.assertEqual(log[:3], ["gcloud", "logging", "read"])
+        self.assertIn(f'labels."run.googleapis.com/execution_name"="{self.name}"', log[3])
+        self.assertIn(f'logName="projects/{gate.PROJECT}/logs/run.googleapis.com%2Fstdout"', log[3])
+        self.assertEqual(log[4:], ["--project=" + gate.PROJECT, "--order=asc", "--limit=1001", "--format=json"])
+
+    def test_live_collection_refuses_bad_local_approval_or_scope_before_provider_reads(self):
+        original = self.receipt["execution"]
+        readers = {name: Mock(side_effect=AssertionError("Unexpected provider read"))
+                   for name in ("read_job", "read_execution", "read_logs")}
+        for sha, resource in (("0" * 64, original), (self.sha, self.name),
+                              (self.sha, original.replace(gate.PROJECT, "other-project")),
+                              (self.sha, original.replace(gate.REHEARSAL_JOB, "pbos-mb03-playbook-codex"))):
+            with self.subTest(sha=sha, resource=resource), self.assertRaises(gate.HandoffError):
+                gate.collect_readiness_execution(self.manifest, sha, resource, self.index, **readers)
+        for reader in readers.values():
+            reader.assert_not_called()
+        readers["read_job"] = Mock(return_value=self.job)
+        with self.assertRaisesRegex(gate.HandoffError, "latest successful"):
+            gate.collect_readiness_execution(self.manifest, self.sha, original.replace(self.name, gate.REHEARSAL_JOB + "-other"),
+                                             self.index, **readers)
+        readers["read_job"].assert_called_once_with("jobs", gate.REHEARSAL_JOB)
+        readers["read_execution"].assert_not_called()
+        readers["read_logs"].assert_not_called()
+
+    def test_live_collection_refuses_job_drift_after_reading_the_receipt(self):
+        for fields, key, value in (
+                (("metadata",), "uid", "replaced-job"),
+                (("metadata",), "generation", 4),
+                (("spec", "template", "spec", "template", "spec"), "timeoutSeconds", "601"),
+                (("status",), "executionCount", 9),
+                (("status", "latestCreatedExecution"), "name", gate.REHEARSAL_JOB + "-other")):
+            after = copy.deepcopy(self.job)
+            target = after
+            for field in fields:
+                target = target[field]
+            target[key] = value
+            with self.subTest(key=key), self.assertRaisesRegex(gate.HandoffError, "changed during"):
+                gate.collect_readiness_execution(self.manifest, self.sha, self.receipt["execution"], self.index,
+                    read_job=Mock(side_effect=[self.job, after]), read_execution=Mock(return_value=self.execution),
+                    read_logs=Mock(return_value=[self.entry]))
+
+    def test_readiness_cli_does_not_mix_live_and_local_exports(self):
+        base = ["rehearsal_readiness.py", "--manifest", "manifest.json", "--reviewed-manifest-sha", self.sha]
+        live = ["--live-execution", self.receipt["execution"]]
+        for args in ([*live, "--job-export", "job.json"], [*live, "--execution-export", "execution.json"],
+                     [*live, "--stdout-export", "stdout.json"], ["--job-export", "job.json"]):
+            with self.subTest(args=args), patch.object(sys, "argv", [*base, *args]), patch.object(
+                    sys, "stderr"), self.assertRaises(SystemExit) as held:
+                gate.main()
+            self.assertEqual(held.exception.code, 2)
 
 
 if __name__ == "__main__":
