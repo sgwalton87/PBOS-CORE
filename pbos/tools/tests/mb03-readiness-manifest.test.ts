@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 
 const job = readFileSync(resolve("job.mb03-readiness.yaml"), "utf8");
 const workflow = readFileSync(resolve(".github/workflows/mb03-playbook-controller-image.yml"), "utf8");
+const publisherStepTimeoutMs = 10_000;
 const smoke = readFileSync(resolve("containers/mb03-controller/staging-smoke.sh"), "utf8");
 const template = readFileSync(resolve("infra/mb03/job.secret-staging-preflight.template.yaml"), "utf8");
 
@@ -96,7 +97,7 @@ describe("MB-03 readiness is a non-executing, secret-staged Cloud Run job", () =
             ].join("\n"));
             const env = {
                 PATH: dir + ":/usr/bin:/bin", HOME: dir, RUNNER_TEMP: dir, GITHUB_REF: "refs/heads/main",
-                GITHUB_SHA: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+                GITHUB_SHA: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", timeout: publisherStepTimeoutMs }).trim(),
                 GITHUB_ENV: resolve(dir, "env"), GITHUB_STEP_SUMMARY: resolve(dir, "summary"), PINNED: ""
             };
             writeFileSync(env.GITHUB_ENV, "");
@@ -104,13 +105,13 @@ describe("MB-03 readiness is a non-executing, secret-staged Cloud Run job", () =
             const blocks = [...publisher.matchAll(/^        run: \|\n((?:          [^\n]*\n|\n)+)/gm)];
             expect(blocks.length).toBeGreaterThan(0);
             for (const [, script] of blocks) {
-                execFileSync("bash", ["-euo", "pipefail", "-c", script.replace(/^          /gm, "")], { env });
+                execFileSync("bash", ["-euo", "pipefail", "-c", script.replace(/^          /gm, "")], { env, timeout: publisherStepTimeoutMs });
                 env.PINNED = readFileSync(env.GITHUB_ENV, "utf8").match(/^PINNED=(.+)$/m)?.[1] ?? "";
             }
             expect(env.PINNED).toMatch(/@sha256:[0-9a-f]{64}$/);
             expect(readFileSync(resolve(dir, "mb03-readiness-pinned.yaml"), "utf8")).toContain("image: " + env.PINNED);
         } finally { rmSync(dir, { recursive: true, force: true }); }
-    });
+    }, 4 * publisherStepTimeoutMs + 5_000); // Git lookup, three workflow shell steps, and fixture cleanup.
 
     it("rejects a manual image request for the wrong SHA, branch, attempt or a simultaneous live check", () => {
         const script = workflow.split("      - name: Validate manual image publication scope")[1]
