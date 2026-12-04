@@ -1,7 +1,7 @@
 import { mkdtempSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { GenesisStateRepository } from "../../genesis-state";
 import { AutonomousProductionKernel } from "../index";
 import { ApplicationAcceptanceEvidence, FunctionalAcceptancePlan, FunctionalApplicationRuntime,
@@ -82,21 +82,31 @@ describe("PBS-5000 autonomous production kernel", () => {
     });
 
     it("renews the production lease while a long functional command is still active", async () => {
-        const subject = fixture({ execute: async (_runId, _plan, report) => {
-            await new Promise(resolve => setTimeout(resolve, 40));
-            report?.("PREREQUISITES_VERIFIED", { total: 1 });
-            report?.("APPLICATION_HEALTHY", { health: "HEALTHY" });
-            report?.("RUNTIME_PROBES_VERIFIED", { probes: 1 });
-            report?.("BROWSER_JOURNEYS_VERIFIED", { journeys: 1 });
-            report?.("DURABLE_PREVIEW_VERIFIED", { preview: "READY" });
-            return result;
-        } }, 15, 5);
+        vi.useFakeTimers();
+        try {
+            const subject = fixture({ execute: async (_runId, _plan, report) => {
+                await new Promise(resolve => setTimeout(resolve, 40));
+                report?.("PREREQUISITES_VERIFIED", { total: 1 });
+                report?.("APPLICATION_HEALTHY", { health: "HEALTHY" });
+                report?.("RUNTIME_PROBES_VERIFIED", { probes: 1 });
+                report?.("BROWSER_JOURNEYS_VERIFIED", { journeys: 1 });
+                report?.("DURABLE_PREVIEW_VERIFIED", { preview: "READY" });
+                return result;
+            } }, 15, 5);
 
-        const verification = subject.kernel.verifyApplication("run", evidence("INDEPENDENT_VALIDATION", "CI_VALIDATION"));
-        await new Promise(resolve => setTimeout(resolve, 25));
+            const verification = subject.kernel.verifyApplication("run", evidence("INDEPENDENT_VALIDATION", "CI_VALIDATION"));
+            const initialExpiry = subject.state.executionLeases()[0].expiresAt;
+            await vi.advanceTimersByTimeAsync(25);
+            const lease = subject.state.executionLeases()[0];
+            expect(Date.parse(initialExpiry)).toBeLessThan(Date.now());
+            expect(Date.parse(lease.expiresAt)).toBeGreaterThan(Date.now());
 
-        expect(subject.production.recoverStaleRuns()).toEqual([]);
-        expect((await verification).run.status).toBe("AWAITING_APPROVAL");
+            expect(subject.production.recoverStaleRuns()).toEqual([]);
+            await vi.advanceTimersByTimeAsync(15);
+            expect((await verification).run.status).toBe("AWAITING_APPROVAL");
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("preserves the real failure and requests operator authority when the repair budget is exhausted", async () => {

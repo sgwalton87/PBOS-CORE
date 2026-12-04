@@ -1,4 +1,4 @@
-import { mkdtempSync } from "fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { describe, expect, it } from "vitest";
@@ -67,6 +67,28 @@ describe("canonical PBOS production runtime", () => {
         fixture.state.saveMissionQueue(queue, input.systemId);
         expect(() => fixture.runtime.blockMissionForRun(run.runId, "Stopped")).toThrow(/ambiguous/i);
         expect(fixture.state.missionQueue(input.systemId)).toEqual(queue);
+    });
+
+    it("retains a historical run's identity after activation clears its only queue hold", () => {
+        const fixture = runtime();
+        const run = fixture.runtime.begin(input);
+        const sibling = { missionId: "prior", systemId: input.systemId, title: input.mission, dependencies: [],
+            status: "COMPLETE" as const, rationale: "Done", approvalRequired: true, evidenceIds: [] };
+        const held = { ...sibling, missionId: "held", status: "BLOCKED" as const, blockedRunId: run.runId,
+            executionBlocker: "Waiting" };
+        // Load a pre-ID record exactly as it was persisted by the previous runtime.
+        const legacyState = JSON.parse(readFileSync(fixture.path, "utf8"));
+        writeFileSync(fixture.path, JSON.stringify({ ...legacyState, missionQueue: [sibling, held] }));
+        expect(fixture.state.productionRun(run.runId)?.selectedMissionId).toBeUndefined();
+        fixture.runtime.updateMissionStatus(input.systemId, held.missionId, "ACTIVE");
+        const fresh = new GenesisStateRepository(fixture.path);
+        expect(fresh.productionRun(run.runId)?.selectedMissionId).toBe(held.missionId);
+        expect(fresh.missionQueue(input.systemId)[1].blockedRunId).toBeUndefined();
+        fresh.saveProductionRun(run);
+        const service = new ProductionRuntimeService(fresh);
+        expect(service.missionForRun(fresh.productionRun(run.runId)!)?.missionId).toBe(held.missionId);
+        expect(() => fresh.saveProductionRun({ ...run, selectedMissionId: sibling.missionId })).toThrow(/cannot change/);
+        expect(fresh.productionRun(run.runId)?.selectedMissionId).toBe(held.missionId);
     });
 
     it("recovers historical queue bindings from the durable hold or execution plan", () => {
