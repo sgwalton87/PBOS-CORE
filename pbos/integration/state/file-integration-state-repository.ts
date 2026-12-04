@@ -5,9 +5,28 @@ import { InMemoryIntegrationStateRepository } from "./in-memory-integration-stat
 import { DurableIntegrationState, IntegrationTenantState } from "./contracts";
 import { defaultIntegrationMigrations, emptyIntegrationState, IntegrationStateMigrationRegistry } from "./integration-state-core";
 
-const dateKeys = new Set(["registeredAt", "updatedAt", "mappedAt", "occurredAt", "revokedAt", "recordedAt", "expiresAt"]);
-const revive = (text: string): DurableIntegrationState => JSON.parse(text, (key, value) =>
-    dateKeys.has(key) && typeof value === "string" ? new Date(value) : value) as DurableIntegrationState;
+const recordDates = {
+    connectors: ["registeredAt"], domains: ["registeredAt", "updatedAt"], identities: ["mappedAt"],
+    events: ["occurredAt"], revocations: ["revokedAt"], idempotency: ["recordedAt"], replayNonces: ["expiresAt"]
+} as const;
+
+function revive(text: string): DurableIntegrationState {
+    const state = JSON.parse(text);
+    // Only PBOS record metadata has date semantics. Provider responses and event details are opaque JSON.
+    for (const tenant of state.tenants ?? []) {
+        for (const [collection, fields] of Object.entries(recordDates)) {
+            for (const record of tenant[collection] ?? []) {
+                for (const field of fields) {
+                    if (typeof record[field] !== "string") continue;
+                    const date = new Date(record[field]);
+                    if (!Number.isFinite(date.getTime())) throw new Error(`Invalid integration timestamp in ${collection}.${field}`);
+                    record[field] = date;
+                }
+            }
+        }
+    }
+    return state;
+}
 
 export class FileIntegrationStateRepository extends InMemoryIntegrationStateRepository {
     private readonly lockPath: string;
