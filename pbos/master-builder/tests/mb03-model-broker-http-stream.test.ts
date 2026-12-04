@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
+import { setTimeout as wait } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { CodexModelLeaseBroker, type RehearsalBrokerStream } from "../codex-model-lease-broker";
 import { createStagingModelBrokerHandler } from "../../tools/mb03-staging-model-broker-http";
@@ -113,11 +114,8 @@ it.each([undefined, 1] as const)("does not record ordinary stream completions (m
 
 it.each([
   ["clean EOF after a partial response", firstEvent],
-  ["provider failure event", completedEvent + 'event: response.failed\ndata: {"type":"response.failed"}\n\n'],
-  ["data-only cancellation", completedEvent + 'data: {"type":"response.cancelled"}\n\n'],
   ["premature stream terminator", "data: [DONE]\n\n" + completedEvent],
   ["a data event without a response type", "data: {}\n\n" + completedEvent],
-  ["output after completion", completedEvent + firstEvent],
   ["a failed payload with a nonterminal event label", firstEvent.replace(
     '"type":"response.output_text.delta"', '"type":"response.failed"') + completedEvent],
   ["invalid terminal response", completedEvent.replace('"completed","output"', '"incomplete","output"')],
@@ -126,6 +124,58 @@ it.each([
   try {
     await expect(finishRequest(client)).resolves.toEqual({ status: 200, body });
     expect(evidence).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
+
+it.each([
+  ["provider failure event", 'event: response.failed\ndata: {"type":"response.failed"}\n\n'],
+  ["data-only cancellation", 'data: {"type":"response.cancelled"}\n\n'],
+  ["output", firstEvent],
+  ["an oversized tail of keepalives", ": keepalive\n\n".repeat(90_000)],
+] as const)("withholds completion when it is followed by %s", async (_label, tail) => {
+  const { client, close, evidence } = await openFixture(
+    async () => new Response(completedEvent + tail, { headers: sse }), "fixture-model", 2);
+  try {
+    await expect(finishRequest(client)).resolves.toEqual({ status: 502, body: "" });
+    expect(evidence).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
+
+it("delivers the terminal frame only after upstream EOF for a client that stops at response.completed", async () => {
+  let upstream!: ReadableStreamDefaultController<Uint8Array>;
+  const stream = new ReadableStream<Uint8Array>({ start(controller) {
+    upstream = controller;
+    controller.enqueue(Buffer.from(firstEvent));
+  } });
+  const { client, close, evidence } = await openFixture(
+    async () => new Response(stream, { headers: sse }), "fixture-model", 2);
+  let received = "";
+  let sawTerminal!: () => void;
+  const terminal = new Promise<void>(resolve => { sawTerminal = resolve; });
+  client.on("response", response => {
+    response.on("data", chunk => {
+      received += chunk;
+      if (received.includes(completedEvent)) {
+        sawTerminal();
+        response.destroy();
+      }
+    });
+  });
+  try {
+    client.end(JSON.stringify({ model: "fixture-model", stream: true }));
+    await vi.waitFor(() => expect(received).toBe(firstEvent));
+    upstream.enqueue(Buffer.from(completedEvent));
+    const delivered = terminal.then(() => true);
+    expect(await Promise.race([delivered, wait(100, false)])).toBe(false);
+    expect(evidence).not.toHaveBeenCalled();
+    upstream.close();
+    expect(await Promise.race([delivered, wait(1000, false)])).toBe(true);
+    expect(received).toBe(firstEvent + completedEvent);
+    expect(evidence.mock.calls).toEqual([[completionEvidence(1)]]);
   } finally {
     await close();
   }
@@ -168,12 +218,12 @@ it("does not record a completed event served without the requested streaming mod
   }
 });
 
-it.each(["disconnect", "upstream interrupt", "revocation"] as const)("does not record a rehearsal on %s after its terminal event", async ending => {
+it.each(["disconnect", "upstream interrupt", "revocation"] as const)("does not record a rehearsal on %s before flushing its terminal event", async ending => {
   let stream!: ReadableStreamDefaultController<Uint8Array>;
   let signal: AbortSignal | null | undefined;
   const source = new ReadableStream<Uint8Array>({ start(controller) {
     stream = controller;
-    controller.enqueue(Buffer.from(completedEvent));
+    controller.enqueue(Buffer.from(firstEvent));
   } });
   const { client, close, evidence, revoke } = await openFixture(async (_url, init) => {
     signal = init?.signal;
@@ -181,15 +231,15 @@ it.each(["disconnect", "upstream interrupt", "revocation"] as const)("does not r
   }, "fixture-model", 2);
   let received = "";
   let interrupted = false;
-  let ended = false;
   client.on("response", response => {
     response.on("data", chunk => { received += chunk; });
     response.on("error", () => { interrupted = true; });
-    response.on("end", () => { ended = true; });
   });
   try {
     client.end(JSON.stringify({ model: "fixture-model", stream: true }));
-    await vi.waitFor(() => expect(received).toBe(completedEvent));
+    await vi.waitFor(() => expect(received).toBe(firstEvent));
+    stream.enqueue(Buffer.from(completedEvent));
+    await expect(wait(20).then(() => received)).resolves.toBe(firstEvent);
     if (ending === "disconnect") {
       client.destroy();
       await vi.waitFor(() => expect(signal?.aborted).toBe(true));
@@ -200,8 +250,9 @@ it.each(["disconnect", "upstream interrupt", "revocation"] as const)("does not r
       await revoke();
       expect(signal?.aborted).toBe(true);
       stream.close();
-      await vi.waitFor(() => expect(ended).toBe(true));
+      await vi.waitFor(() => expect(interrupted).toBe(true));
     }
+    expect(received).toBe(firstEvent);
     expect(evidence).not.toHaveBeenCalled();
   } finally {
     await close();

@@ -13,8 +13,9 @@ from rehearsal_gate import (ATTEMPT_ID, CLEAN_REHEARSAL_DATABASE, CONTROLLER_ENV
                             NEON_DATABASE_ENV, PROJECT, REGION, REHEARSAL_JOB, REHEARSAL_ROLE, STAGING_PROJECT_NUMBER,
                             controller_runtime_policy_sha, cloud_run_secret_aliases, cloud_run_secret_version, controller_storage_routes, digest, literal_env,
                             parse_evidence_json, public_key_fingerprint, read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source, storage_bindings,
-                            verify_isolated_storage, verify_write_routes)
-from successor_handoff import REHEARSAL_WORKER_IMAGE, h, reviewed_transition
+                            staging_secret_version, verify_isolated_storage, verify_write_routes)
+from rehearsal_controller_rollout import approval_comment
+from successor_handoff import REHEARSAL_WORKER_IMAGE, REFRESH_SCHEMA, h, reviewed_transition
 from writer_handoff import HandoffError, require
 
 COMMAND = ["/usr/local/bin/mb03-stage-secrets"]
@@ -28,6 +29,9 @@ SHARED_MOUNTS = (OBSERVATION_MOUNT, PPS_MOUNT, *SHARED_SECRET_MOUNTS)
 OPERATOR_MOUNT = "/var/run/secrets/mb03/operator"
 SECRET_ANNOTATION = "run.googleapis.com/secrets"
 STAGING_SECRETS = f"projects/{STAGING_PROJECT_NUMBER}/secrets/"
+OPERATOR_KEY_REVIEW_SCHEMA = "pbos.mb03.rehearsal-operator-key-review.v1"
+MANIFEST_VERIFIED_STATUS = "REHEARSAL_READINESS_MANIFEST_VERIFIED"
+MAX_OPERATOR_KEY_EVIDENCE_BYTES = 4096
 MAX_STATE_BYTES = 32 * 1024 * 1024
 REHEARSAL_PINS = {
     "PBOS_CODEX_BINARY_SHA256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
@@ -81,6 +85,24 @@ def job_template(job, expected_name):
             and meta.get("labels", {}).get("cloud.googleapis.com/location", REGION) == REGION,
             "Expected the named Cloud Run v1 job in staging")
     return job["spec"]["template"]["spec"]
+
+
+def read_readiness_job(path):
+    """Read a bare Job or select the Job from the offline renderer's output."""
+    document = read_review_export(path)
+    require(isinstance(document, dict), "Expected a readiness Job or renderer output")
+    if not document.keys() & {"manifest", "verification"}:
+        return document
+    require(set(document) == {"manifest", "verification"} and isinstance(document["manifest"], dict)
+            and isinstance(document["verification"], dict), "Malformed rehearsal renderer output")
+    job, verification = document["manifest"], document["verification"]
+    require(verification.get("status") == MANIFEST_VERIFIED_STATUS
+            and verification.get("job") == REHEARSAL_JOB
+            and verification.get("manifestSha256") == digest(job)
+            and verification.get("rehearsalExecutionAuthorized") is False
+            and verification.get("missionExecutionAuthorized") is False,
+            "Rehearsal renderer verification differs from its manifest or read-only scope")
+    return job
 
 
 def verify_state_seed(receipt, state_bytes, attempt, authority, expected_sha):
@@ -157,7 +179,55 @@ def inspect_operator_key(signed, pem):
             "independentReviewRequired": True, "missionExecutionAuthorized": False}
 
 
-def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
+def task_secret_names(task, container):
+    names = {volume["secret"]["secretName"] for volume in task["volumes"] if "secret" in volume}
+    names.update(entry["valueFrom"]["secretKeyRef"]["name"] for entry in container["env"] if "valueFrom" in entry)
+    return names
+
+
+def require_distinct_secret_version(name, version, aliases, signed_aliases, signed_names, label):
+    resource = STAGING_SECRETS + name
+    version_resource = cloud_run_secret_version(name, version, aliases, label)
+    require(version_resource == f"{resource}/versions/{version}" and signed_aliases.get(name, resource) == resource,
+            "Rehearsal secret names must identify their exact staging secrets without redirection")
+    require(name not in signed_names and all(signed_aliases.get(ref, STAGING_SECRETS + ref) != resource for ref in signed_names),
+            "Readiness must use separate database and operator secret references")
+    return version_resource
+
+
+def operator_key_review_record(resource, fingerprint):
+    return {"schema": OPERATOR_KEY_REVIEW_SCHEMA, "operatorSecretVersion": resource,
+            "operatorPublicKeySha256": fingerprint, "secretVersionState": "ENABLED",
+            "independentReviewRequired": True, "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False}
+
+
+def preview_operator_key_review(signed, pem, metadata):
+    """Pair local public PEM and provider version metadata for independent review."""
+    require(isinstance(metadata, dict) and set(metadata) == {"name", "state"} and metadata["state"] == "ENABLED",
+            "Expected metadata only for one enabled rehearsal public-key secret version")
+    resource = staging_secret_version(metadata["name"])
+    fingerprint = inspect_operator_key(signed, pem)["operatorPublicKeySha256"]
+    task = job_template(signed, JOB)["template"]["spec"]
+    container, = task["containers"]
+    name, version = resource.removeprefix(STAGING_SECRETS).split("/versions/")
+    require_distinct_secret_version(name, version, {}, cloud_run_secret_aliases(signed), task_secret_names(task, container),
+                                    "rehearsal operator")
+    review = operator_key_review_record(resource, fingerprint)
+    return {"review": review, "reviewSha256": digest(review)}
+
+
+def verify_operator_key_review(evidence, resource, fingerprint):
+    packet, reviewed_sha = evidence
+    require(isinstance(packet, dict) and set(packet) == {"review", "reviewSha256"}
+            and isinstance(reviewed_sha, str) and re.fullmatch(HASH, reviewed_sha)
+            and packet["reviewSha256"] == reviewed_sha and digest(packet["review"]) == reviewed_sha,
+            "Operator key review differs from the independently reviewed SHA-256")
+    require(digest(operator_key_review_record(resource, fingerprint)) == reviewed_sha,
+            "Reviewed operator fingerprint or numbered secret version differs from the manifest")
+    return {"operatorKeyReviewSha256": reviewed_sha, "operatorSecretVersion": resource, "operatorPublicKeySha256": fingerprint}
+
+
+def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state, *, operator_key_review=None):
     """Validate a local manifest without accessing credentials or preparing an execution."""
     signed_template, rehearsal_template = job_template(signed, JOB), job_template(proposed, REHEARSAL_JOB)
     require(set(proposed) == {"apiVersion", "kind", "metadata", "spec"}
@@ -248,18 +318,12 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
                     == cloud_run_secret_version(name, version, signed_aliases, path),
                     "Shared readiness secret differs from the signed candidate")
     operator_secret, operator_version = secret_volume(volumes[mounts[OPERATOR_MOUNT]["name"]], "public.pem")
-    signed_secrets = {v["secret"]["secretName"] for v in signed_volumes.values() if "secret" in v}
-    signed_secrets.update(e["valueFrom"]["secretKeyRef"]["name"] for e in signed_env.values() if "valueFrom" in e)
-    signed_resources = {signed_aliases.get(name, STAGING_SECRETS + name) for name in signed_secrets}
-    for name, version, label in ((database_secret, db_ref["key"], "rehearsal Neon"),
-                                 (operator_secret, operator_version, "rehearsal operator")):
-        expected_resource = STAGING_SECRETS + name
-        require(cloud_run_secret_version(name, version, aliases, label) == f"{expected_resource}/versions/{version}"
-                and signed_aliases.get(name, expected_resource) == expected_resource,
-                "Rehearsal secret names must identify their exact staging secrets without redirection")
-        require(name not in signed_secrets and expected_resource not in signed_resources,
-                "Readiness must use separate database and operator secret references")
+    signed_names = task_secret_names(production, signed_container)
+    require_distinct_secret_version(database_secret, db_ref["key"], aliases, signed_aliases, signed_names, "rehearsal Neon")
+    operator_resource = require_distinct_secret_version(operator_secret, operator_version, aliases, signed_aliases, signed_names,
+                                                       "rehearsal operator")
     require(database_secret != operator_secret, "Readiness must use separate database and operator secret references")
+    key_review = verify_operator_key_review(operator_key_review, operator_resource, operator) if operator_key_review is not None else {}
 
     planned_storage, observed_storage = storage_bindings(production), storage_bindings(rehearsal)
     verify_isolated_storage(planned_storage, observed_storage)
@@ -294,13 +358,13 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
     require(digest(expected) == digest(actual),
             "Unexpected readiness workload, networking, or container settings")
     inspect_seed_admission(seed_state, attempt, authority, state_sha)
-    return {"status": "REHEARSAL_READINESS_MANIFEST_VERIFIED", "job": REHEARSAL_JOB, "attemptNonce": attempt,
+    return {"status": MANIFEST_VERIFIED_STATUS, "job": REHEARSAL_JOB, "attemptNonce": attempt,
             "controllerImage": image, "workerImage": REHEARSAL_WORKER_IMAGE, "bindings": observed_storage,
             "signedSpecSha256": digest(signed["spec"]), "manifestSha256": digest(proposed), "seedStateSha256": state_sha,
-            **neon_binding, "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False}
+            **neon_binding, **key_review, "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False}
 
 
-def render_rehearsal_job_manifest(signed, seed_receipt, seed_state, inputs):
+def render_rehearsal_job_manifest(signed, seed_receipt, seed_state, inputs, *, operator_key_review=None):
     """Build and verify the dedicated readiness job from local public pins and numbered references."""
     require(isinstance(inputs, dict) and set(inputs) == {
         "neonHost", "neonBranch", "neonSecret", "operatorPublicKeySha256", "operatorSecret",
@@ -357,12 +421,23 @@ def render_rehearsal_job_manifest(signed, seed_receipt, seed_state, inputs):
         properties.setdefault("metadata", {}).setdefault("annotations", {})[SECRET_ANNOTATION] = ",".join(shared_aliases)
     else:
         properties.get("metadata", {}).get("annotations", {}).pop(SECRET_ANNOTATION, None)
-    report = verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state)
+    report = verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state, operator_key_review=operator_key_review)
     return {"manifest": proposed, "verification": report}
 
 
 def transition_candidate(preview, reviewed_sha, before, execution, index_bytes):
-    candidate_spec, amd64_image = reviewed_transition(preview, reviewed_sha, before, execution, index_bytes)
+    require(isinstance(preview, dict), "Expected a reviewed transition preview")
+    preview_fields = {"status", "plan", "planSha256", "missionAuthorized"}
+    protected_fields = preview_fields | {"controllerAmd64Image", "requiredApprovalComment"}
+    fields = set(preview)
+    require(fields == preview_fields or fields == protected_fields, "Unexpected transition preview fields")
+    bare_preview = {key: preview[key] for key in preview_fields}
+    candidate_spec, amd64_image = reviewed_transition(bare_preview, reviewed_sha, before, execution, index_bytes)
+    if fields == protected_fields:
+        require(bare_preview["plan"]["schema"] == REFRESH_SCHEMA
+                and preview["controllerAmd64Image"] == amd64_image
+                and preview["requiredApprovalComment"] == approval_comment(reviewed_sha),
+                "Protected transition summary differs from the verified image or approval comment")
     return {**before, "spec": candidate_spec}, {"planSha256": reviewed_sha, "controllerAmd64Image": amd64_image}
 
 
@@ -383,9 +458,12 @@ def main():
     parser.add_argument("--latest-execution", type=Path, help="Latest signed execution export used for the transition preview")
     parser.add_argument("--controller-index", type=Path, help="Published candidate controller OCI index bytes")
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--rehearsal-job", type=Path, help="Verify a proposed readiness-only job JSON")
+    mode.add_argument("--rehearsal-job", type=Path, help="Verify a readiness Job JSON or the complete renderer output")
     mode.add_argument("--render-inputs", type=Path, help="Render from local Neon/operator pins and numbered secret references")
     mode.add_argument("--inspect-operator-public-key", type=Path, help="Inspect one local public PEM against the exported signed job before requesting independent review")
+    parser.add_argument("--operator-key-version-metadata", type=Path, help="Metadata-only JSON with name and state for the numbered operator public-key version")
+    parser.add_argument("--operator-key-review", type=Path, help="Local numbered operator public-key review JSON")
+    parser.add_argument("--reviewed-operator-key-review-sha", help="Independently reviewed operator public-key record SHA-256")
     parser.add_argument("--state-seed-receipt", type=Path, help="Local offline state-seed receipt JSON")
     parser.add_argument("--state-seed", type=Path, help="Exact local rehearsal Genesis state bytes")
     args = parser.parse_args()
@@ -394,17 +472,31 @@ def main():
         parser.error("--transition-plan requires --reviewed-plan-sha, --before-job, --latest-execution, and --controller-index")
     if args.signed_job and any(value is not None for value in transition_context):
         parser.error("Transition evidence requires --transition-plan")
+    if (args.operator_key_review is None) != (args.reviewed_operator_key_review_sha is None):
+        parser.error("--operator-key-review and --reviewed-operator-key-review-sha must be supplied together")
+    if args.operator_key_version_metadata and not args.inspect_operator_public_key:
+        parser.error("--operator-key-version-metadata requires --inspect-operator-public-key")
     try:
         if args.inspect_operator_public_key:
-            if not args.signed_job or args.state_seed or args.state_seed_receipt:
-                parser.error("Public-key inspection takes only --signed-job and --inspect-operator-public-key")
-            print(json.dumps(inspect_operator_key(read_review_export(args.signed_job),
-                                                  read_evidence_export(args.inspect_operator_public_key, 4096))))
+            if not args.signed_job or args.state_seed or args.state_seed_receipt or args.operator_key_review:
+                parser.error("Public-key inspection requires --signed-job and accepts only optional version metadata")
+            signed = read_review_export(args.signed_job)
+            pem = read_evidence_export(args.inspect_operator_public_key, MAX_OPERATOR_KEY_EVIDENCE_BYTES)
+            if args.operator_key_version_metadata:
+                metadata = parse_evidence_json(read_evidence_export(args.operator_key_version_metadata, MAX_OPERATOR_KEY_EVIDENCE_BYTES))
+                report = preview_operator_key_review(signed, pem, metadata)
+            else:
+                report = inspect_operator_key(signed, pem)
+            print(json.dumps(report))
             return
         if not args.state_seed or not args.state_seed_receipt:
             parser.error("Manifest rendering and verification require --state-seed-receipt and --state-seed")
         seed_receipt = read_review_export(args.state_seed_receipt)
         seed_state = read_evidence_export(args.state_seed, MAX_STATE_BYTES)
+        operator_key_review = None
+        if args.operator_key_review:
+            packet = parse_evidence_json(read_evidence_export(args.operator_key_review, MAX_OPERATOR_KEY_EVIDENCE_BYTES))
+            operator_key_review = (packet, args.reviewed_operator_key_review_sha)
         transition = {}
         if args.transition_plan:
             candidate, transition = transition_candidate(read_review_export(args.transition_plan),
@@ -413,10 +505,12 @@ def main():
         else:
             candidate = read_review_export(args.signed_job)
         if args.render_inputs:
-            output = render_rehearsal_job_manifest(candidate, seed_receipt, seed_state, read_review_export(args.render_inputs))
+            output = render_rehearsal_job_manifest(candidate, seed_receipt, seed_state, read_review_export(args.render_inputs),
+                                                   operator_key_review=operator_key_review)
             output["verification"].update(transition)
         else:
-            report = verify_rehearsal_job_manifest(candidate, read_review_export(args.rehearsal_job), seed_receipt, seed_state)
+            report = verify_rehearsal_job_manifest(candidate, read_readiness_job(args.rehearsal_job), seed_receipt, seed_state,
+                                                    operator_key_review=operator_key_review)
             output = {**report, **transition}
         print(json.dumps(output, sort_keys=True))
     except HandoffError as error:

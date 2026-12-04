@@ -12,11 +12,20 @@ from unittest.mock import patch
 
 CONTROLLER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CONTROLLER))
+import rehearsal_controller_rollout as protected_rollout
 import rehearsal_manifest as manifest
 import successor_handoff as transition
+import test_rehearsal_readiness as readiness_fixture
 from test_continuation_review import failed_execution
 
 ATTEMPT = "d4a53f92-b93d-49d9-85db-adfc9b0c5870"
+# Public test vector 1 from RFC 8032.
+OPERATOR_DER = bytes.fromhex("302a300506032b6570032100" + "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+OPERATOR_FINGERPRINT = hashlib.sha256(OPERATOR_DER).hexdigest()
+
+
+def public_pem(der):
+    return b"-----BEGIN PUBLIC KEY-----\n" + base64.b64encode(der) + b"\n-----END PUBLIC KEY-----\n"
 
 
 def task(job):
@@ -47,12 +56,8 @@ class RehearsalManifestTests(unittest.TestCase):
             cls.seed_bytes = seed.read_bytes()
 
     def test_inspect_public_key_algorithm_and_separation(self):
-        # Public test vector 1 from RFC 8032. No private material is needed.
-        der = bytes.fromhex("302a300506032b6570032100" + "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
-        def pem(raw):
-            return b"-----BEGIN PUBLIC KEY-----\n" + base64.b64encode(raw) + b"\n-----END PUBLIC KEY-----\n"
-        candidate = pem(der)
-        fingerprint = hashlib.sha256(der).hexdigest()
+        candidate = public_pem(OPERATOR_DER)
+        fingerprint = OPERATOR_FINGERPRINT
         report = manifest.inspect_operator_key(self.signed, candidate)
         self.assertEqual(report, {"status": "REHEARSAL_OPERATOR_PUBLIC_KEY_INSPECTED", "operatorPublicKeySha256": fingerprint,
                                   "independentReviewRequired": True, "missionExecutionAuthorized": False})
@@ -61,12 +66,113 @@ class RehearsalManifestTests(unittest.TestCase):
             set_env(task(signed)["containers"][0], name, fingerprint)
             with self.assertRaisesRegex(manifest.HandoffError, "separately reviewed"):
                 manifest.inspect_operator_key(signed, candidate)
-        for raw in (der.replace(bytes.fromhex("2b6570"), bytes.fromhex("2b656e")), der[:-1], der+b"x"):
+        for raw in (OPERATOR_DER.replace(bytes.fromhex("2b6570"), bytes.fromhex("2b656e")),
+                    OPERATOR_DER[:-1], OPERATOR_DER + b"x"):
             with self.assertRaisesRegex(manifest.HandoffError, "Ed25519"):
-                manifest.inspect_operator_key(self.signed, pem(raw))
+                manifest.inspect_operator_key(self.signed, public_pem(raw))
         historic = (CONTROLLER.parents[1] / "docs/reviews/mb03-staging-signer-rotation-20261130/public.pem").read_bytes()
         with self.assertRaisesRegex(manifest.HandoffError, "separately reviewed"):
             manifest.inspect_operator_key(self.signed, historic)
+
+    def operator_version_metadata(self):
+        ref = self.render_inputs["operatorSecret"]
+        return {"name": f"{manifest.STAGING_SECRETS}{ref['name']}/versions/{ref['version']}", "state": "ENABLED"}
+
+    def test_previews_only_an_enabled_numbered_staging_public_key_version(self):
+        metadata = self.operator_version_metadata()
+        packet = manifest.preview_operator_key_review(self.signed, public_pem(OPERATOR_DER), metadata)
+        self.assertEqual(packet["review"], {"schema": "pbos.mb03.rehearsal-operator-key-review.v1",
+            "operatorSecretVersion": metadata["name"], "operatorPublicKeySha256": OPERATOR_FINGERPRINT,
+            "secretVersionState": "ENABLED", "independentReviewRequired": True,
+            "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False})
+        self.assertEqual(packet["reviewSha256"], manifest.digest(packet["review"]))
+        project_name = metadata["name"].replace(manifest.STAGING_PROJECT_NUMBER, manifest.PROJECT)
+        self.assertEqual(packet, manifest.preview_operator_key_review(self.signed, public_pem(OPERATOR_DER),
+                                                                      {**metadata, "name": project_name}))
+        for changes in ({"state": "DISABLED"}, {"payload": "forbidden"},
+                        {"name": metadata["name"].rsplit("/", 1)[0] + "/latest"},
+                        {"name": metadata["name"].replace(manifest.STAGING_PROJECT_NUMBER, "other-project")},
+                        {"name": manifest.STAGING_SECRETS + "mb03-operator-public-key/versions/1"}):
+            with self.subTest(changes=changes), self.assertRaises(manifest.HandoffError):
+                manifest.preview_operator_key_review(self.signed, public_pem(OPERATOR_DER), {**metadata, **changes})
+        ref = self.render_inputs["operatorSecret"]["name"]
+        annotations = self.signed["spec"]["template"]["metadata"]["annotations"]
+        alias = {manifest.SECRET_ANNOTATION: f"mb03-operator-public-key:{manifest.STAGING_SECRETS}{ref}"}
+        with patch.dict(annotations, alias), self.assertRaisesRegex(manifest.HandoffError, "separate database and operator"):
+            manifest.preview_operator_key_review(self.signed, public_pem(OPERATOR_DER), metadata)
+
+    def test_reviewed_operator_key_must_match_render_and_manifest_verification(self):
+        metadata = self.operator_version_metadata()
+        packet = manifest.preview_operator_key_review(self.signed, public_pem(OPERATOR_DER), metadata)
+        inputs = {**self.render_inputs, "operatorPublicKeySha256": OPERATOR_FINGERPRINT}
+        reviewed = (packet, packet["reviewSha256"])
+        output = manifest.render_rehearsal_job_manifest(self.signed, self.seed_receipt, self.seed_state, inputs,
+                                                        operator_key_review=reviewed)
+        self.assertEqual(output["verification"]["operatorKeyReviewSha256"], reviewed[1])
+        self.assertEqual(output["verification"]["operatorSecretVersion"], metadata["name"])
+        self.assertEqual(output["verification"], manifest.verify_rehearsal_job_manifest(
+            self.signed, output["manifest"], self.seed_receipt, self.seed_state, operator_key_review=reviewed))
+
+        for changes in ({"operatorPublicKeySha256": "b" * 64},
+                        {"operatorSecret": {"name": "different-public-key", "version": "8"}},
+                        {"operatorSecret": {**inputs["operatorSecret"], "version": "9"}}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(manifest.HandoffError, "differs from the manifest"):
+                manifest.render_rehearsal_job_manifest(self.signed, self.seed_receipt, self.seed_state, {**inputs, **changes},
+                                                        operator_key_review=reviewed)
+        edited = {**packet["review"], "operatorPublicKeySha256": "b" * 64}
+        evidence = {"review": edited, "reviewSha256": manifest.digest(edited)}
+        with self.assertRaisesRegex(manifest.HandoffError, "independently reviewed SHA-256"):
+            manifest.verify_rehearsal_job_manifest(self.signed, output["manifest"], self.seed_receipt, self.seed_state,
+                                                   operator_key_review=(evidence, reviewed[1]))
+        operator_volume = next(volume["secret"] for volume in task(output["manifest"])["volumes"]
+                               if volume["name"] == "operator-public-key")
+        with patch.dict(operator_volume["items"][0], key="9"), self.assertRaisesRegex(manifest.HandoffError, "differs from the manifest"):
+            manifest.verify_rehearsal_job_manifest(self.signed, output["manifest"], self.seed_receipt, self.seed_state,
+                                                   operator_key_review=reviewed)
+
+    def test_numbered_operator_review_cli_reads_only_local_bounded_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            signed, pem, metadata = (root / name for name in ("signed.json", "operator.pem", "version.json"))
+            signed.write_text(json.dumps(self.signed), encoding="utf-8")
+            pem.write_bytes(public_pem(OPERATOR_DER))
+            metadata.write_text(json.dumps(self.operator_version_metadata()), encoding="utf-8")
+            command = [sys.executable, str(CONTROLLER / "rehearsal_manifest.py"), "--signed-job", str(signed),
+                       "--inspect-operator-public-key", str(pem), "--operator-key-version-metadata", str(metadata)]
+            env = {"PATH": directory, "PYTHONDONTWRITEBYTECODE": "1"}
+            result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=10, check=True)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["review"]["operatorPublicKeySha256"], OPERATOR_FINGERPRINT)
+            self.assertNotIn("BEGIN PUBLIC KEY", result.stdout)
+            node = shutil.which("node")
+            self.assertIsNotNone(node)
+            (root / "node").symlink_to(Path(node).resolve())
+            inputs, review, seed_receipt, seed, rendered = (root / name for name in
+                ("inputs.json", "review.json", "seed-receipt.json", "state.json", "rendered.json"))
+            for path, payload in ((inputs, {**self.render_inputs, "operatorPublicKeySha256": OPERATOR_FINGERPRINT}),
+                                  (review, report), (seed_receipt, self.seed_receipt)):
+                path.write_text(json.dumps(payload), encoding="utf-8")
+            seed.write_bytes(self.seed_state)
+            base = [*command[:4], "--state-seed-receipt", str(seed_receipt), "--state-seed", str(seed),
+                    "--operator-key-review", str(review)]
+            missing_digest = subprocess.run([*base, "--render-inputs", str(inputs)], env=env, text=True,
+                                            capture_output=True, timeout=10)
+            self.assertEqual(missing_digest.returncode, 2)
+            self.assertEqual(missing_digest.stdout, "")
+            base += ["--reviewed-operator-key-review-sha", report["reviewSha256"]]
+            result = subprocess.run([*base, "--render-inputs", str(inputs)], env=env, text=True,
+                                    capture_output=True, timeout=10, check=True)
+            output = json.loads(result.stdout)
+            self.assertEqual(output["verification"]["operatorKeyReviewSha256"], report["reviewSha256"])
+            rendered.write_text(json.dumps(output["manifest"]), encoding="utf-8")
+            result = subprocess.run([*base, "--rehearsal-job", str(rendered)], env=env, text=True,
+                                    capture_output=True, timeout=10, check=True)
+            self.assertEqual(json.loads(result.stdout), output["verification"])
+            for content in ("null", '{"name":"first","name":"second","state":"ENABLED"}', " " * 4097):
+                metadata.write_text(content, encoding="utf-8")
+                result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
 
     def setUp(self):
         self.seed_state = self.seed_bytes
@@ -358,12 +464,62 @@ class RehearsalManifestTests(unittest.TestCase):
             output = subprocess.run([*command, "--render-inputs", str(inputs)], env=env, capture_output=True,
                                     text=True, timeout=60, check=True)
             rendered = json.loads(output.stdout)
-            rehearsal.write_text(json.dumps(rendered["manifest"]), encoding="utf-8")
-            result = subprocess.run([*command, "--rehearsal-job", str(rehearsal)], env=env, capture_output=True,
-                                    text=True, timeout=60, check=True)
-            self.assertEqual(json.loads(result.stdout), rendered["verification"])
             self.assertEqual(output.stderr, "")
-            self.assertEqual(result.stderr, "")
+            for document in (output.stdout, json.dumps(rendered["manifest"])):
+                rehearsal.write_text(document, encoding="utf-8")
+                result = subprocess.run([*command, "--rehearsal-job", str(rehearsal)], env=env, capture_output=True,
+                                        text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), rendered["verification"])
+                self.assertEqual(result.stderr, "")
+
+            provider = readiness_fixture.RehearsalReadinessTest()
+            provider.setUp()
+            provider.job["spec"] = copy.deepcopy(rendered["manifest"]["spec"])
+            provider.execution["spec"] = copy.deepcopy(rendered["manifest"]["spec"]["template"]["spec"])
+            verified = rendered["verification"]
+            provider.receipt.update(attemptNonce=ATTEMPT, stateNamespace=self.seed_receipt["namespace"],
+                seedStateSha256=verified["seedStateSha256"], neonRole=verified["neonRole"],
+                neonDatabase=verified["neonDatabase"], neonBranch=verified["neonBranch"], neonEndpoint=verified["neonEndpoint"])
+            readiness = [sys.executable, str(CONTROLLER / "rehearsal_readiness.py"), "--manifest", str(rehearsal)]
+            for name, evidence in (("job-export", provider.job), ("execution-export", provider.execution),
+                                   ("stdout-export", [provider.entry])):
+                path = root / (name + ".json")
+                path.write_text(json.dumps(evidence), encoding="utf-8")
+                readiness.extend(["--" + name, str(path)])
+
+            for document in (output.stdout, json.dumps(rendered["manifest"])):
+                rehearsal.write_text(document, encoding="utf-8")
+                result = subprocess.run([*readiness, "--reviewed-manifest-sha", verified["manifestSha256"]], env=env,
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["status"], "REHEARSAL_READINESS_EXECUTION_VERIFIED")
+                self.assertEqual(report["manifestSha256"], verified["manifestSha256"])
+                self.assertEqual(report["receiptSha256"], manifest.digest(provider.receipt))
+
+            rehearsal.write_text(output.stdout, encoding="utf-8")
+            result = subprocess.run([*readiness, "--reviewed-manifest-sha", manifest.digest(rendered)], env=env,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("independently reviewed digest", result.stderr)
+
+    def test_readiness_job_rejects_conflicting_renderer_output(self):
+        rendered = self.render()
+        report = rendered["verification"]
+        with tempfile.TemporaryDirectory() as directory:
+            document = Path(directory) / "job.json"
+            documents = (
+                ({"manifest": rendered["manifest"]}, "Malformed rehearsal renderer output"),
+                ({**rendered, "verification": []}, "Malformed rehearsal renderer output"),
+                ({**rendered, "verification": {**report, "manifestSha256": "0" * 64}}, "verification differs"),
+                ({**rendered, "verification": {**report, "rehearsalExecutionAuthorized": True}}, "verification differs"),
+            )
+            for evidence, error in documents:
+                with self.subTest(error=error):
+                    document.write_text(json.dumps(evidence), encoding="utf-8")
+                    with self.assertRaisesRegex(manifest.HandoffError, error):
+                        manifest.read_readiness_job(document)
 
     def transition_inputs(self):
         before = copy.deepcopy(self.baseline)
@@ -437,6 +593,39 @@ class RehearsalManifestTests(unittest.TestCase):
             with self.subTest(plan=plan["plan"]["schema"], sha=sha, size=len(raw)), self.assertRaises(ValueError):
                 manifest.verify_manifest_for_transition(self.rehearsal, self.seed_receipt, self.seed_state, plan, sha,
                                                         before, previous, raw)
+
+    def test_manifest_uses_the_protected_generation_41_workflow_summary(self):
+        before, previous, index, original = self.transition_inputs()
+        before["metadata"]["generation"] = transition.REHEARSAL_GENERATION
+        before["status"]["observedGeneration"] = transition.REHEARSAL_GENERATION
+        previous["metadata"]["name"] = transition.terminal.JOB + "-gj87g"
+        before["status"]["latestCreatedExecution"]["name"] = previous["metadata"]["name"]
+        signed, = task(before)["containers"]
+        signed["image"] = transition.checked_image(transition.REHEARSAL_CONTROLLER_DIGEST)
+        set_env(signed, "PBOS_PLAYBOOK_IMAGE", transition.REHEARSAL_WORKER_IMAGE)
+        self.enterContext(patch.object(transition, "REHEARSAL_SPEC_SHA", transition.checksum(before["spec"])))
+        self.enterContext(patch.object(transition, "REHEARSAL_EXECUTION_SHA", transition.checksum(previous)))
+        core = original["plan"]["candidateCore"]
+        image_digest = original["plan"]["candidateImage"].rsplit("@", 1)[1]
+        bare = transition.preview_rehearsal_image_transition(before, previous, core, image_digest)
+        reviewed_sha = bare["planSha256"]
+        with patch.object(protected_rollout, "check_run_scope"), patch.object(
+                transition, "read_rehearsal_transition_baseline", return_value=(before, previous)):
+            protected = protected_rollout.run("plan", "1", core, image_digest, "", index)
+        self.assertEqual(protected["plan"]["schema"], transition.REFRESH_SCHEMA)
+        candidate, report = manifest.transition_candidate(protected, reviewed_sha, before, previous, index)
+        self.assertEqual((candidate, report), manifest.transition_candidate(bare, reviewed_sha, before, previous, index))
+        self.assertEqual(report["controllerAmd64Image"], protected["controllerAmd64Image"])
+
+        missing_comment = {k: v for k, v in protected.items() if k != "requiredApprovalComment"}
+        for modified in (missing_comment,
+                         dict(protected, requiredApprovalComment="Approved"),
+                         dict(protected, controllerAmd64Image=bare["plan"]["candidateImage"]),
+                         dict(protected, unknown=True),
+                         dict(protected, missionAuthorized=True),
+                         dict(protected, plan=dict(protected["plan"], executionCount=35))):
+            with self.subTest(modified=modified), self.assertRaises(manifest.HandoffError):
+                manifest.transition_candidate(modified, reviewed_sha, before, previous, index)
 
 
 if __name__ == "__main__":

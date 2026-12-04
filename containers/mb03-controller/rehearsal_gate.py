@@ -107,8 +107,10 @@ def controller_runtime_policy_sha(metadata, task):
 
 def describe(kind, name):
     try:
-        return json.loads(subprocess.check_output(["gcloud", "run", kind, "describe", name,
+        return parse_evidence_json(subprocess.check_output(["gcloud", "run", kind, "describe", name,
             "--project", PROJECT, "--region", REGION, "--format=json"], timeout=20, stderr=subprocess.DEVNULL))
+    except HandoffError:
+        raise
     except (OSError, ValueError, subprocess.SubprocessError):
         raise HandoffError(f"Cannot read staging {kind} {name}") from None
 
@@ -378,6 +380,13 @@ def require_disposable_execution(execution):
         execution), "Disposable Cloud Run execution mismatch")
 
 
+def canonical_rehearsal_execution(execution):
+    """Normalize a discovery input to the exact project name emitted by the controller."""
+    require_disposable_execution(execution)
+    _, _, resource = execution.split("/", 2)
+    return f"projects/{PROJECT}/{resource}"
+
+
 def evidence_time(value):
     # Provider logs carry nanoseconds. Parse the whole second and fraction separately
     # so neither datetime's microseconds nor a floating-point epoch rounds a boundary.
@@ -507,6 +516,10 @@ def require_single_log_payload(entry):
             "Cloud Logging entry has multiple payload fields")
 
 
+class MissingRehearsalStdoutMarker(HandoffError):
+    pass
+
+
 def rehearsal_stdout_marker(logs, schema, status, execution_name, started, completed):
     require(isinstance(logs, list) and len(logs) <= 1000, "Unexpected rehearsal log export")
     markers = []
@@ -521,6 +534,8 @@ def rehearsal_stdout_marker(logs, schema, status, execution_name, started, compl
                 continue
         if isinstance(payload, dict) and (payload.get("schema") == schema or payload.get("status") == status):
             markers.append((entry, payload))
+    if not markers:
+        raise MissingRehearsalStdoutMarker("Expected exactly one rehearsal stdout marker")
     require(len(markers) == 1, "Expected exactly one rehearsal stdout marker")
     entry, payload = markers[0]
     resource, labels = entry.get("resource", {}), entry.get("labels", {})
@@ -745,7 +760,7 @@ def check_secret_version_retirement(receipt):
         resources.add(version["resource"])
 
 
-def check_credential_controls(pins, retired=()):
+def check_credential_controls(pins, retired=(), *, drill_versions=()):
     """Read version metadata only. Provider authentication requires its own rehearsal evidence."""
     expected = {staging_secret_version(f"projects/{STAGING_PROJECT_NUMBER}/secrets/{secret}/versions/{pins[field]}"): ("ENABLED",)
                 for secret, field in (("mb03-model-upstream-api-key", "upstreamVersion"),
@@ -755,6 +770,10 @@ def check_credential_controls(pins, retired=()):
         require(resource not in expected and item["state"] in ("DISABLED", "DESTROYED"),
                 "Conflicting rehearsal credential version requirements")
         expected[resource] = ("DESTROYED",) if item["state"] == "DESTROYED" else ("DISABLED", "DESTROYED")
+    for name in drill_versions:
+        resource = staging_secret_version(name)
+        require(resource not in expected, "Conflicting rehearsal credential version requirements")
+        expected[resource] = ("DISABLED", "DESTROYED")
 
     def observe(resource):
         secret, _, version = resource.split("/")[-3:]
@@ -856,8 +875,10 @@ CI_BLOB = "b2db3c1392c64390930542ee684094765ab73984"
 
 def describe_execution(name):
     try:
-        return json.loads(subprocess.check_output(["gcloud", "run", "jobs", "executions", "describe", name,
+        return parse_evidence_json(subprocess.check_output(["gcloud", "run", "jobs", "executions", "describe", name,
             "--project", PROJECT, "--region", REGION, "--format=json"], timeout=20, stderr=subprocess.DEVNULL))
+    except HandoffError:
+        raise
     except (OSError, ValueError, subprocess.SubprocessError):
         raise HandoffError(f"Cannot read disposable Cloud Run execution {name}") from None
 
@@ -1065,6 +1086,7 @@ def find_fixture_ci(head, api):
 
 def inspect_fixture_ci(execution, worker_digest, bot_id, api=gh_json):
     """Recover a candidate run ID by reading GitHub when a dispatch acknowledgment is unavailable."""
+    execution = canonical_rehearsal_execution(execution)
     number, head = read_fixture_draft(execution, worker_digest, bot_id, api)
     verify_fixture_workflow(head, api)
     run = find_fixture_ci(head, api)
@@ -1130,7 +1152,7 @@ def verify_github(receipt, api=gh_json):
     require(read_fixture_draft(*identity, api) == published, "Disposable draft changed during CI verification")
 
 
-def drill_stdout(execution, obj):
+def drill_stdout(execution, obj, *, timeout=25):
     require_disposable_execution(execution)
     name = execution.rsplit("/", 1)[-1]
     started, completed = completed_rehearsal_execution(execution, obj)
@@ -1140,7 +1162,7 @@ def drill_stdout(execution, obj):
     try:
         return parse_evidence_json(subprocess.check_output(["gcloud", "logging", "read", query,
             "--project=" + PROJECT, "--order=asc", "--limit=1001", "--format=json"],
-            timeout=25, stderr=subprocess.DEVNULL))
+            timeout=timeout, stderr=subprocess.DEVNULL))
     except (OSError, ValueError, subprocess.SubprocessError):
         raise HandoffError("Cannot read the staging draft acknowledgment drill stdout") from None
 
@@ -1179,7 +1201,7 @@ def draft_ack_proof(resource, obj, logs):
 
 
 def inspect_draft_ack(resource, *, read=describe_execution, logs=drill_stdout, api=gh_json):
-    require_disposable_execution(resource)
+    resource = canonical_rehearsal_execution(resource)
     obj = read(resource.rsplit("/", 1)[-1])
     proof = draft_ack_proof(resource, obj, logs(resource, obj))
     number, head = read_fixture_draft(resource, proof["workerEvidenceSha256"], proof["writerBotId"], api, ack_drill=True)
@@ -1204,21 +1226,27 @@ def verify_ack_drill(receipt):
     require(task["serviceAccountName"] == contract["controllerIdentity"]
             and digest({"command": container["command"], "args": container["args"]}) == contract["controllerEntrypoint"],
             "Acknowledgment drill controller identity or command differs from the reviewed rehearsal")
+    require(controller_runtime_policy_sha(obj["metadata"], task) == receipt["plannedDeployment"]["controllerRuntimePolicySha256"],
+            "Acknowledgment drill controller runtime policy differs from the signed staging job")
+    verify_write_routes(REHEARSAL_JOB, task, storage_bindings(task))
     require_separate_ack_drill(actual, receipt)
     check_controller_image(container, contract["controllerImage"], receipt.get("controllerIndexBase64"))
+    return execution_credential_versions(obj, container)
 
 
 def require_passing_rehearsal(controller_mode):
     try:
         packet = load_packet()
+        receipt = packet["receipt"]
         number = packet["reviewComment"]
         require(type(number) is int and number > 0, "Missing independent rehearsal review ID")
         review_path = f"repos/{REPO}/issues/comments/{number}"
         check(packet, gh_json(review_path), deployment(controller_mode), Decimal(time.time_ns()).scaleb(-9))
-        verify_execution(packet["receipt"])
-        verify_github(packet["receipt"])
-        verify_ack_drill(packet["receipt"])
-        check_credential_controls(packet["receipt"]["plannedDeployment"], packet["receipt"]["secretVersionRetirementProof"]["versions"])
+        verify_execution(receipt)
+        verify_github(receipt)
+        drill_credentials = verify_ack_drill(receipt)
+        check_credential_controls(receipt["plannedDeployment"], receipt["secretVersionRetirementProof"]["versions"],
+                                  drill_versions=drill_credentials.values())
         # Recheck both the serving pins and the reviewer’s decision after the provider queries.
         current = deployment(controller_mode)
         check(packet, gh_json(review_path), current, Decimal(time.time_ns()).scaleb(-9))

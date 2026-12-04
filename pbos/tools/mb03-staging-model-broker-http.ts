@@ -47,14 +47,15 @@ function privateSecret(name: string, minimum: number): string {
   return value;
 }
 
-// Observe bounded SSE frames without modifying the response sent to the worker.
-// A well-formed terminal event distinguishes a completed response from a clean
-// transport close after partial output. Never send frame data to the log sink.
+// Observe bounded SSE frames without rewriting response bytes. A well-formed
+// terminal event distinguishes completion from a clean close after partial data.
 class RehearsalStreamCompletion {
   private readonly decoder = new TextDecoder("utf-8", { fatal: true });
   private pending = "";
   private invalid = false;
   private completed = false;
+
+  get sawCompletion(): boolean { return this.completed; }
 
   observe(chunk: Uint8Array): void {
     if (this.invalid) return;
@@ -153,19 +154,31 @@ export function createStagingModelBrokerHandler(broker: CodexModelLeaseBroker, a
       if (response.body) {
         const source = Readable.fromWeb(response.body, { signal: worker.signal });
         const completion = rehearsal && new RehearsalStreamCompletion();
+        const terminalChunks: Buffer[] = [];
+        let terminalBytes = 0;
         let sentBytes = false;
         for await (const chunk of source) {
           if (!chunk.length) continue;
           completion?.observe(chunk);
           sentBytes = true;
-          if (!res.write(chunk)) await once(res, "drain", { signal: worker.signal });
+          // Codex drops the stream as soon as it reads response.completed.
+          // Hold the chunk completing that frame so it reaches Codex together
+          // with HTTP EOF, after the upstream closes without invalid trailing data.
+          if (completion?.sawCompletion) {
+            terminalBytes += chunk.length;
+            if (terminalBytes > MAX_BODY) throw Error("Rehearsal event stream tail is too large");
+            terminalChunks.push(chunk);
+          } else if (!res.write(chunk)) {
+            await once(res, "drain", { signal: worker.signal });
+          }
         }
         if (!sentBytes && response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "text/event-stream") {
           throw Error("Empty upstream event stream");
         }
-        if (rehearsal && completion?.succeeded()) {
+        if (rehearsal && terminalChunks.length) {
+          if (!completion?.succeeded() || rehearsal.signal.aborted) throw Error("Unconfirmed rehearsal event stream completion");
           const finished = once(res, "finish", { signal: worker.signal });
-          res.end();
+          res.end(Buffer.concat(terminalChunks, terminalBytes));
           await finished;
           if (res.writableFinished && !rehearsal.signal.aborted) recordRehearsalStream(rehearsal.evidence);
         } else {
