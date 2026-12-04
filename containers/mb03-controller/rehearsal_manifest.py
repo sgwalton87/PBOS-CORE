@@ -1,4 +1,4 @@
-"""Check a proposed read-only rehearsal job against a reviewed signed job export."""
+"""Render or check a local read-only rehearsal job against a reviewed candidate."""
 import argparse
 import copy
 import hashlib
@@ -8,9 +8,10 @@ import subprocess
 from pathlib import Path
 
 from rehearsal_gate import (ATTEMPT_ID, CLEAN_REHEARSAL_DATABASE, CONTROLLER_ENV_PINS, HASH, JOB, MISSION_NEON_BRANCH, NEON_BRANCH_ENV,
-                            NEON_DATABASE_ENV, PROJECT, REGION, REHEARSAL_JOB, REHEARSAL_ROLE, digest, literal_env,
-                            read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source,
-                            storage_bindings, verify_isolated_storage, verify_write_routes)
+                            NEON_DATABASE_ENV, PROJECT, REGION, REHEARSAL_JOB, REHEARSAL_ROLE, STAGING_PROJECT_NUMBER,
+                            cloud_run_secret_aliases, cloud_run_secret_version, controller_storage_routes, digest, literal_env,
+                            read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source, storage_bindings,
+                            verify_isolated_storage, verify_write_routes)
 from successor_handoff import REHEARSAL_WORKER_IMAGE, h, reviewed_transition
 from writer_handoff import HandoffError, require
 
@@ -20,8 +21,11 @@ SERVICE_ACCOUNT = f"{JOB}@{PROJECT}.iam.gserviceaccount.com"
 STATE_MOUNTS = ("/var/lib/pbos-missions", "/var/lib/pbos-evidence")
 OBSERVATION_MOUNT = "/var/lib/pbos-observation"
 PPS_MOUNT = "/var/run/pbos-canon"
-SHARED_MOUNTS = (OBSERVATION_MOUNT, PPS_MOUNT, "/var/run/secrets/mb03/observation", "/var/run/secrets/mb03/provider-public")
+SHARED_SECRET_MOUNTS = {"/var/run/secrets/mb03/observation": "key", "/var/run/secrets/mb03/provider-public": "public.pem"}
+SHARED_MOUNTS = (OBSERVATION_MOUNT, PPS_MOUNT, *SHARED_SECRET_MOUNTS)
 OPERATOR_MOUNT = "/var/run/secrets/mb03/operator"
+SECRET_ANNOTATION = "run.googleapis.com/secrets"
+STAGING_SECRETS = f"projects/{STAGING_PROJECT_NUMBER}/secrets/"
 MAX_STATE_BYTES = 32 * 1024 * 1024
 REHEARSAL_PINS = {
     "PBOS_CODEX_BINARY_SHA256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
@@ -61,13 +65,13 @@ def secret_volume(volume, path):
             "Expected exactly one secret volume reference")
     item, = volume["secret"]["items"]
     require(set(item) == {"key", "path"} and item["path"] == path, "Unexpected secret volume file")
-    return numbered_secret(volume["secret"]["secretName"], item["key"])
+    return numbered_secret(volume["secret"]["secretName"], item["key"]), item["key"]
 
 
 def job_template(job, expected_name):
     meta = job["metadata"]
     require(job["apiVersion"] == "run.googleapis.com/v1" and job["kind"] == "Job" and meta["name"] == expected_name
-            and meta.get("namespace", PROJECT) in (PROJECT, "211508256780")
+            and meta.get("namespace", PROJECT) in (PROJECT, STAGING_PROJECT_NUMBER)
             and meta.get("labels", {}).get("cloud.googleapis.com/location", REGION) == REGION,
             "Expected the named Cloud Run v1 job in staging")
     return job["spec"]["template"]["spec"]
@@ -85,6 +89,24 @@ def verify_state_seed(receipt, state_bytes, attempt, authority, expected_sha):
     state = json.loads(state_bytes)
     require(state["disposableNamespace"] == namespace and state["disposableAuthorityId"] == authority,
             "Rehearsal state seed bytes differ from the proposed namespace or authority")
+
+
+def readiness_env(signed_container, *, attempt, authority, state_sha, operator, host, journal_bucket, db_ref, neon_binding):
+    values = {name: literal_env(signed_container, name) for name in sorted(SHARED_ENV)}
+    values.update({
+        "PBOS_MISSION_EXECUTION_APPROVED": "false", "PBOS_REHEARSAL_EXECUTION_APPROVED": "false",
+        "PBOS_REHEARSAL_STORAGE_ID": attempt, "PBOS_STATE_NAMESPACE": f"mb03-rehearsal-{attempt}",
+        "PBOS_REHEARSAL_STATE_SHA256": state_sha, "PBOS_DISPOSABLE_AUTHORITY_ID": authority,
+        "PBOS_APPROVAL_PUBLIC_KEY_SHA256": operator, "PBOS_EXPECTED_NEON_HOST": host,
+        "PBOS_EXPECTED_NEON_ROLE": REHEARSAL_ROLE, "PBOS_DISPATCH_JOURNAL_BUCKET": journal_bucket,
+    })
+    if "neonBranch" in neon_binding:
+        values[NEON_DATABASE_ENV] = CLEAN_REHEARSAL_DATABASE
+        values[NEON_BRANCH_ENV] = neon_binding["neonBranch"]
+    env = {name: {"name": name, "value": value} for name, value in values.items()}
+    env["PBOS_DATABASE_URL"] = {"name": "PBOS_DATABASE_URL", "valueFrom": {"secretKeyRef": {
+        "name": numbered_secret(db_ref["name"], db_ref["key"]), "key": db_ref["key"]}}}
+    return env
 
 
 def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
@@ -137,24 +159,12 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
                 production_host.split(".")[0].removesuffix("-pooler"), "ep-silent-lab-ar43qcr3"},
             "Rehearsal readiness requires a separate Neon endpoint")
     neon_binding = rehearsal_neon_binding(container)
-
-    expected_env = {name: {"name": name, "value": literal_env(signed_container, name)} for name in SHARED_ENV}
-    expected_env.update({name: {"name": name, "value": value} for name, value in {
-        "PBOS_MISSION_EXECUTION_APPROVED": "false", "PBOS_REHEARSAL_EXECUTION_APPROVED": "false",
-        "PBOS_REHEARSAL_STORAGE_ID": attempt, "PBOS_STATE_NAMESPACE": f"mb03-rehearsal-{attempt}",
-        "PBOS_REHEARSAL_STATE_SHA256": state_sha,
-        "PBOS_DISPOSABLE_AUTHORITY_ID": authority, "PBOS_APPROVAL_PUBLIC_KEY_SHA256": operator,
-        "PBOS_EXPECTED_NEON_HOST": host, "PBOS_EXPECTED_NEON_ROLE": REHEARSAL_ROLE,
-        "PBOS_DISPATCH_JOURNAL_BUCKET": literal_env(container, "PBOS_DISPATCH_JOURNAL_BUCKET"),
-    }.items()})
-    if "neonBranch" in neon_binding:
-        expected_env[NEON_DATABASE_ENV] = {"name": NEON_DATABASE_ENV, "value": CLEAN_REHEARSAL_DATABASE}
-        expected_env[NEON_BRANCH_ENV] = {"name": NEON_BRANCH_ENV, "value": neon_binding["neonBranch"]}
     db_ref = env["PBOS_DATABASE_URL"]["valueFrom"]["secretKeyRef"]
-    database_secret = numbered_secret(db_ref["name"], db_ref["key"])
-    expected_env["PBOS_DATABASE_URL"] = {"name": "PBOS_DATABASE_URL", "valueFrom": {
-        "secretKeyRef": {"name": database_secret, "key": db_ref["key"]}}}
+    expected_env = readiness_env(signed_container, attempt=attempt, authority=authority, state_sha=state_sha,
+        operator=operator, host=host, journal_bucket=literal_env(container, "PBOS_DISPATCH_JOURNAL_BUCKET"),
+        db_ref=db_ref, neon_binding=neon_binding)
     require(env == expected_env, "Unexpected readiness environment, credentials or execution authorization")
+    database_secret = db_ref["name"]
 
     mounts = indexed(container["volumeMounts"], "mountPath", "rehearsal mount path")
     signed_mounts = indexed(signed_container["volumeMounts"], "mountPath", "signed mount path")
@@ -165,6 +175,10 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
             and len(volumes) == len(mounts), "Unexpected or aliased readiness mount or volume")
     require(all(mounts[path] == signed_mounts[path] for path in (*SHARED_MOUNTS, OPERATOR_MOUNT)),
             "Shared readiness mounts differ from reviewed controller paths")
+    signed_aliases = cloud_run_secret_aliases(signed)
+    aliases = cloud_run_secret_aliases(proposed)
+    require(all(signed_aliases.get(alias) == resource for alias, resource in aliases.items()),
+            "Readiness contains an unreviewed Cloud Run secret alias")
     snapshot_pin = literal_env(container, "PBOS_EXPECTED_STATE_SET_SHA256")
     require(re.fullmatch(HASH, snapshot_pin), "Rehearsal readiness requires a sealed canonical snapshot pin")
     canonical_mounts = {
@@ -184,12 +198,23 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
                     and [option for option in options if option.startswith("only-dir=")] == [f"only-dir={prefix}"],
                     "Expected the read-only sealed canonical and PPS storage routes")
         else:
-            secret_volume(volume, "key" if path.endswith("/observation") else "public.pem")
-    operator_secret = secret_volume(volumes[mounts[OPERATOR_MOUNT]["name"]], "public.pem")
+            name, version = secret_volume(volume, SHARED_SECRET_MOUNTS[path])
+            require(cloud_run_secret_version(name, version, aliases, path)
+                    == cloud_run_secret_version(name, version, signed_aliases, path),
+                    "Shared readiness secret differs from the signed candidate")
+    operator_secret, operator_version = secret_volume(volumes[mounts[OPERATOR_MOUNT]["name"]], "public.pem")
     signed_secrets = {v["secret"]["secretName"] for v in signed_volumes.values() if "secret" in v}
     signed_secrets.update(e["valueFrom"]["secretKeyRef"]["name"] for e in signed_env.values() if "valueFrom" in e)
-    require(database_secret != operator_secret and not signed_secrets.intersection((database_secret, operator_secret)),
-            "Readiness must use separate database and operator secret references")
+    signed_resources = {signed_aliases.get(name, STAGING_SECRETS + name) for name in signed_secrets}
+    for name, version, label in ((database_secret, db_ref["key"], "rehearsal Neon"),
+                                 (operator_secret, operator_version, "rehearsal operator")):
+        expected_resource = STAGING_SECRETS + name
+        require(cloud_run_secret_version(name, version, aliases, label) == f"{expected_resource}/versions/{version}"
+                and signed_aliases.get(name, expected_resource) == expected_resource,
+                "Rehearsal secret names must identify their exact staging secrets without redirection")
+        require(name not in signed_secrets and expected_resource not in signed_resources,
+                "Readiness must use separate database and operator secret references")
+    require(database_secret != operator_secret, "Readiness must use separate database and operator secret references")
 
     planned_storage, observed_storage = storage_bindings(production), storage_bindings(rehearsal)
     verify_isolated_storage(planned_storage, observed_storage)
@@ -218,7 +243,10 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
     expected_task["volumes"] = rehearsal["volumes"]
     expected_task["containers"][0].update(args=container["args"], env=container["env"], volumeMounts=container["volumeMounts"])
     effective_spec = h.promotion["effective_spec"]
-    require(digest(effective_spec(expected_spec)) == digest(effective_spec(proposed["spec"])),
+    expected, actual = effective_spec(expected_spec), effective_spec(proposed["spec"])
+    for spec in (expected, actual):
+        spec["template"].get("metadata", {}).get("annotations", {}).pop(SECRET_ANNOTATION, None)
+    require(digest(expected) == digest(actual),
             "Unexpected readiness workload, networking, or container settings")
     return {"status": "REHEARSAL_READINESS_MANIFEST_VERIFIED", "job": REHEARSAL_JOB, "attemptNonce": attempt,
             "controllerImage": image, "workerImage": REHEARSAL_WORKER_IMAGE, "bindings": observed_storage,
@@ -226,15 +254,81 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
             **neon_binding, "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False}
 
 
-def verify_manifest_for_transition(proposed, seed_receipt, seed_state, preview, reviewed_sha, before, execution, index_bytes):
+def render_rehearsal_job_manifest(signed, seed_receipt, seed_state, inputs):
+    """Build and verify the dedicated readiness job from local public pins and numbered references."""
+    require(isinstance(inputs, dict) and set(inputs) == {
+        "neonHost", "neonBranch", "neonSecret", "operatorPublicKeySha256", "operatorSecret",
+    }, "Expected only the rehearsal Neon and operator review inputs")
+    for key in ("neonSecret", "operatorSecret"):
+        ref = inputs[key]
+        require(isinstance(ref, dict) and set(ref) == {"name", "version"},
+                "Expected only a Secret Manager name and numbered version")
+        numbered_secret(ref["name"], ref["version"])
+
+    namespace = seed_receipt["namespace"]
+    require(isinstance(namespace, str) and re.fullmatch(r"mb03-rehearsal-" + ATTEMPT_ID, namespace),
+            "Expected a rehearsal UUID namespace in the state seed receipt")
+    attempt = namespace.removeprefix("mb03-rehearsal-")
+    authority, state_sha = seed_receipt["authorityId"], seed_receipt["stateSha256"]
+    routes = controller_storage_routes(REHEARSAL_JOB, attempt)
+
+    proposed = {"apiVersion": signed["apiVersion"], "kind": signed["kind"], "metadata": {
+        "name": REHEARSAL_JOB, "namespace": STAGING_PROJECT_NUMBER,
+        "labels": {"cloud.googleapis.com/location": REGION},
+    }, "spec": copy.deepcopy(signed["spec"])}
+    template = job_template(proposed, REHEARSAL_JOB)
+    template.update(taskCount=1, parallelism=1)
+    task = template["template"]["spec"]
+    task["maxRetries"] = 0
+    container, = task["containers"]
+    db, operator = inputs["neonSecret"], inputs["operatorSecret"]
+    env = readiness_env(container, attempt=attempt, authority=authority, state_sha=state_sha,
+        operator=inputs["operatorPublicKeySha256"], host=inputs["neonHost"], journal_bucket=routes["journalBucket"],
+        db_ref={"name": db["name"], "key": db["version"]}, neon_binding={"neonBranch": inputs["neonBranch"]})
+    container.update(args=[*ARGS, "--verify-rehearsal-bindings"], env=list(env.values()))
+    paths = {*STATE_MOUNTS, *SHARED_MOUNTS, OPERATOR_MOUNT}
+    container["volumeMounts"] = [mount for mount in container["volumeMounts"] if mount["mountPath"] in paths]
+    mounts = indexed(container["volumeMounts"], "mountPath", "rehearsal mount path")
+    retained_volumes = {mount["name"] for mount in mounts.values()}
+    task["volumes"] = [volume for volume in task["volumes"] if volume["name"] in retained_volumes]
+    volumes = indexed(task["volumes"], "name", "rehearsal volume")
+    for path, prefix in zip(STATE_MOUNTS, (routes["statePrefix"], routes["evidencePrefix"])):
+        mount = mounts[path]
+        mount.pop("readOnly", None)
+        csi = volumes[mount["name"]]["csi"]
+        csi["readOnly"] = True
+        attrs = csi["volumeAttributes"]
+        flags = [flag for flag in attrs["mountOptions"].split(",") if not flag.startswith("only-dir=")]
+        attrs.update(bucketName=routes["bucket"], mountOptions=",".join([f"only-dir={prefix}", *flags]))
+    volumes[mounts[OPERATOR_MOUNT]["name"]]["secret"] = {
+        "secretName": operator["name"], "items": [{"key": operator["version"], "path": "public.pem"}],
+    }
+    signed_aliases = cloud_run_secret_aliases(signed)
+    shared_names = {volumes[mounts[path]["name"]]["secret"]["secretName"] for path in SHARED_SECRET_MOUNTS}
+    shared_aliases = [f"{name}:{signed_aliases[name]}" for name in sorted(shared_names & signed_aliases.keys())]
+    properties = proposed["spec"]["template"]
+    if shared_aliases:
+        properties.setdefault("metadata", {}).setdefault("annotations", {})[SECRET_ANNOTATION] = ",".join(shared_aliases)
+    else:
+        properties.get("metadata", {}).get("annotations", {}).pop(SECRET_ANNOTATION, None)
+    report = verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state)
+    return {"manifest": proposed, "verification": report}
+
+
+def transition_candidate(preview, reviewed_sha, before, execution, index_bytes):
     candidate_spec, amd64_image = reviewed_transition(preview, reviewed_sha, before, execution, index_bytes)
-    signed_candidate = {**before, "spec": candidate_spec}
-    report = verify_rehearsal_job_manifest(signed_candidate, proposed, seed_receipt, seed_state)
-    return {**report, "planSha256": reviewed_sha, "controllerAmd64Image": amd64_image}
+    return {**before, "spec": candidate_spec}, {"planSha256": reviewed_sha, "controllerAmd64Image": amd64_image}
+
+
+def verify_manifest_for_transition(proposed, seed_receipt, seed_state, preview, reviewed_sha, before, execution, index_bytes):
+    candidate, transition = transition_candidate(preview, reviewed_sha, before, execution, index_bytes)
+    return {**verify_rehearsal_job_manifest(candidate, proposed, seed_receipt, seed_state), **transition}
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Verify a local read-only rehearsal job manifest")
+    parser = argparse.ArgumentParser(description="Render or verify a local read-only rehearsal job manifest",
+        epilog="Render input fields are neonHost, neonBranch, neonSecret, operatorPublicKeySha256 and operatorSecret. "
+               "Each secret reference contains name and version as strings.")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--signed-job", type=Path, help="Reviewed signed candidate job JSON")
     source.add_argument("--transition-plan", type=Path, help="Offline signed-job transition preview JSON")
@@ -242,7 +336,9 @@ def main():
     parser.add_argument("--before-job", type=Path, help="Signed job export used for the transition preview")
     parser.add_argument("--latest-execution", type=Path, help="Latest signed execution export used for the transition preview")
     parser.add_argument("--controller-index", type=Path, help="Published candidate controller OCI index bytes")
-    parser.add_argument("--rehearsal-job", type=Path, required=True, help="Proposed readiness-only job JSON")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--rehearsal-job", type=Path, help="Verify a proposed readiness-only job JSON")
+    mode.add_argument("--render-inputs", type=Path, help="Render from local Neon/operator pins and numbered secret references")
     parser.add_argument("--state-seed-receipt", type=Path, required=True, help="Local offline state-seed receipt JSON")
     parser.add_argument("--state-seed", type=Path, required=True, help="Exact local rehearsal Genesis state bytes")
     args = parser.parse_args()
@@ -252,16 +348,22 @@ def main():
     if args.signed_job and any(value is not None for value in transition_context):
         parser.error("Transition evidence requires --transition-plan")
     try:
-        proposed = read_review_export(args.rehearsal_job)
         seed_receipt = read_review_export(args.state_seed_receipt)
         seed_state = read_evidence_export(args.state_seed, MAX_STATE_BYTES)
+        transition = {}
         if args.transition_plan:
-            report = verify_manifest_for_transition(proposed, seed_receipt, seed_state, read_review_export(args.transition_plan),
+            candidate, transition = transition_candidate(read_review_export(args.transition_plan),
                 args.reviewed_plan_sha, read_review_export(args.before_job), read_review_export(args.latest_execution),
                 read_evidence_export(args.controller_index, 1024 * 1024))
         else:
-            report = verify_rehearsal_job_manifest(read_review_export(args.signed_job), proposed, seed_receipt, seed_state)
-        print(json.dumps(report, sort_keys=True))
+            candidate = read_review_export(args.signed_job)
+        if args.render_inputs:
+            output = render_rehearsal_job_manifest(candidate, seed_receipt, seed_state, read_review_export(args.render_inputs))
+            output["verification"].update(transition)
+        else:
+            report = verify_rehearsal_job_manifest(candidate, read_review_export(args.rehearsal_job), seed_receipt, seed_state)
+            output = {**report, **transition}
+        print(json.dumps(output, sort_keys=True))
     except HandoffError as error:
         parser.exit(1, f"Manifest verification held: {error}\n")
     except (KeyError, TypeError, ValueError, OSError, AttributeError, subprocess.SubprocessError):

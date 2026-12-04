@@ -102,20 +102,24 @@ def storage_bindings(task):
     return result
 
 
-def verify_write_routes(job, task, mounted):
+def controller_storage_routes(job, attempt=None):
     # Evaluate the very same selector used at the GCS HTTP boundary. Pass only public routing metadata.
-    ids = [e.get("value") for e in task["containers"][0]["env"] if e["name"] == "PBOS_REHEARSAL_STORAGE_ID"]
-    require(len(ids) <= 1 and all(isinstance(v, str) for v in ids), "Ambiguous storage routing identity")
     env = {"CLOUD_RUN_JOB": job}
-    if ids:
-        env["PBOS_REHEARSAL_STORAGE_ID"] = ids[0]
-    require(job == JOB or len(ids) == 1, "Disposable storage routing identity missing")
+    if attempt is not None:
+        env["PBOS_REHEARSAL_STORAGE_ID"] = attempt
+    require(job == JOB or attempt is not None, "Disposable storage routing identity missing")
     node = shutil.which("node")
     selector = Path(__file__).resolve().parents[2] / "pbos/genesis-state/mb03-storage-routes.cjs"
     require(node and selector.is_file(), "Cannot resolve controller storage routing implementation")
     result = subprocess.run([node, str(selector)], env=env, capture_output=True, timeout=5)
     require(result.returncode == 0, "Controller rejects the storage routing identity")
-    routes = json.loads(result.stdout)
+    return json.loads(result.stdout)
+
+
+def verify_write_routes(job, task, mounted):
+    ids = [e.get("value") for e in task["containers"][0]["env"] if e["name"] == "PBOS_REHEARSAL_STORAGE_ID"]
+    require(len(ids) <= 1 and all(isinstance(v, str) for v in ids), "Ambiguous storage routing identity")
+    routes = controller_storage_routes(job, ids[0] if ids else None)
     require(mounted["dispatchJournal"] == "gs://" + routes["journalBucket"], "Unreviewed dispatch journal bucket")
     for key, prefix in (("stateDestination", "statePrefix"), ("evidenceDestination", "evidencePrefix")):
         require(mounted[key] == f"gs://{routes['bucket']}/{routes[prefix]}",
