@@ -8,6 +8,7 @@ import runpy
 import shutil
 import subprocess
 import time
+from decimal import Decimal
 from urllib.parse import urlencode
 from pathlib import Path
 
@@ -142,16 +143,31 @@ def verify_isolated_storage(planned, observed):
                     f"Disposable {name} overlaps protected storage")
 
 
+def valid_generation(value):
+    return type(value) in (int, str) and re.fullmatch(r"[1-9][0-9]*", str(value)) is not None
+
+
+def require_ready_generation(resource):
+    generation = resource["metadata"].get("generation")
+    require(valid_generation(generation) and str(resource["status"].get("observedGeneration")) == str(generation),
+            "Staging resource generation is malformed or still reconciling")
+    require([c["status"] for c in resource["status"]["conditions"] if c["type"] == "Ready"] == ["True"],
+            "Staging resource is unready or reconciling")
+
+
+def valid_uid(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", value) is not None
+
+
 def inspect_deployed_storage(name, read=describe):
     require(isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9-]*", name) and name != JOB,
             "Expected a separate disposable staging job")
     def get(job_name):
         obj = read("jobs", job_name)
-        meta, status = obj["metadata"], obj["status"]
+        meta = obj["metadata"]
+        require_ready_generation(obj)
         require(meta["name"] == job_name and meta["namespace"] == "211508256780" and
-                meta["labels"]["cloud.googleapis.com/location"] == REGION and
-                str(status["observedGeneration"]) == str(meta["generation"]) and
-                [c["status"] for c in status["conditions"] if c["type"] == "Ready"] == ["True"],
+                meta["labels"]["cloud.googleapis.com/location"] == REGION and valid_uid(meta.get("uid")),
                 "Storage inspection requires the current ready staging job")
         task = obj["spec"]["template"]["spec"]["template"]["spec"]
         mounted = storage_bindings(task)
@@ -252,11 +268,8 @@ def deployment(controller_mode, read=describe):
     job = read("jobs", JOB)
     service = read("services", BROKER)
     for resource in (job, service):
-        generation = str(resource["metadata"]["generation"])
-        require(re.fullmatch(r"[1-9][0-9]*", generation) and generation == str(resource["status"]["observedGeneration"]),
-                "Staging resource generation is malformed or still reconciling")
-        require([c["status"] for c in resource["status"]["conditions"] if c["type"] == "Ready"] == ["True"],
-                "Staging resource is unready or reconciling")
+        require_ready_generation(resource)
+        require(valid_uid(resource["metadata"].get("uid")), "Staging resource UID is missing or malformed")
     traffic = service["status"]["traffic"]
     require(len(traffic) == 1 and traffic[0].get("percent") == 100 and traffic[0].get("revisionName"),
             "Broker does not serve a single verified revision")
@@ -335,9 +348,15 @@ def require_disposable_execution(execution):
 
 
 def evidence_time(value):
-    require(isinstance(value, str) and 0 < len(value) <= 64, "Malformed rehearsal evidence timestamp")
+    # Provider logs carry nanoseconds. Parse the whole second and fraction separately
+    # so neither datetime's microseconds nor a floating-point epoch rounds a boundary.
+    require(isinstance(value, str) and len(value) <= 64, "Malformed rehearsal evidence timestamp")
+    match = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
+                         r"(?:\.([0-9]{1,9}))?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", value)
+    require(match, "Malformed rehearsal evidence timestamp")
+    second, fraction, zone = match.groups()
     try:
-        return timestamp(value)
+        return Decimal(int(timestamp(second + zone))) + Decimal("0." + (fraction or "0"))
     except ValueError:
         raise HandoffError("Malformed rehearsal evidence timestamp") from None
 
@@ -626,7 +645,7 @@ def check(packet, review, current, now):
                 and observed[field] and planned[field] != observed[field], f"Disposable scope not isolated: {field}")
         differences.append({"field": field, "kind": kind, "mission": planned[field], "test": observed[field]})
     require(receipt["differences"] == differences, "Unapproved or incomplete rehearsal-to-mission differences")
-    issued, expires = timestamp(receipt["verifiedAt"]), timestamp(receipt["expiresAt"])
+    issued, expires = evidence_time(receipt["verifiedAt"]), evidence_time(receipt["expiresAt"])
     require(issued <= now < expires, "Rehearsal receipt expired or not yet valid")
     expected = receipt["plannedDeployment"]
     require(set(expected) == set(current), "Rehearsal deployment pins incomplete")
@@ -667,11 +686,11 @@ def completed_rehearsal_execution(execution, obj):
     labels = meta["labels"]
     require(obj["kind"] == "Execution" and meta["namespace"] == "211508256780" and meta["name"] == name
             and labels["cloud.googleapis.com/location"] == REGION and labels["run.googleapis.com/job"] == job_name
-            and isinstance(meta.get("uid"), str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", meta["uid"]),
+            and valid_uid(meta.get("uid")),
             "Disposable execution resource or UID mismatch")
     require(exact_count(spec.get("taskCount"), 1) and exact_count(spec.get("parallelism"), 1)
             and exact_count(status.get("succeededCount"), 1) and exact_count(spec["template"]["spec"].get("maxRetries"), 0)
-            and all(exact_count(status.get(k, 0), 0) for k in ("failedCount", "cancelledCount", "retriedCount"))
+            and all(exact_count(status.get(k, 0), 0) for k in ("failedCount", "cancelledCount", "retriedCount", "runningCount"))
             and [c["status"] for c in status["conditions"] if c["type"] == "Completed"] == ["True"]
             and evidence_time(status["startTime"]) <= evidence_time(status["completionTime"]),
             "Disposable execution did not complete once")
@@ -706,11 +725,12 @@ def verify_execution(receipt, read=describe_execution):
     labels = meta["labels"]
     require(meta["uid"] == receipt["executionUid"] and labels["run.googleapis.com/jobUid"] == receipt["executionJobUid"]
             and receipt["executionJobUid"] != receipt["plannedDeployment"]["jobUid"]
+            and valid_uid(receipt["executionJobUid"]) and valid_generation(receipt["executionJobGeneration"])
             and labels["run.googleapis.com/jobGeneration"] == receipt["executionJobGeneration"],
             "Disposable execution resource, UID or generation mismatch")
-    require(timestamp(completed) <= timestamp(receipt["verifiedAt"]),
+    require(evidence_time(completed) <= evidence_time(receipt["verifiedAt"]),
             "Disposable execution did not complete once before attestation")
-    require(timestamp(started) <= timestamp(receipt["executionStartedAt"]) <= timestamp(completed),
+    require(evidence_time(started) <= evidence_time(receipt["executionStartedAt"]) <= evidence_time(completed),
             "Recorded controller start is outside the provider execution window")
     contract = receipt["observedContract"]
     task = spec["template"]["spec"]
@@ -847,6 +867,23 @@ def inspect_fixture_ci(execution, worker_digest, bot_id, api=gh_json):
             "runStatus": run["status"], "conclusion": run["conclusion"]}
 
 
+def require_fixture_ci_steps(job):
+    # CI_BLOB pins a checkout followed by the shell step which checks HEAD, parent, diff and bytes.
+    names = ("Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "Run set -euo pipefail")
+    steps = job.get("steps")
+    message = "Missing or unsuccessful pinned checkout and edit verification steps"
+    require(isinstance(steps, list) and all(isinstance(step, dict) for step in steps), message)
+    last = 0
+    for name in names:
+        matches = [step for step in steps if step.get("name") == name]
+        require(len(matches) == 1, message)
+        step, = matches
+        number = step.get("number")
+        require(step.get("status") == "completed" and step.get("conclusion") == "success"
+                and type(number) is int and number > last, message)
+        last = number
+
+
 def verify_github(receipt, api=gh_json):
     head, run_id = receipt["draftHead"], receipt["ciRunId"]
     require(type(run_id) is int and run_id > 0 and receipt["observedContract"]["repositoryId"] == str(FIXTURE_ID)
@@ -867,9 +904,10 @@ def verify_github(receipt, api=gh_json):
             and jobs["jobs"][0]["conclusion"] == "success" and jobs["jobs"][0]["status"] == "completed"
             and exact_integer(jobs["jobs"][0]["run_id"], run_id) and exact_integer(jobs["jobs"][0]["run_attempt"], run["run_attempt"])
             and jobs["jobs"][0]["head_sha"] == head, "Missing exact checkout verification job")
+    require_fixture_ci_steps(jobs["jobs"][0])
     created, completed = run.get("created_at"), jobs["jobs"][0].get("completed_at")
     require(isinstance(created, str) and isinstance(completed, str)
-            and timestamp(receipt["executionStartedAt"]) <= timestamp(created) <= timestamp(completed) <= timestamp(receipt["verifiedAt"]),
+            and evidence_time(receipt["executionStartedAt"]) <= evidence_time(created) <= evidence_time(completed) <= evidence_time(receipt["verifiedAt"]),
             "Disposable exact-head CI is outside the rehearsal receipt window")
     fields = ("id", "head_sha", "run_attempt", "status", "conclusion", "created_at")
     discovered = find_fixture_ci(head, api)
@@ -887,12 +925,12 @@ def require_passing_rehearsal(controller_mode):
         number = packet["reviewComment"]
         require(type(number) is int and number > 0, "Missing independent rehearsal review ID")
         review_path = f"repos/{REPO}/issues/comments/{number}"
-        check(packet, gh_json(review_path), deployment(controller_mode), time.time())
+        check(packet, gh_json(review_path), deployment(controller_mode), Decimal(time.time_ns()).scaleb(-9))
         verify_execution(packet["receipt"])
         verify_github(packet["receipt"])
         # Recheck both the serving pins and the reviewer’s decision after the provider queries.
         current = deployment(controller_mode)
-        check(packet, gh_json(review_path), current, time.time())
+        check(packet, gh_json(review_path), current, Decimal(time.time_ns()).scaleb(-9))
     except HandoffError:
         raise
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
