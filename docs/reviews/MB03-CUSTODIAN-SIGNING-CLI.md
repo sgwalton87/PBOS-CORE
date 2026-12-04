@@ -14,6 +14,17 @@ permissions, oversized files, unknown missions, and altered source/scope.
 The utility does not activate keys, dispatch missions, or grant authority.
 Signed envelopes must be transferred through the approved operator channel.
 
+## Identify the disposable rehearsal public key
+
+From the reviewed Core checkout, run
+`./node_modules/.bin/tsx pbos/tools/mb03-mission-package.ts --inspect-rehearsal-public-key`
+with the path to the custodian's **rehearsal public PEM** as its sole argument.
+This offline inspection checks the same key format and exclusions as the rehearsal
+packager and prints the Ed25519 SPKI SHA-256 in the manifest's
+`operatorPublicKeySha256` field. It starts no signing window. The independent
+reviewer compares that digest with the fingerprint of the public key in the
+specific numbered staging secret version proposed for the rehearsal.
+
 ## Recovery of the interrupted Mission 001
 
 From a reviewed Core checkout with locked dependencies installed, inspect the

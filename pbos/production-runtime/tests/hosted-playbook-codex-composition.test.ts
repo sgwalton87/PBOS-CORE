@@ -343,7 +343,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         expect(live.size).toBe(0);
     });
 
-    it("passes the hosted worker checkpoint and retained archive to the disposable publisher verifier", async () => {
+    it("rejects an ordinary hosted checkpoint and archive at the disposable publication boundary", async () => {
         const content = "# Disposable MB-03 worker edit verified\n";
         const f = fixture("MB03-MISSION-001", GenesisStateRepository.createDisposable, false, content);
         const provision = vi.spyOn(VercelPlaybookProvider.prototype, "provision");
@@ -363,9 +363,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
             writerBotId: 1, checkpointSha256: createHash("sha256").update(checkpoint).digest("hex"),
             binding: provision.mock.calls[0][0], trust: f.composition.adapters.trust
         };
-        expect(verifyRehearsalWorkerOutput(context, checkpoint, archive)).toEqual({ content, workerEvidenceSha256: digest });
-        expect(() => verifyRehearsalWorkerOutput({ ...context, executionAttemptNonce: randomUUID() }, checkpoint, archive))
-            .toThrow("binding or retention mismatch");
+        expect(() => verifyRehearsalWorkerOutput(context, checkpoint, archive)).toThrow("attempt or state namespace mismatch");
     });
 
     it.each(["success", "base drift", "existing draft", "lost fence", "wrong nonce", "used slot", "cleanup failed",

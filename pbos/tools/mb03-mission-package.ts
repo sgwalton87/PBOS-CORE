@@ -345,7 +345,12 @@ function writeMissionPackage(args: string[]): void {
 
 /** Local-only CLI. It writes a package with mode 0600 and never handles a private key. */
 if (require.main === module) {
-    if (process.argv[2] === "--preview-disposable-rehearsal") {
+    if (process.argv[2] === "--inspect-rehearsal-public-key") {
+        const args = process.argv.slice(3);
+        if (args.length !== 1 || !args[0]) throw new Error("Pass the dedicated rehearsal public PEM file only.");
+        const operatorPublicKeySha256 = rehearsalPublicKeyFingerprint(boundedRegularFile(args[0], 16 * 1024));
+        process.stdout.write(JSON.stringify({ operatorPublicKeySha256 }) + "\n");
+    } else if (process.argv[2] === "--preview-disposable-rehearsal") {
         printRehearsalApprovalPreview(process.argv.slice(3));
     } else if (process.argv[2] === "--disposable-rehearsal") {
         writeRehearsalPackage(process.argv.slice(3));

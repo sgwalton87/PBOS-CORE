@@ -2,7 +2,7 @@ import reviewed from "../../infra/mb03/mission-001-continuation-review.json";
 import { evidenceDigest, evidenceJson, evidenceSha256 } from "../master-builder/remote-attestation";
 import { verifyProvision, verifyRemoteDisposal, verifyRemoteReturn } from "../master-builder/trusted-remote-worker";
 import type { RemoteWorkerBinding, RemoteWorkerTrust } from "../master-builder/trusted-remote-worker";
-import { PLAYBOOK_REMOTE_REPOSITORY, playbookRemotePath } from "../master-builder/playbook-remote-mission";
+import { isPlaybookRehearsalScope, playbookRemotePath } from "../master-builder/playbook-remote-mission";
 
 /** The host supplies the admitted binding and trust separately from the two stored byte streams. */
 export interface RehearsalPublicationContext {
@@ -27,13 +27,13 @@ export function verifyRehearsalWorkerOutput(context: RehearsalPublicationContext
   const { binding, trust } = context;
   const mission = binding.mission;
   if (mission.sourceSha !== reviewed.decision.originalSource) throw Error("Disposable worker source revision mismatch");
+  if (!isPlaybookRehearsalScope(mission) || mission.attemptId !== context.executionAttemptNonce)
+    throw Error("Disposable worker attempt or state namespace mismatch");
   const path = playbookRemotePath("MB03-MISSION-001");
   const now = Date.now();
   if (evidence.schema !== "pbos.mb03.hosted-remote-worker.v1" || evidenceJson(evidence.binding) !== evidenceJson(binding) ||
       binding.authorityId !== trust.authorityId || !evidenceSha256(binding.approvalDigest) ||
-      mission.repository !== PLAYBOOK_REMOTE_REPOSITORY || mission.attemptId !== context.executionAttemptNonce ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(context.executionAttemptNonce) ||
-      mission.environment !== "DISPOSABLE" || mission.missionId !== "MB03-MISSION-001" ||
+      mission.environment !== "DISPOSABLE" ||
       evidenceJson(mission.allowedPaths) !== evidenceJson([path]) || output.missionId !== mission.missionId ||
       output.repository !== mission.repository || output.revision !== mission.sourceSha || output.path !== path ||
       !(Date.parse(archive.retainUntil) > now)) throw Error("Disposable worker binding or retention mismatch");
