@@ -16,7 +16,6 @@ import successor_handoff as transition
 from test_continuation_review import failed_execution
 
 ATTEMPT = "d4a53f92-b93d-49d9-85db-adfc9b0c5870"
-AUTHORITY = "1eab9688-f032-4484-8e94-8112afa3ec0f"
 
 
 def task(job):
@@ -39,10 +38,17 @@ class RehearsalManifestTests(unittest.TestCase):
         cls.baseline = json.loads(subprocess.check_output(["ruby", "-ryaml", "-rjson", "-e",
             "puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))", str(path)], timeout=10))
 
+        with tempfile.TemporaryDirectory() as directory:
+            seed = Path(directory).resolve() / "genesis-state.json"
+            output = subprocess.check_output(["node", "--import", "tsx", "pbos/tools/mb03-rehearsal-state.ts",
+                                              ATTEMPT, str(seed)], cwd=CONTROLLER.parents[1], timeout=30)
+            cls.authority = json.loads(output)["authorityId"]
+            cls.seed_bytes = seed.read_bytes()
+
     def setUp(self):
-        self.seed_state = json.dumps({"disposableNamespace": f"mb03-rehearsal-{ATTEMPT}", "disposableAuthorityId": AUTHORITY}).encode()
+        self.seed_state = self.seed_bytes
         self.seed_receipt = {"status": "REHEARSAL_STATE_SEEDED", "namespace": f"mb03-rehearsal-{ATTEMPT}",
-            "authorityId": AUTHORITY, "stateSha256": hashlib.sha256(self.seed_state).hexdigest(),
+            "authorityId": self.authority, "stateSha256": hashlib.sha256(self.seed_state).hexdigest(),
             "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False}
         self.render_inputs = {"neonHost": "ep-rehearsal-pooler.neon.tech", "neonBranch": "br-fixture-rehearsal",
             "neonSecret": {"name": "mb03-rehearsal-neon", "version": "2"}, "operatorPublicKeySha256": "a" * 64,
@@ -64,7 +70,7 @@ class RehearsalManifestTests(unittest.TestCase):
         for name, value in {
             "PBOS_MISSION_EXECUTION_APPROVED": "false", "PBOS_REHEARSAL_EXECUTION_APPROVED": "false",
             "PBOS_REHEARSAL_STORAGE_ID": ATTEMPT, "PBOS_STATE_NAMESPACE": f"mb03-rehearsal-{ATTEMPT}",
-            "PBOS_DISPOSABLE_AUTHORITY_ID": AUTHORITY, "PBOS_REHEARSAL_STATE_SHA256": self.seed_receipt["stateSha256"],
+            "PBOS_DISPOSABLE_AUTHORITY_ID": self.authority, "PBOS_REHEARSAL_STATE_SHA256": self.seed_receipt["stateSha256"],
             "PBOS_APPROVAL_PUBLIC_KEY_SHA256": "a" * 64, "PBOS_EXPECTED_NEON_HOST": "ep-rehearsal-pooler.neon.tech",
             "PBOS_EXPECTED_NEON_ROLE": "pbos_mb03_rehearsal_executor",
             "PBOS_DISPATCH_JOURNAL_BUCKET": "pbos-genesis-staging-mb03-rehearsal-journal",
@@ -146,7 +152,7 @@ class RehearsalManifestTests(unittest.TestCase):
                 self.assertRaisesRegex(manifest.HandoffError, "seed SHA-256"):
             self.render()
         for changes in ({"namespace": "mb03-nonrehearsal-" + ATTEMPT}, {"missionExecutionAuthorized": True},
-                        {"namespace": "mb03-rehearsal-" + AUTHORITY}, {"authorityId": ATTEMPT}):
+                        {"namespace": "mb03-rehearsal-" + self.authority}, {"authorityId": ATTEMPT}):
             with self.subTest(changes=changes), patch.dict(self.seed_receipt, changes), self.assertRaises(manifest.HandoffError):
                 self.render()
 
@@ -221,20 +227,30 @@ class RehearsalManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(manifest.HandoffError, "signed job"):
             self.verify()
 
+    def test_matching_digest_does_not_admit_a_seed_without_a_queue_head(self):
+        state = json.loads(self.seed_state)
+        state["missionQueue"] = []
+        self.seed_state = json.dumps(state).encode()
+        self.seed_receipt["stateSha256"] = hashlib.sha256(self.seed_state).hexdigest()
+        self.environment("PBOS_REHEARSAL_STATE_SHA256")["value"] = self.seed_receipt["stateSha256"]
+        for check in (self.verify, self.render):
+            with self.subTest(check=check.__name__), self.assertRaises(manifest.HandoffError):
+                check()
+
     def test_requires_the_reviewed_seed_receipt_namespace_authority_and_exact_bytes(self):
         seed_pin = self.environment("PBOS_REHEARSAL_STATE_SHA256")
         for target, changes in (
                 (seed_pin, {"value": "a" * 64}), (seed_pin, {"valueFrom": {"secretKeyRef": {"name": "seed", "key": "1"}}}),
                 (self.seed_receipt, {"stateSha256": "a" * 64}), (self.seed_receipt, {"namespace": "mb03-other"}),
                 (self.seed_receipt, {"authorityId": ATTEMPT}), (self.seed_receipt, {"missionExecutionAuthorized": True}),
-                (self.environment("PBOS_REHEARSAL_STORAGE_ID"), {"value": AUTHORITY}),
+                (self.environment("PBOS_REHEARSAL_STORAGE_ID"), {"value": self.authority}),
                 (self.environment("PBOS_DISPOSABLE_AUTHORITY_ID"), {"value": ATTEMPT})):
             with self.subTest(fields=list(changes)), patch.dict(target, changes), self.assertRaises(manifest.HandoffError):
                 self.verify()
         with patch.object(self, "seed_state", self.seed_state + b"\n"), \
                 self.assertRaisesRegex(manifest.HandoffError, "seed SHA-256"):
             self.verify()
-        alternate = self.seed_state.replace(AUTHORITY.encode(), ATTEMPT.encode())
+        alternate = self.seed_state.replace(self.authority.encode(), ATTEMPT.encode())
         altered_sha = hashlib.sha256(alternate).hexdigest()
         with patch.object(self, "seed_state", alternate), patch.dict(seed_pin, value=altered_sha), \
                 patch.dict(self.seed_receipt, stateSha256=altered_sha), \
@@ -279,6 +295,15 @@ class RehearsalManifestTests(unittest.TestCase):
             with self.subTest(fields=list(changes)), patch.dict(target, changes), self.assertRaises(manifest.HandoffError):
                 self.verify()
 
+    def test_matching_manifests_must_use_the_files_prepared_by_the_secret_wrapper_and_mounts(self):
+        signed, = task(self.signed)["containers"]
+        for name in ("PBOS_OBSERVATION_HOME", "PBOS_PPS_DIRECTORY", "PBOS_OBSERVATION_KEY_FILE",
+                     "PBOS_PROVIDER_PUBLIC_KEY_FILE", "PBOS_APPROVAL_PUBLIC_KEY_FILE"):
+            original = next(entry for entry in signed["env"] if entry["name"] == name)
+            with self.subTest(name=name), patch.dict(original, value="/unprepared/location"), \
+                    patch.dict(self.environment(name), value="/unprepared/location"), self.assertRaises(manifest.HandoffError):
+                self.verify()
+
     def test_matching_manifests_cannot_substitute_a_canonical_storage_route(self):
         proposed = self.volume("observation-state")["csi"]["volumeAttributes"]
         signed = next(v for v in task(self.signed)["volumes"] if v["name"] == "observation-state")["csi"]["volumeAttributes"]
@@ -301,11 +326,11 @@ class RehearsalManifestTests(unittest.TestCase):
                        "--state-seed-receipt", str(receipt), "--state-seed", str(seed)]
             env = {"PATH": directory, "PYTHONDONTWRITEBYTECODE": "1"}
             output = subprocess.run([*command, "--render-inputs", str(inputs)], env=env, capture_output=True,
-                                    text=True, timeout=10, check=True)
+                                    text=True, timeout=60, check=True)
             rendered = json.loads(output.stdout)
             rehearsal.write_text(json.dumps(rendered["manifest"]), encoding="utf-8")
             result = subprocess.run([*command, "--rehearsal-job", str(rehearsal)], env=env, capture_output=True,
-                                    text=True, timeout=10, check=True)
+                                    text=True, timeout=60, check=True)
             self.assertEqual(json.loads(result.stdout), rendered["verification"])
             self.assertEqual(output.stderr, "")
             self.assertEqual(result.stderr, "")

@@ -3,8 +3,10 @@ import argparse
 import copy
 import hashlib
 import json
+import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 from rehearsal_gate import (ATTEMPT_ID, CLEAN_REHEARSAL_DATABASE, CONTROLLER_ENV_PINS, HASH, JOB, MISSION_NEON_BRANCH, NEON_BRANCH_ENV,
@@ -35,6 +37,10 @@ REHEARSAL_PINS = {
     "PBOS_MODEL_ORIGIN": "https://mb03-model-ingress.playbookseriesinc.org",
     "PBOS_MODEL_ADMIN_ORIGIN": "https://mb03-model-admin.playbookseriesinc.org",
     "PBOS_MISSION_INPUT_FILE": "/var/lib/pbos-missions/mission.json",
+    "PBOS_OBSERVATION_HOME": OBSERVATION_MOUNT, "PBOS_PPS_DIRECTORY": PPS_MOUNT,
+    "PBOS_OBSERVATION_KEY_FILE": "/var/lib/pbos-private/observation-key",
+    "PBOS_PROVIDER_PUBLIC_KEY_FILE": "/var/lib/pbos-private/provider-public.pem",
+    "PBOS_APPROVAL_PUBLIC_KEY_FILE": "/var/lib/pbos-private/operator-public.pem",
     "PBOS_DISPOSABLE_STATE_FILE": "/var/lib/pbos-missions/genesis-state.json",
     "PBOS_EVIDENCE_DIRECTORY": "/var/lib/pbos-evidence", "PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT": SERVICE_ACCOUNT,
 }
@@ -91,6 +97,29 @@ def verify_state_seed(receipt, state_bytes, attempt, authority, expected_sha):
             "Rehearsal state seed bytes differ from the proposed namespace or authority")
 
 
+def inspect_seed_admission(state_bytes, attempt, authority, expected_sha):
+    """Run the controller's read-only admission logic on the exact bytes under review."""
+    root = Path(__file__).resolve().parents[2]
+    require("CLOUD_RUN_JOB" not in os.environ, "Inspect the rehearsal seed outside Cloud Run jobs")
+    try:
+        with tempfile.NamedTemporaryFile(prefix="mb03-seed-inspection-") as snapshot:
+            snapshot.write(state_bytes)
+            snapshot.flush()
+            result = subprocess.run(["node", "--import", "tsx", "pbos/tools/mb03-rehearsal-state.ts", "--inspect",
+                                     attempt, authority, expected_sha, snapshot.name], cwd=root,
+                                    env={"PATH": os.environ.get("PATH", os.defpath)}, capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        raise HandoffError("Offline rehearsal seed inspector is unavailable") from None
+    if result.returncode:
+        reason = result.stderr.decode(errors="replace").strip()
+        diagnostic = reason if re.fullmatch(r"[A-Za-z .]{1,100}", reason) else "inspector failed or is unavailable"
+        raise HandoffError("Rehearsal seed admission failed: " + diagnostic)
+    report = parse_evidence_json(result.stdout)
+    require(report == {"status": "REHEARSAL_SEED_ADMISSION_VERIFIED", "stateSha256": expected_sha,
+                       "namespace": f"mb03-rehearsal-{attempt}", "authorityId": authority,
+                       "queueHead": "MB03-MISSION-001"}, "Missing or mismatched rehearsal seed admission result")
+
+
 def readiness_env(signed_container, *, attempt, authority, state_sha, operator, host, journal_bucket, db_ref, neon_binding):
     values = {name: literal_env(signed_container, name) for name in sorted(SHARED_ENV)}
     values.update({
@@ -129,9 +158,10 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
             "Rehearsal readiness must use the signed controller identity and the read-only entrypoint")
     image = signed_container["image"]
     require(re.fullmatch(re.escape(h.CONTROLLER) + HASH, image) and image == container["image"]
-            and literal_env(signed_container, "PBOS_PLAYBOOK_IMAGE") == REHEARSAL_WORKER_IMAGE
-            and all(literal_env(signed_container, name) == pin for name, pin in REHEARSAL_PINS.items()),
-            "Rehearsal readiness requires the reviewed controller, worker and runtime pins")
+            and literal_env(signed_container, "PBOS_PLAYBOOK_IMAGE") == REHEARSAL_WORKER_IMAGE,
+            "Rehearsal readiness requires the reviewed controller and worker images")
+    for name, pin in REHEARSAL_PINS.items():
+        require(literal_env(signed_container, name) == pin, f"Rehearsal readiness runtime pin differs: {name}")
     reviewed_playbook_source(signed_container)
 
     env = indexed(container["env"], "name", "rehearsal environment name")
@@ -248,6 +278,7 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
         spec["template"].get("metadata", {}).get("annotations", {}).pop(SECRET_ANNOTATION, None)
     require(digest(expected) == digest(actual),
             "Unexpected readiness workload, networking, or container settings")
+    inspect_seed_admission(seed_state, attempt, authority, state_sha)
     return {"status": "REHEARSAL_READINESS_MANIFEST_VERIFIED", "job": REHEARSAL_JOB, "attemptNonce": attempt,
             "controllerImage": image, "workerImage": REHEARSAL_WORKER_IMAGE, "bindings": observed_storage,
             "signedSpecSha256": digest(signed["spec"]), "manifestSha256": digest(proposed), "seedStateSha256": state_sha,
