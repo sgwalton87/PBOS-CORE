@@ -5,7 +5,7 @@ import { GenesisStateRepository } from "../genesis-state";
 import { PullRequestReference } from "../platform";
 import { RemediationState } from "../validation-automation";
 import { AutonomousBuildBatch, AutonomousBatchState, BatchTelemetryEvent, BatchTelemetryReporter, BatchTelemetryType } from "./contracts";
-import { ProductionRuntimeService } from "../production-runtime";
+import { GovernedMissionQueue, ProductionRuntimeService } from "../production-runtime";
 import { PlaybookCanonMissionPlanner, PlaybookCanonProductGraph } from "../application-readiness";
 
 export class AutonomousBatchService implements BatchTelemetryReporter {
@@ -155,9 +155,12 @@ export class AutonomousBatchService implements BatchTelemetryReporter {
         if (canonGraph.revision !== governedRevision) {
             throw new Error(`Playbook canon graph revision ${canonGraph.revision} does not match governed revision ${governedRevision}.`);
         }
-        const items = new PlaybookCanonMissionPlanner().compile(canonGraph, this.state.missionQueue(systemId));
-        this.production.reconcileQueue(systemId, items);
-        return this.production.snapshot().nextMission;
+        const previous = this.state.missionQueue(systemId);
+        // An in-flight mission or recorded hold still belongs to execution recovery.
+        if (previous.some(item => item.status === "ACTIVE" || item.executionBlocker)) return undefined;
+        const items = new PlaybookCanonMissionPlanner().compile(canonGraph, previous);
+        const reconciled = this.production.reconcileQueue(systemId, items, previous);
+        return new GovernedMissionQueue().next(reconciled);
     }
 
     private record(batch: AutonomousBuildBatch, type: BatchTelemetryType, title: string, detail: string): void {

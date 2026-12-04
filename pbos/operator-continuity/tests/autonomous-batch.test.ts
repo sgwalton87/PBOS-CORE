@@ -3,7 +3,8 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { describe, expect, it } from "vitest";
 import { GenesisStateRepository } from "../../genesis-state";
-import { ProductionRuntimeService } from "../../production-runtime";
+import { ProductionRuntimeService, type MissionQueueItem } from "../../production-runtime";
+import { PLAYBOOK_CANONICAL_ONBOARDING_PATHWAYS, PLAYBOOK_REQUIRED_CANONICAL_JOURNEY_IDS } from "../../application-readiness/playbook-full-canonical-roadmap";
 import { createPlaybookBlueprint } from "../../reference-systems";
 import { AutonomousBatchService } from "../index";
 
@@ -17,6 +18,75 @@ const session = {
 };
 
 describe("CIP-051 autonomous build batches", () => {
+    const playbook = "PLAYBOOK-SYSTEM-001";
+    const observed = { schemaVersion: 1, repository: "sgwalton87/playbook-platform", revision: "1".repeat(40),
+        sources: [], phases: [], requirements: [], routes: [], operatingSystems: [], onboardingPathways: [],
+        productJourneyIds: [], blockers: ["CANON_SOURCE_MISSING:CODEX.md"], certificationReady: false } as const;
+    const candidate: MissionQueueItem = { systemId: playbook, missionId: "048-canon-authority", title: "Canon",
+        dependencies: [], rationale: "Recorded queue entry", status: "ELIGIBLE", approvalRequired: false, evidenceIds: [] };
+
+    it.each(["ACTIVE", "BLOCKED"] as const)("keeps a persisted %s mission fenced across canon refresh", status => {
+        const file = join(mkdtempSync(join(tmpdir(), "pbos-refresh-held-")), "state.json");
+        const state = new GenesisStateRepository(file);
+        const held = { ...candidate, status, ...(status === "BLOCKED" ?
+            { executionBlocker: "Awaiting provider reconciliation", blockedRunId: "prior-run" } : {}) };
+        state.saveMissionQueue([held], playbook);
+        expect(new AutonomousBatchService(state).prepareReadinessQueue(playbook, observed.revision, observed)).toBeUndefined();
+        expect(new GenesisStateRepository(file).missionQueue(playbook)).toEqual([held]);
+    });
+
+    it("reselects within Playbook after a recorded source is restored and coalesces repeat observations", () => {
+        const file = join(mkdtempSync(join(tmpdir(), "pbos-refresh-replan-")), "state.json");
+        const state = new GenesisStateRepository(file);
+        const sibling = { ...candidate, systemId: "OTHER-SYSTEM", missionId: "other-eligible" };
+        state.saveMissionQueue([sibling], sibling.systemId);
+        const service = new AutonomousBatchService(state);
+        expect(service.prepareReadinessQueue(playbook, observed.revision, observed)?.missionId).toBe("048-canon-authority");
+        const restored = { ...observed, revision: "2".repeat(40), blockers: [],
+            sources: [{ path: "CODEX.md", contentLength: 5, sha256: "c".repeat(64) }] };
+        expect(service.prepareReadinessQueue(playbook, restored.revision, restored)?.missionId).toBe("048-canon-journeys");
+        const expected = state.missionQueue(playbook);
+        const reopened = new GenesisStateRepository(file);
+        expect(new AutonomousBatchService(reopened).prepareReadinessQueue(playbook, restored.revision, restored)?.missionId)
+            .toBe("048-canon-journeys");
+        expect(reopened.missionQueue(playbook)).toEqual(expected);
+        expect(reopened.missionQueue(sibling.systemId)).toEqual([sibling]);
+    });
+
+    it("promotes design repair when a previously mapped route regresses and reverses it on restoration", () => {
+        const file = join(mkdtempSync(join(tmpdir(), "pbos-refresh-design-")), "state.json");
+        const service = new AutonomousBatchService(new GenesisStateRepository(file));
+        const mappedRoute = { route: "/dashboard", implementationPath: "app/dashboard/page.tsx",
+            canonStatus: "MAPPED" as const, designCanonIds: ["PGSL-007"] };
+        const mapped = { ...observed, blockers: [], sources: [{ path: "CODEX.md", contentLength: 5, sha256: "c".repeat(64) }],
+            routes: [mappedRoute], productJourneyIds: PLAYBOOK_REQUIRED_CANONICAL_JOURNEY_IDS,
+            onboardingPathways: PLAYBOOK_CANONICAL_ONBOARDING_PATHWAYS.map(path => ({ ...path, status: "MISSING" })) };
+        const previousNext = service.prepareReadinessQueue(playbook, mapped.revision, mapped);
+        expect(previousNext?.missionId).toBe("048-phase-01-item-canonical-phase-definition-is-missing");
+        const regressed = { ...mapped, revision: "2".repeat(40), routes: [{ ...mappedRoute, designCanonIds: [] }] };
+        expect(service.prepareReadinessQueue(playbook, regressed.revision, regressed)?.missionId).toBe("048-canon-design");
+        const persisted = new GenesisStateRepository(file);
+        const regressedQueue = persisted.missionQueue(playbook);
+        expect(regressedQueue.find(item => item.missionId === previousNext?.missionId)?.status).toBe("BLOCKED");
+        expect(new AutonomousBatchService(persisted).prepareReadinessQueue(playbook, regressed.revision, regressed)?.missionId)
+            .toBe("048-canon-design");
+        expect(persisted.missionQueue(playbook)).toEqual(regressedQueue);
+        const restored = { ...mapped, revision: "3".repeat(40) };
+        expect(service.prepareReadinessQueue(playbook, restored.revision, restored)?.missionId).toBe(previousNext?.missionId);
+    });
+
+    it("preserves a hold recorded by another repository client after the planner read its inputs", () => {
+        const file = join(mkdtempSync(join(tmpdir(), "pbos-refresh-race-")), "state.json");
+        const state = new GenesisStateRepository(file);
+        const otherClient = new GenesisStateRepository(file);
+        state.saveMissionQueue([candidate], playbook);
+        const prior = state.missionQueue(playbook);
+        const held = { ...candidate, status: "BLOCKED" as const, executionBlocker: "Await reconciliation", blockedRunId: "other-run" };
+        otherClient.saveMissionQueue([held], playbook);
+        expect(() => new ProductionRuntimeService(state).reconcileQueue(playbook, [candidate], prior)).toThrow("Queue changed");
+        expect(otherClient.missionQueue(playbook)).toEqual([held]);
+    });
+
     it("refuses to create a Playbook queue without the exact-revision full-canon graph", () => {
         const state = new GenesisStateRepository(join(mkdtempSync(join(tmpdir(), "pbos-isolation-policy-")), "state.json"));
         expect(() => new AutonomousBatchService(state).prepareReadinessQueue("PLAYBOOK-SYSTEM-001", "abcdef1"))

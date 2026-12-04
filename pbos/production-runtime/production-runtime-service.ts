@@ -664,7 +664,7 @@ export class ProductionRuntimeService {
         const updated = { ...current, status, evidenceIds: [...new Set([...current.evidenceIds, ...evidenceIds])],
             executionBlocker: status === "ACTIVE" || status === "COMPLETE" ? undefined : current.executionBlocker,
             blockedRunId: status === "ACTIVE" || status === "COMPLETE" ? undefined : current.blockedRunId };
-        this.reconcileQueue(systemId, items.map(item => item.missionId === missionId ? updated : item));
+        this.reconcileQueue(systemId, items.map(item => item.missionId === missionId ? updated : item), items);
         return this.state.missionQueue(systemId).find(item => item.missionId === missionId)!;
     }
 
@@ -676,16 +676,16 @@ export class ProductionRuntimeService {
         const updated: MissionQueueItem = { ...current, status: "BLOCKED", rationale: `Execution blocked: ${reason}`,
             executionBlocker: reason, blockedRunId: runId,
             evidenceIds: [...new Set([...current.evidenceIds, ...evidenceIds])] };
-        this.reconcileQueue(run.systemId, items.map(item => item.missionId === current.missionId ? updated : item));
+        this.reconcileQueue(run.systemId, items.map(item => item.missionId === current.missionId ? updated : item), items);
         this.event(run, "MISSION_EXECUTION_BLOCKED", "Mission selection is blocked until the existing run is recovered.", {
             missionId: current.missionId, reason
         }, "WARN");
         return this.state.missionQueue(run.systemId).find(item => item.missionId === current.missionId)!;
     }
 
-    reconcileQueue(systemId: string, items: readonly MissionQueueItem[]): readonly MissionQueueItem[] {
+    reconcileQueue(systemId: string, items: readonly MissionQueueItem[], expectedQueue?: readonly MissionQueueItem[]): readonly MissionQueueItem[] {
         const reconciled = new GovernedMissionQueue().reconcile(items);
-        this.state.saveMissionQueue(reconciled, systemId);
+        this.state.saveMissionQueue(reconciled, systemId, expectedQueue);
         return reconciled;
     }
 
@@ -712,7 +712,7 @@ export class ProductionRuntimeService {
                     executionBlocker: undefined, blockedRunId: undefined } : item);
             }
         }
-        return this.reconcileQueue(systemId, updated);
+        return this.reconcileQueue(systemId, updated, items);
     }
 
     activeRun(repository?: string): ProductionRun | undefined {
