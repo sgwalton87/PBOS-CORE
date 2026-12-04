@@ -57,7 +57,8 @@ describe("disposable rehearsal publication preflight", () => {
     repositories: [repo], permissions: {contents: "write", pull_requests: "write", metadata: "read"}});
 
   it.each([
-    ["ready", undefined], ["sibling ref", undefined], ["public fixture", "REHEARSAL_WRITER_VISIBILITY"],
+    ["ready", undefined], ["sibling ref", undefined], ["parent exists", "branch or proposal"],
+    ["child exists", "branch or proposal"], ["public fixture", "REHEARSAL_WRITER_VISIBILITY"],
     ["wrong ref", "ref identity"], ["noncommit ref", "ref identity"], ["unrelated inventory", "branch or proposal"],
     ["base moved", "base or reviewed input"], ["input changed", "base or reviewed input"],
     ["branch exists", "branch or proposal"], ["closed draft exists", "branch or proposal"], ["invalid refs", "branch or proposal"]
@@ -76,7 +77,11 @@ describe("disposable rehearsal publication preflight", () => {
         return Response.json({truncated: false, tree: [{path: "docs/pbos-missions/MB03-MISSION-001.md",
           type: "blob", mode: "100644", sha: scenario === "input changed" ? "b".repeat(40) : rehearsalInputBlob}]});
       }
-      if (url.pathname === root + "/git/matching-refs/heads/" + branch) {
+      if (url.pathname === root + "/git/matching-refs/heads/pbos") {
+        if (scenario === "parent exists" || scenario === "child exists") {
+          const name = scenario === "parent exists" ? "pbos" : branch + "/preview";
+          return Response.json([{ref: "refs/heads/" + name, object: {type: "commit", sha: rehearsalBase}}]);
+        }
         if (scenario === "unrelated inventory") return Response.json([{ref: "refs/heads/unrelated"}]);
         if (scenario === "sibling ref") return Response.json([{ref: "refs/heads/" + branch + "-notes", object: {type: "commit", sha: rehearsalBase}}]);
         if (scenario === "invalid refs") return Response.json({});
