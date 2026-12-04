@@ -11,7 +11,7 @@ from rehearsal_gate import (ATTEMPT_ID, HASH, PROJECT, REGION, REHEARSAL_JOB, ST
                             evidence_time, exact_count, literal_env, read_evidence_export, read_review_export,
                             rehearsal_neon_binding, rehearsal_stdout_marker, require_disposable_execution,
                             reviewed_playbook_source, storage_bindings)
-from rehearsal_manifest import (ARGS, COMMAND, OPERATOR_MOUNT, REHEARSAL_PINS, SERVICE_ACCOUNT,
+from rehearsal_manifest import (ARGS, COMMAND, OPERATOR_MOUNT, REHEARSAL_PINS, REHEARSAL_ROLE, SERVICE_ACCOUNT,
                                 SHARED_MOUNTS, SHARED_SECRET_MOUNTS, STATE_MOUNTS, STAGING_SECRETS, indexed, job_template,
                                 readiness_env, secret_volume)
 from successor_handoff import REHEARSAL_WORKER_IMAGE, h
