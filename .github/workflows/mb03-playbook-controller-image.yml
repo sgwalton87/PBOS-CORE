@@ -26,6 +26,10 @@ on:
   pull_request:
     paths:
       - infra/neon/**
+      - pbos/production-runtime/github-app-playbook-pr-api.ts
+      - tests/github-app-playbook-pr-api.test.ts
+      - pbos/production-runtime/tests/disposable-publication.test.ts
+      - pbos/production-runtime/tests/fixtures/disposable-publication-provider.ts
       - pbos/production-runtime/neon-fenced-lease-provider.ts
       - pbos/production-runtime/neon-fenced-mission-checkpoint.ts
       - pbos/production-runtime/neon-mission-approval-nonce-ledger.ts
