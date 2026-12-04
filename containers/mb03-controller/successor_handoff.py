@@ -245,6 +245,43 @@ def prospective_rehearsal_image_parity(preview, reviewed_sha, before, execution,
     return result
 
 
+def read_rehearsal_transition_baseline(request):
+    """Read the pinned signed job and its latest execution for the transition verifier."""
+    endpoint = h.promotion["ENDPOINT"]
+    before = request("GET", endpoint)
+    check_configuration(before, DEPLOYED_GENERATION, checked_image(DEPLOYED_DIGEST))
+    latest = before["status"]["latestCreatedExecution"]["name"]
+    require(isinstance(latest, str) and re.fullmatch(re.escape(terminal.JOB) + r"-[a-z0-9]+", latest),
+            "Invalid latest signed controller execution name")
+    execution_path = f"{endpoint.rsplit('/jobs/', 1)[0]}/executions/{latest}"
+    return before, request("GET", execution_path)
+
+
+def rollout_reviewed_rehearsal_transition(request, mode, preview, reviewed_sha, index_bytes, *, pause=time.sleep):
+    """Preview or replace the signed job once after a protected caller verifies independent approval."""
+    require(mode in ("--preview", "--apply") and preview["plan"]["schema"] == TWO_IMAGE_TRANSITION_SCHEMA,
+            "Expected the reviewed controller and worker transition")
+    require(isinstance(reviewed_sha, str) and re.fullmatch(r"[0-9a-f]{64}", reviewed_sha)
+            and reviewed_sha == preview["planSha256"], "Expected the independently reviewed plan SHA-256")
+    before, execution = read_rehearsal_transition_baseline(request)
+    desired, amd64 = reviewed_transition(preview, reviewed_sha, before, execution, index_bytes)
+    manifest = {"apiVersion": "run.googleapis.com/v1", "kind": "Job", "metadata": {"name": terminal.JOB}, "spec": desired}
+
+    def check_readback(current, generation):
+        if generation == DEPLOYED_GENERATION:
+            reviewed_transition(preview, reviewed_sha, current, execution, index_bytes)
+        else:
+            verify_rehearsal_image_transition(preview, reviewed_sha, before, execution, current, index_bytes)
+
+    h.promotion["apply_reviewed"](mode, request, pause, before, manifest, h.promotion["effective_spec"](desired),
+                                  check_readback, DEPLOYED_GENERATION, endpoint=h.promotion["ENDPOINT"])
+    applied = mode == "--apply"
+    return {"status": "REHEARSAL_IMAGE_TRANSITION_VERIFIED" if applied else "SERVER_PREVIEW_VERIFIED",
+            "planSha256": reviewed_sha, "generation": DEPLOYED_GENERATION + int(applied),
+            "executionCount": before["status"]["executionCount"], "controllerAmd64Image": amd64,
+            "missionAuthorized": False}
+
+
 def rollout(request, image, mode):
     desired = checked_image(image)
     require(desired not in (h.IMAGE, continuation.IMAGE) and mode in ("--preview", "--apply"), "Successor rollout scope")

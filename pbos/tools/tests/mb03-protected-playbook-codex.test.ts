@@ -60,6 +60,21 @@ describe("MB-03 separate protected remote Codex job configuration", () => {
         expect(config.PBOS_STATE_NAMESPACE).toBe("mb03-private-staging");
         expect(config.PBOS_DISPOSABLE_STATE_FILE).not.toContain("pbos-observation");
     });
+    it.each([false, true])("keeps the existing database path and rejects rehearsal pins for signed and readiness jobs (%s)", verifyOnly => {
+        const env = fixture();
+        if (verifyOnly) {
+            env.CLOUD_RUN_JOB = "pbos-mb03-playbook-readiness";
+            env.PBOS_MISSION_EXECUTION_APPROVED = "false";
+        }
+        expect(() => requireProtectedMb03Environment(env, verifyOnly)).not.toThrow();
+        expect(() => requireProtectedMb03Environment({ ...env, PBOS_EXPECTED_NEON_DATABASE: "mb03_rehearsal_clean" }, verifyOnly))
+            .toThrow(/distinct/);
+        expect(() => requireProtectedMb03Environment({ ...env, PBOS_EXPECTED_NEON_BRANCH: "br-isolated" }, verifyOnly))
+            .toThrow(/distinct/);
+        expect(() => requireProtectedMb03Environment({ ...env,
+            PBOS_DATABASE_URL: env.PBOS_DATABASE_URL!.replace("/pbos_runner", "/mb03_rehearsal_clean") }, verifyOnly))
+            .toThrow(/Neon connection/);
+    });
     it("rejects fixture keys in the actual terminal-successor CLI before opening a mission package", () => {
         const dir = realpathSync(mkdtempSync(join(tmpdir(), "mb03-fixture-identity-")));
         try {
@@ -276,6 +291,28 @@ describe("MB-03 disposable Cloud Run rehearsal entrypoint", () => {
             PBOS_MODEL_ADMIN_ORIGIN: "https://mb03-model-admin.playbookseriesinc.org"
         };
     }
+
+    it.each([false, true])("requires the exact database and branch pins for the clean rehearsal path (%s)", verifyOnly => {
+        const legacy = rehearsalEnvironment();
+        expect(() => requireProtectedMb03Environment(legacy, verifyOnly, true)).not.toThrow();
+        const url = legacy.PBOS_DATABASE_URL!.replace("/pbos_runner", "/mb03_rehearsal_clean");
+        const clean = { ...legacy, PBOS_DATABASE_URL: url + "?sslmode=require&channel_binding=require",
+            PBOS_EXPECTED_NEON_DATABASE: "mb03_rehearsal_clean", PBOS_EXPECTED_NEON_BRANCH: "br-isolated" };
+        expect(() => requireProtectedMb03Environment(clean, verifyOnly, true)).not.toThrow();
+        for (const changes of [
+            { PBOS_EXPECTED_NEON_DATABASE: undefined }, { PBOS_EXPECTED_NEON_DATABASE: "pbos_runner" },
+            { PBOS_EXPECTED_NEON_BRANCH: undefined }, { PBOS_EXPECTED_NEON_BRANCH: "br-billowing-forest-ar8pwj81" },
+            { PBOS_EXPECTED_NEON_BRANCH: "br-other " }, { PBOS_EXPECTED_NEON_HOST: "ep-mismatch.neon.tech" },
+            { PBOS_EXPECTED_NEON_HOST: "ep-silent-lab-ar43qcr3-pooler.neon.tech",
+                PBOS_DATABASE_URL: url.replace("ep-isolated", "ep-silent-lab-ar43qcr3-pooler") },
+            { PBOS_DATABASE_URL: legacy.PBOS_DATABASE_URL }, { PBOS_DATABASE_URL: `${url}/other` },
+            { PBOS_DATABASE_URL: url.replace("pbos_mb03_rehearsal_executor", "pbos_mb03_staging_executor") },
+            { PBOS_DATABASE_URL: url + "?options=-cneon.branch_id=br-isolated" },
+            { PBOS_DATABASE_URL: url + "?sslmode=require&sslmode=disable" },
+        ]) {
+            expect(() => requireProtectedMb03Environment({ ...clean, ...changes }, verifyOnly, true)).toThrow(/NEON|Neon connection/);
+        }
+    });
 
     it.each(["--disposable-rehearsal", "--verify-rehearsal-bindings"])("attests staging before an isolated journal read with %s", mode => {
         const dir = mkdtempSync(join(tmpdir(), "mb03-rehearsal-metadata-"));

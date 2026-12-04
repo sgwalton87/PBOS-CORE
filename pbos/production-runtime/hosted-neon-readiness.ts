@@ -1,5 +1,12 @@
 import type { NeonLeaseSql } from "./neon-fenced-lease-provider";
 
+export const HOSTED_NEON_DATABASE = "pbos_runner";
+export const CLEAN_REHEARSAL_NEON_DATABASE = "mb03_rehearsal_clean";
+export const MISSION_NEON_BRANCH = "br-billowing-forest-ar8pwj81";
+export const MISSION_NEON_ENDPOINT = "ep-silent-lab-ar43qcr3";
+
+export type CleanRehearsalNeonIdentity = Readonly<{ branch: string; endpoint: string }>;
+
 const REQUIRED_TABLES = ["canonical_state", "execution_lease", "mission_approval_nonce", "mission_checkpoint"];
 const REQUIRED_FUNCTIONS = [
   "acquire_execution_lease(text,uuid,integer)",
@@ -34,8 +41,10 @@ export async function verifyHostedNeonReadiness(db: NeonLeaseSql, expectedDataba
 
 /** Check the rehearsal role's live capabilities in a read-only transaction before admission. */
 export async function verifyHostedNeonRehearsalReadiness(
-  db: NeonLeaseSql, expectedDatabase: string, expectedRole: string
+  db: NeonLeaseSql, expectedDatabase: string, expectedRole: string, cleanIdentity?: CleanRehearsalNeonIdentity
 ): Promise<boolean> {
+  if (expectedDatabase === CLEAN_REHEARSAL_NEON_DATABASE ? !cleanIdentity :
+    expectedDatabase !== HOSTED_NEON_DATABASE || cleanIdentity) return false;
   const result = await db.query<{ ready: boolean }>(`WITH runtime_permissions(name, privilege) AS (VALUES
     ('execution_lease', 'SELECT'), ('execution_lease', 'INSERT'), ('execution_lease', 'UPDATE'),
     ('mission_checkpoint', 'SELECT'), ('mission_checkpoint', 'INSERT'), ('mission_checkpoint', 'UPDATE'),
@@ -52,6 +61,15 @@ export async function verifyHostedNeonRehearsalReadiness(
     AND has_schema_privilege(current_user, 'pbos_runner', 'USAGE')
     AND NOT has_schema_privilege(current_user, 'pbos_runner', 'CREATE')
     AND to_regclass('pbos_runner.canonical_state') IS NULL
+    AND ($1 <> $8 OR (
+      current_setting('neon.branch_id', true) = $5
+      AND current_setting('neon.endpoint_id', true) = $6
+      AND to_regclass('pbos_runner.canon_document_archive') IS NULL
+      AND has_database_privilege(current_user, current_database(), 'CONNECT')
+      AND NOT has_database_privilege(current_user, current_database(), 'CREATE,TEMP,CONNECT WITH GRANT OPTION')
+      AND NOT has_database_privilege('pbos_mb03_staging_executor', current_database(), 'CONNECT')
+      AND NOT EXISTS (SELECT 1 FROM pg_database AS sibling
+        WHERE sibling.datname = $7 AND has_database_privilege(current_user, sibling.oid, 'CONNECT'))))
     AND to_regclass('pbos_runner.mb03_disposable_namespace') IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text($3::jsonb) AS f(signature)
       WHERE to_regprocedure('pbos_runner.' || f.signature) IS NULL
@@ -78,6 +96,7 @@ export async function verifyHostedNeonRehearsalReadiness(
     AND NOT EXISTS (SELECT 1 FROM protected_tables AS t
       WHERE has_any_column_privilege(current_user, to_regclass('pbos_runner.' || t.name), 'SELECT,INSERT,UPDATE,REFERENCES')
          OR has_table_privilege(current_user, to_regclass('pbos_runner.' || t.name), 'DELETE,TRUNCATE,TRIGGER'))
-  ) AS ready`, [expectedDatabase, expectedRole, JSON.stringify(REHEARSAL_FUNCTIONS), JSON.stringify(NAMESPACE_WRITE_FUNCTIONS)]);
+  ) AS ready`, [expectedDatabase, expectedRole, JSON.stringify(REHEARSAL_FUNCTIONS), JSON.stringify(NAMESPACE_WRITE_FUNCTIONS),
+    cleanIdentity?.branch ?? "", cleanIdentity?.endpoint ?? "", HOSTED_NEON_DATABASE, CLEAN_REHEARSAL_NEON_DATABASE]);
   return result.rows.length === 1 && result.rows[0].ready === true;
 }

@@ -1,0 +1,89 @@
+name: MB-03 protected rehearsal controller image rollout
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/mb03-rollout-rehearsal-controller.yml
+      - containers/mb03-controller/rehearsal_controller_rollout.py
+      - containers/mb03-controller/successor_handoff.py
+      - containers/mb03-controller/tests/test_rehearsal_controller_rollout.py
+      - containers/mb03-controller/tests/test_terminal_handoff.py
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Preview an exact plan or apply the separately reviewed plan (no job execution)
+        type: choice
+        options: [plan, apply]
+        required: true
+      reviewed_core:
+        description: Exact Core main commit with a published staging controller image
+        required: true
+        type: string
+      reviewed_plan_sha:
+        description: Exact plan SHA-256 for apply, blank for plan
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_rehearsal_controller_rollout.py
+      - run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_terminal_handoff.py
+
+  staging-rollout:
+    name: Preview or roll out the two pinned images (no job execution)
+    needs: verify
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'sgwalton87/PBOS-CORE' &&
+      github.ref == 'refs/heads/main' && github.actor_id == '294628948' && github.run_attempt == '1' &&
+      inputs.reviewed_core == github.sha &&
+      ((inputs.mode == 'plan' && !inputs.reviewed_plan_sha) || (inputs.mode == 'apply' && inputs.reviewed_plan_sha))
+    runs-on: ubuntu-latest
+    environment: pbos-genesis-staging
+    timeout-minutes: 10
+    concurrency:
+      group: mb03-existing-readiness
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read the published image and verify the protected rollout
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLLOUT_MODE: ${{ inputs.mode }}
+          REVIEWED_CORE: ${{ inputs.reviewed_core }}
+          REVIEWED_PLAN_SHA: ${{ inputs.reviewed_plan_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVIEWED_CORE"
+          image=us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller
+          digest=$(gcloud artifacts docker images describe "$image:$REVIEWED_CORE" \
+            --project=pbos-genesis-staging --format='value(image_summary.digest)')
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
+          docker buildx imagetools inspect --raw "$image@$digest" > "$RUNNER_TEMP/controller-index.json"
+          python3 containers/mb03-controller/rehearsal_controller_rollout.py \
+            --mode "$ROLLOUT_MODE" --core "$REVIEWED_CORE" --candidate-digest "$digest" \
+            --reviewed-plan-sha "$REVIEWED_PLAN_SHA" --controller-index "$RUNNER_TEMP/controller-index.json" \
+            | tee "$RUNNER_TEMP/controller-rollout-result.json"
+          jq -r '.requiredApprovalComment // empty' "$RUNNER_TEMP/controller-rollout-result.json" >> "$GITHUB_STEP_SUMMARY"
+          jq . "$RUNNER_TEMP/controller-rollout-result.json" >> "$GITHUB_STEP_SUMMARY"

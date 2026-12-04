@@ -55,6 +55,11 @@ class RehearsalGateTest(unittest.TestCase):
                 "secretKeyRef": {"name": "fixture-rehearsal-vercel", "key": "2"}}},
         ]
 
+    def clean_neon_env(self):
+        return [{"name": key, "value": value} for key, value in (
+            (gate.NEON_DATABASE_ENV, gate.CLEAN_REHEARSAL_DATABASE), (gate.NEON_BRANCH_ENV, "br-clean-fixture"),
+            ("PBOS_EXPECTED_NEON_HOST", "ep-clean-fixture-pooler.neon.tech"), ("PBOS_EXPECTED_NEON_ROLE", gate.REHEARSAL_ROLE))]
+
     def secret_exports(self):
         return [{"name": f"projects/{gate.PROJECT}/secrets/fixture-rehearsal-vercel/versions/2", "state": "DESTROYED"},
                 {"name": "projects/211508256780/secrets/fixture-rehearsal-writer/versions/4", "state": "DISABLED"}]
@@ -215,6 +220,31 @@ class RehearsalGateTest(unittest.TestCase):
         changed["checks"]["brokerStream"]["evidenceSha256"] = gate.digest(changed["brokerStreamProof"])
         with self.assertRaisesRegex(gate.HandoffError, "same Cloud Run instance"):
             self.verify(changed)
+
+    def test_broker_stream_proof_requires_the_clean_neon_identity_from_the_executed_pins(self):
+        result, execution, archive, logs, revision = self.broker_exports()
+        container, = execution["spec"]["template"]["spec"]["containers"]
+        container["env"].extend(self.clean_neon_env())
+        binding = {"neonDatabase": gate.CLEAN_REHEARSAL_DATABASE, "neonRole": gate.REHEARSAL_ROLE,
+                   "neonBranch": "br-clean-fixture", "neonEndpoint": "ep-clean-fixture"}
+        with self.assertRaisesRegex(gate.HandoffError, "Neon binding differs"):
+            gate.prepare_broker_stream_proof(result, execution, archive, logs, revision)
+        result.update(binding)
+        proof = gate.prepare_broker_stream_proof(result, execution, archive, logs, revision)
+        self.assertEqual(proof["neonBinding"], binding)
+        for key, value in (("neonDatabase", "pbos_runner"), ("neonRole", "other"),
+                           ("neonBranch", "br-other"), ("neonEndpoint", "ep-other")):
+            with self.subTest(key=key), self.assertRaisesRegex(gate.HandoffError, "Neon binding differs"):
+                gate.prepare_broker_stream_proof(dict(result, **{key: value}), execution, archive, logs, revision)
+        receipt = copy.deepcopy(self.receipt)
+        receipt["brokerStreamProof"] = proof
+        self.assertEqual(proof["workerEvidenceSha256"], receipt["checks"]["workerEdit"]["evidenceSha256"])
+        receipt["checks"]["brokerStream"]["evidenceSha256"] = gate.digest(proof)
+        self.verify(receipt)
+        proof["neonBinding"]["neonBranch"] = gate.MISSION_NEON_BRANCH
+        receipt["checks"]["brokerStream"]["evidenceSha256"] = gate.digest(proof)
+        with self.assertRaisesRegex(gate.HandoffError, "separate Neon branch"):
+            self.verify(receipt)
 
     def test_secret_version_retirement_requires_exact_consumed_numbered_refs(self):
         result, execution, _, _, _ = self.broker_exports()
@@ -706,6 +736,14 @@ class RehearsalGateTest(unittest.TestCase):
         container["env"].append(source_env)
         gate.verify_execution(receipt, lookup)
         lookup.assert_called_once_with("pbos-mb03-playbook-rehearsal-abc")
+        with patch.dict(container, env=[*container["env"], *self.clean_neon_env()]):
+            with self.assertRaisesRegex(gate.HandoffError, "Executed rehearsal Neon database"):
+                gate.verify_execution(receipt, lookup)
+            with patch.dict(receipt["brokerStreamProof"], neonBinding=gate.rehearsal_neon_binding(container)):
+                gate.verify_execution(receipt, lookup)
+                with patch.dict(receipt["brokerStreamProof"]["neonBinding"], neonEndpoint="ep-another"):
+                    with self.assertRaisesRegex(gate.HandoffError, "Executed rehearsal Neon database"):
+                        gate.verify_execution(receipt, lookup)
         with patch.dict(broker_admin_key, key="2"), self.assertRaisesRegex(gate.HandoffError, "different numbered secret"):
             gate.verify_execution(receipt, lookup)
         template = execution["spec"]["template"]

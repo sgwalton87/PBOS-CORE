@@ -58,8 +58,10 @@ on:
       - containers/mb03-controller/recovery_custodian.py
       - containers/mb03-controller/rehearsal_gate.py
       - containers/mb03-controller/rehearsal_manifest.py
+      - containers/mb03-controller/rehearsal_readiness.py
       - containers/mb03-controller/tests/test_rehearsal_gate.py
       - containers/mb03-controller/tests/test_rehearsal_manifest.py
+      - containers/mb03-controller/tests/test_rehearsal_readiness.py
       - pbos/master-builder/remote-model-credential.ts
       - pbos/master-builder/remote-dispatch-journal.ts
       - pbos/master-builder/tests/mb032-vercel-canary.test.ts

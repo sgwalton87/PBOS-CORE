@@ -44,6 +44,9 @@ class RehearsalManifestTests(unittest.TestCase):
         self.seed_receipt = {"status": "REHEARSAL_STATE_SEEDED", "namespace": f"mb03-rehearsal-{ATTEMPT}",
             "authorityId": AUTHORITY, "stateSha256": hashlib.sha256(self.seed_state).hexdigest(),
             "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False}
+        self.render_inputs = {"neonHost": "ep-rehearsal-pooler.neon.tech", "neonBranch": "br-fixture-rehearsal",
+            "neonSecret": {"name": "mb03-rehearsal-neon", "version": "2"}, "operatorPublicKeySha256": "a" * 64,
+            "operatorSecret": {"name": "mb03-rehearsal-operator-public-key", "version": "8"}}
         self.signed = copy.deepcopy(self.baseline)
         signed_container, = task(self.signed)["containers"]
         signed_container["image"] = manifest.h.CONTROLLER + "e" * 64
@@ -89,6 +92,99 @@ class RehearsalManifestTests(unittest.TestCase):
     def verify(self):
         return manifest.verify_rehearsal_job_manifest(self.signed, self.rehearsal, self.seed_receipt, self.seed_state)
 
+    def render(self):
+        return manifest.render_rehearsal_job_manifest(self.signed, self.seed_receipt, self.seed_state, self.render_inputs)
+
+    def test_renders_isolated_readiness_with_numbered_references_and_no_execution_credentials(self):
+        self.signed["metadata"].update(uid="fixture-signed-job", resourceVersion="fixture-version")
+        self.signed["status"] = {"observedGeneration": 40}
+        self.signed["spec"]["template"]["metadata"]["annotations"]["run.googleapis.com/vpc-access-egress"] = "all-traffic"
+        original = copy.deepcopy(self.signed)
+
+        output = self.render()
+
+        self.assertEqual(self.signed, original)
+        proposed, report = output["manifest"], output["verification"]
+        self.assertEqual(proposed["metadata"], {"name": manifest.REHEARSAL_JOB, "namespace": "211508256780",
+            "labels": {"cloud.googleapis.com/location": manifest.REGION}})
+        self.assertNotIn("status", proposed)
+        self.assertEqual(proposed["spec"]["template"]["metadata"], self.signed["spec"]["template"]["metadata"])
+        self.assertEqual(report, manifest.verify_rehearsal_job_manifest(self.signed, proposed, self.seed_receipt, self.seed_state))
+        self.assertEqual(report["neonDatabase"], "mb03_rehearsal_clean")
+        self.assertEqual(report["neonBranch"], "br-fixture-rehearsal")
+        self.assertEqual(report["seedStateSha256"], self.seed_receipt["stateSha256"])
+        self.assertEqual(report["manifestSha256"], manifest.digest(proposed))
+        self.assertEqual(report["bindings"], manifest.storage_bindings(self.task))
+        self.assertFalse(report["rehearsalExecutionAuthorized"])
+        self.assertFalse(report["missionExecutionAuthorized"])
+        rendered_task = task(proposed)
+        container, = rendered_task["containers"]
+        env = {entry["name"]: entry for entry in container["env"]}
+        self.assertEqual(container["args"], [*manifest.ARGS, "--verify-rehearsal-bindings"])
+        self.assertEqual(env["PBOS_REHEARSAL_EXECUTION_APPROVED"]["value"], "false")
+        self.assertEqual(env["PBOS_MISSION_EXECUTION_APPROVED"]["value"], "false")
+        self.assertEqual(env["PBOS_DATABASE_URL"]["valueFrom"]["secretKeyRef"], {"name": "mb03-rehearsal-neon", "key": "2"})
+        volumes = {volume["name"]: volume for volume in rendered_task["volumes"]}
+        self.assertEqual(volumes["operator-public-key"]["secret"], {
+            "secretName": "mb03-rehearsal-operator-public-key", "items": [{"key": "8", "path": "public.pem"}],
+        })
+        self.assertTrue(all(volumes[name]["csi"]["readOnly"] for name in ("execution-state", "evidence-state")))
+        self.assertNotIn("provider-signing-key", volumes)
+        self.assertTrue({"PBOS_CHECKPOINT_KEY_BASE64", "PBOS_MODEL_ADMIN_CREDENTIAL", "PBOS_VERCEL_SANDBOX_TOKEN",
+            "PBOS_GITHUB_APP_WRITER_GRANT_JSON", "PBOS_REHEARSAL_WRITER_GRANT_JSON"}.isdisjoint(env))
+
+    def test_renderer_requires_exact_seed_and_separate_numbered_references(self):
+        for changes in ({"neonSecret": {"name": "mb03-rehearsal-neon", "version": "latest"}},
+                        {"neonSecret": {"name": "mb03-execution-neon", "version": "2"}},
+                        {"operatorSecret": {"name": "mb03-rehearsal-neon", "version": "8"}},
+                        {"operatorSecret": {"name": "operator-public-key", "version": 8}},
+                        {"operatorSecret": {"name": "operator-public-key", "version": "8", "payload": "forbidden"}},
+                        {"neonBranch": manifest.MISSION_NEON_BRANCH}, {"missionAuthorized": True}):
+            with self.subTest(changes=changes), patch.dict(self.render_inputs, changes), self.assertRaises(manifest.HandoffError):
+                self.render()
+        with patch.object(self, "seed_state", self.seed_state + b"\n"), \
+                self.assertRaisesRegex(manifest.HandoffError, "seed SHA-256"):
+            self.render()
+        for changes in ({"namespace": "mb03-nonrehearsal-" + ATTEMPT}, {"missionExecutionAuthorized": True},
+                        {"namespace": "mb03-rehearsal-" + AUTHORITY}, {"authorityId": ATTEMPT}):
+            with self.subTest(changes=changes), patch.dict(self.seed_receipt, changes), self.assertRaises(manifest.HandoffError):
+                self.render()
+
+    def test_renderer_and_verifier_refuse_alias_redirects_on_new_numbered_refs(self):
+        annotation = manifest.SECRET_ANNOTATION
+        signed_annotations = self.signed["spec"]["template"]["metadata"]["annotations"]
+        rehearsal_annotations = self.rehearsal["spec"]["template"]["metadata"]["annotations"]
+        for key in ("neonSecret", "operatorSecret"):
+            name = self.render_inputs[key]["name"]
+            for target, reason in ((manifest.STAGING_SECRETS + "different-secret", "without redirection"),
+                                   (f"projects/other-project/secrets/{name}", "numbered staging")):
+                alias = {annotation: f"{name}:{target}"}
+                with self.subTest(key=key, target=target), patch.dict(signed_annotations, alias):
+                    with self.assertRaisesRegex(manifest.HandoffError, "without redirection"):
+                        self.render()
+                    with patch.dict(rehearsal_annotations, alias), self.assertRaisesRegex(manifest.HandoffError, reason):
+                        self.verify()
+        name = self.render_inputs["neonSecret"]["name"]
+        alias = {annotation: f"mb03-execution-neon:{manifest.STAGING_SECRETS}{name}"}
+        with patch.dict(signed_annotations, alias), self.assertRaisesRegex(manifest.HandoffError, "separate database"):
+            self.render()
+
+    def test_renderer_preserves_only_the_reviewed_shared_secret_aliases(self):
+        annotation = manifest.SECRET_ANNOTATION
+        name = "mb03-observation-seal-key"
+        shared = f"{name}:{manifest.STAGING_SECRETS}reviewed-seal-key"
+        unused = f"mb03-execution-neon:{manifest.STAGING_SECRETS}signed-database"
+        self.signed["metadata"]["annotations"] = {annotation: shared}
+        self.signed["spec"]["template"]["metadata"]["annotations"][annotation] = unused
+
+        proposed = self.render()["manifest"]
+
+        self.assertEqual(proposed["spec"]["template"]["metadata"]["annotations"][annotation], shared)
+        self.assertNotIn("annotations", proposed["metadata"])
+        del proposed["spec"]["template"]["metadata"]["annotations"][annotation]
+        with self.assertRaisesRegex(manifest.HandoffError, "Shared readiness secret"):
+            manifest.verify_rehearsal_job_manifest(self.signed, proposed, self.seed_receipt, self.seed_state)
+
     def test_verifies_reviewed_shape_and_hashes_with_exact_storage_routes(self):
         original = copy.deepcopy(self.rehearsal)
         self.assertEqual(self.verify(), {
@@ -96,6 +192,7 @@ class RehearsalManifestTests(unittest.TestCase):
             "attemptNonce": ATTEMPT, "controllerImage": manifest.h.CONTROLLER + "e" * 64,
             "workerImage": manifest.REHEARSAL_WORKER_IMAGE, "signedSpecSha256": manifest.digest(self.signed["spec"]),
             "manifestSha256": manifest.digest(original), "seedStateSha256": self.seed_receipt["stateSha256"],
+            "neonDatabase": "pbos_runner", "neonRole": manifest.REHEARSAL_ROLE,
             "rehearsalExecutionAuthorized": False,
             "missionExecutionAuthorized": False, "bindings": {
                 "stateDestination": f"gs://pbos-genesis-staging-mb03-rehearsal/rehearsals/{ATTEMPT}/state",
@@ -103,6 +200,26 @@ class RehearsalManifestTests(unittest.TestCase):
                 "dispatchJournal": "gs://pbos-genesis-staging-mb03-rehearsal-journal",
             }})
         self.assertEqual(self.rehearsal, original)
+
+    def test_only_accepts_the_alternate_database_with_a_rehearsal_branch_pin(self):
+        database, branch = manifest.NEON_DATABASE_ENV, manifest.NEON_BRANCH_ENV
+        set_env(self.container, database, manifest.CLEAN_REHEARSAL_DATABASE)
+        with self.assertRaisesRegex(manifest.HandoffError, branch):
+            self.verify()
+        set_env(self.container, branch, "br-fixture-rehearsal")
+        report = self.verify()
+        self.assertEqual(report["neonDatabase"], "mb03_rehearsal_clean")
+        self.assertEqual(report["neonBranch"], "br-fixture-rehearsal")
+        self.assertEqual(report["neonEndpoint"], "ep-rehearsal")
+        for name, value in ((database, "pbos_runner"), (database, "postgres"),
+                            (branch, "br-fixture-rehearsal "), (branch, manifest.MISSION_NEON_BRANCH)):
+            with self.subTest(name=name, value=value), patch.dict(self.environment(name), value=value), \
+                    self.assertRaises(manifest.HandoffError):
+                self.verify()
+        signed_container, = task(self.signed)["containers"]
+        set_env(signed_container, database, manifest.CLEAN_REHEARSAL_DATABASE)
+        with self.assertRaisesRegex(manifest.HandoffError, "signed job"):
+            self.verify()
 
     def test_requires_the_reviewed_seed_receipt_namespace_authority_and_exact_bytes(self):
         seed_pin = self.environment("PBOS_REHEARSAL_STATE_SHA256")
@@ -175,16 +292,22 @@ class RehearsalManifestTests(unittest.TestCase):
             node = shutil.which("node")
             self.assertIsNotNone(node)
             (root / "node").symlink_to(Path(node).resolve())
-            signed, rehearsal = root / "signed.json", root / "rehearsal.json"
+            signed, rehearsal, inputs = root / "signed.json", root / "rehearsal.json", root / "inputs.json"
             receipt, seed = root / "receipt.json", root / "seed.json"
-            for path, value in ((signed, self.signed), (rehearsal, self.rehearsal), (receipt, self.seed_receipt)):
+            for path, value in ((signed, self.signed), (receipt, self.seed_receipt), (inputs, self.render_inputs)):
                 path.write_text(json.dumps(value), encoding="utf-8")
             seed.write_bytes(self.seed_state)
             command = [sys.executable, str(CONTROLLER / "rehearsal_manifest.py"), "--signed-job", str(signed),
-                       "--rehearsal-job", str(rehearsal), "--state-seed-receipt", str(receipt), "--state-seed", str(seed)]
-            result = subprocess.run(command, env={"PATH": directory, "PYTHONDONTWRITEBYTECODE": "1"},
-                                    capture_output=True, text=True, timeout=10, check=True)
-            self.assertEqual(json.loads(result.stdout)["manifestSha256"], manifest.digest(self.rehearsal))
+                       "--state-seed-receipt", str(receipt), "--state-seed", str(seed)]
+            env = {"PATH": directory, "PYTHONDONTWRITEBYTECODE": "1"}
+            output = subprocess.run([*command, "--render-inputs", str(inputs)], env=env, capture_output=True,
+                                    text=True, timeout=10, check=True)
+            rendered = json.loads(output.stdout)
+            rehearsal.write_text(json.dumps(rendered["manifest"]), encoding="utf-8")
+            result = subprocess.run([*command, "--rehearsal-job", str(rehearsal)], env=env, capture_output=True,
+                                    text=True, timeout=10, check=True)
+            self.assertEqual(json.loads(result.stdout), rendered["verification"])
+            self.assertEqual(output.stderr, "")
             self.assertEqual(result.stderr, "")
 
     def transition_inputs(self):
@@ -216,19 +339,32 @@ class RehearsalManifestTests(unittest.TestCase):
         reviewed_sha = preview["planSha256"]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            plan, job, execution, oci, rehearsal, receipt, seed = [
-                root / f"{name}.json" for name in ("plan", "job", "execution", "oci", "rehearsal", "receipt", "seed")]
+            plan, job, execution, oci, rehearsal, receipt, seed, inputs = [
+                root / f"{name}.json" for name in ("plan", "job", "execution", "oci", "rehearsal", "receipt", "seed", "inputs")]
             for path, value in ((plan, preview), (job, before), (execution, previous), (rehearsal, self.rehearsal),
-                                (receipt, self.seed_receipt)):
+                                (receipt, self.seed_receipt), (inputs, self.render_inputs)):
                 path.write_text(json.dumps(value), encoding="utf-8")
             oci.write_bytes(index)
             seed.write_bytes(self.seed_state)
             args = ["rehearsal_manifest.py", "--transition-plan", str(plan), "--reviewed-plan-sha", reviewed_sha,
                     "--before-job", str(job), "--latest-execution", str(execution), "--controller-index", str(oci),
-                    "--rehearsal-job", str(rehearsal), "--state-seed-receipt", str(receipt), "--state-seed", str(seed)]
-            with patch.object(sys, "argv", args), patch("builtins.print") as output:
+                    "--state-seed-receipt", str(receipt), "--state-seed", str(seed)]
+            with patch.object(sys, "argv", [*args, "--rehearsal-job", str(rehearsal)]), patch("builtins.print") as output:
                 manifest.main()
             report = json.loads(output.call_args.args[0])
+            with patch.object(sys, "argv", [*args, "--render-inputs", str(inputs)]), patch("builtins.print") as output:
+                manifest.main()
+            rendered = json.loads(output.call_args.args[0])
+            self.assertEqual(rendered["verification"]["planSha256"], reviewed_sha)
+            self.assertEqual(rendered["verification"]["signedSpecSha256"], report["signedSpecSha256"])
+            self.assertEqual(rendered["verification"]["controllerAmd64Image"], report["controllerAmd64Image"])
+            self.assertEqual(task(rendered["manifest"])["containers"][0]["image"], preview["plan"]["candidateImage"])
+            args[args.index("--reviewed-plan-sha") + 1] = "0" * 64
+            with patch.object(sys, "argv", [*args, "--render-inputs", str(inputs)]), patch("builtins.print") as output, \
+                    patch.object(sys, "stderr"), self.assertRaises(SystemExit) as held:
+                manifest.main()
+            self.assertEqual(held.exception.code, 1)
+            output.assert_not_called()
         self.assertEqual(report["planSha256"], reviewed_sha)
         self.assertEqual(report["signedSpecSha256"], preview["plan"]["candidateSpecSha256"])
         self.assertEqual(report["controllerAmd64Image"], transition.checked_image("sha256:" + "d" * 64))

@@ -73,7 +73,7 @@ def lifecycle(job, generation):
 def effective_spec(spec):
     # gcloud's client annotations may disappear when the reviewed manifest is applied via REST.
     result = copy.deepcopy(spec)
-    annotations = result["template"]["metadata"]["annotations"]
+    annotations = result["template"].setdefault("metadata", {}).setdefault("annotations", {})
     for key in ("run.googleapis.com/client-name", "run.googleapis.com/client-version"):
         annotations.pop(key, None)
     return result

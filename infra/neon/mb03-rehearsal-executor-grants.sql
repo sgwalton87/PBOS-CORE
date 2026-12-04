@@ -3,8 +3,19 @@
 BEGIN;
 DO $$
 BEGIN
-  IF current_database() <> 'pbos_runner' OR to_regclass('pbos_runner.canonical_state') IS NOT NULL THEN
-    RAISE EXCEPTION 'rehearsal grants require an isolated pbos_runner database without canonical state';
+  IF current_database() NOT IN ('pbos_runner', 'mb03_rehearsal_clean')
+     OR to_regclass('pbos_runner.canonical_state') IS NOT NULL THEN
+    RAISE EXCEPTION 'rehearsal grants require an isolated runner database without canonical state';
+  END IF;
+  IF current_database() = 'mb03_rehearsal_clean' AND (
+     to_regclass('pbos_runner.canon_document_archive') IS NOT NULL
+     OR NOT has_database_privilege('pbos_mb03_rehearsal_executor', current_database(), 'CONNECT')
+     OR has_database_privilege('pbos_mb03_rehearsal_executor', current_database(), 'CREATE,TEMP,CONNECT WITH GRANT OPTION')
+     OR has_database_privilege('pbos_mb03_staging_executor', current_database(), 'CONNECT')
+     OR EXISTS (SELECT 1 FROM pg_database AS sibling WHERE sibling.datname = 'pbos_runner'
+                AND has_database_privilege('pbos_mb03_rehearsal_executor', sibling.oid, 'CONNECT'))
+  ) THEN
+    RAISE EXCEPTION 'clean rehearsal database isolation or connection privileges differ';
   END IF;
 END $$;
 GRANT USAGE ON SCHEMA pbos_runner TO pbos_mb03_rehearsal_executor;

@@ -406,6 +406,91 @@ class SuccessorHandoff(unittest.TestCase):
                 cloud.assert_not_called()
                 self.assertEqual(json.loads(output.call_args.args[0])["status"], "IMAGE_TRANSITION_EXPORTS_VERIFIED")
 
+    def test_reviewed_two_image_transition_previews_or_replaces_once_by_resource_version(self):
+        before, execution, after, index, plan = self.reviewed_transition_fixture(update_worker=True)
+        endpoint = s.h.promotion["ENDPOINT"]
+        execution_path = f"{endpoint.rsplit('/jobs/', 1)[0]}/executions/{execution['metadata']['name']}"
+        requested = {"apiVersion": "run.googleapis.com/v1", "kind": "Job",
+                     "metadata": {"name": s.terminal.JOB, "namespace": "211508256780", "resourceVersion": "r"},
+                     "spec": after["spec"]}
+        for mode, lost_response in (("--preview", False), ("--apply", False), ("--apply", True)):
+            with self.subTest(mode=mode, lost_response=lost_response):
+                apply = mode == "--apply"
+                calls = []
+
+                def provider(method, path, body=None):
+                    calls.append((method, path))
+                    if path == execution_path:
+                        self.assertEqual(method, "GET")
+                        return execution
+                    if method == "GET":
+                        self.assertEqual(path, endpoint)
+                        return after if ("PUT", endpoint) in calls else before
+                    self.assertEqual(method, "PUT")
+                    self.assertEqual(body, requested)
+                    if path == endpoint and lost_response:
+                        raise OSError("fixture lost the replace response")
+                    self.assertIn(path, (endpoint, endpoint + "?dryRun=all"))
+                    return {"spec": after["spec"]}
+
+                report = s.rollout_reviewed_rehearsal_transition(provider, mode, plan, plan["planSha256"], index, pause=self.fail)
+                sequence = [("GET", endpoint), ("GET", execution_path), ("PUT", endpoint + "?dryRun=all")]
+                if apply:
+                    sequence.append(("PUT", endpoint))
+                self.assertEqual(calls, [*sequence, ("GET", endpoint)])
+                self.assertEqual(report["generation"], 41 if apply else 40)
+                self.assertEqual(report["executionCount"], 34)
+                self.assertEqual(report["status"], "REHEARSAL_IMAGE_TRANSITION_VERIFIED" if apply else "SERVER_PREVIEW_VERIFIED")
+                self.assertFalse(report["missionAuthorized"])
+
+    def test_reviewed_transition_refuses_unapproved_plan_and_live_drift_before_replacement(self):
+        before, execution, after, index, plan = self.reviewed_transition_fixture(update_worker=True)
+        approval = plan["planSha256"]
+        never = Mock()
+        image_only = s.preview_rehearsal_image_transition(
+            before, execution, plan["plan"]["candidateCore"], plan["plan"]["candidateImage"].rsplit("@", 1)[-1])
+        for preview, sha in ((image_only, image_only["planSha256"]), (plan, "d" * 64)):
+            with self.assertRaises(gate.HandoffError):
+                s.rollout_reviewed_rehearsal_transition(never, "--apply", preview, sha, index)
+        never.assert_not_called()
+        for target, changes in (
+                (before["metadata"], {"resourceVersion": "provider-drift"}),
+                (execution["metadata"], {"uid": "1d7bd458-3c37-4c8d-b346-e772af5c1b1d"}),
+                (execution["status"], {"runningCount": 1})):
+            with self.subTest(changes=changes), patch.dict(target, changes):
+                provider = Mock(side_effect=[before, execution])
+                with self.assertRaises(gate.HandoffError):
+                    s.rollout_reviewed_rehearsal_transition(provider, "--apply", plan, approval, index)
+                self.assertEqual([call.args[0] for call in provider.call_args_list], ["GET", "GET"])
+        bad_preview = copy.deepcopy(after["spec"])
+        s.h.promotion["container"](bad_preview)["args"].append("--different")
+        provider = Mock(side_effect=[before, execution, {"spec": bad_preview}])
+        with self.assertRaisesRegex(ValueError, "Server preview changed"):
+            s.rollout_reviewed_rehearsal_transition(provider, "--apply", plan, approval, index)
+        self.assertEqual(provider.call_args.args[1], s.h.promotion["ENDPOINT"] + "?dryRun=all")
+
+    def test_transition_baseline_reads_only_the_current_job_and_its_validated_execution(self):
+        before, execution, _, _, _ = self.reviewed_transition_fixture(update_worker=True)
+        endpoint = s.h.promotion["ENDPOINT"]
+        execution_path = f"{endpoint.rsplit('/jobs/', 1)[0]}/executions/{execution['metadata']['name']}"
+        provider = Mock(side_effect=[before, execution])
+        self.assertEqual(s.read_rehearsal_transition_baseline(provider), (before, execution))
+        self.assertEqual([call.args for call in provider.call_args_list], [("GET", endpoint), ("GET", execution_path)])
+        provider = Mock(return_value=before)
+        with (patch.dict(before["status"]["latestCreatedExecution"], name="../wrong"),
+              self.assertRaisesRegex(gate.HandoffError, "Invalid latest")):
+            s.read_rehearsal_transition_baseline(provider)
+        provider.assert_called_once_with("GET", endpoint)
+
+    def test_reviewed_replacement_holds_if_the_provider_readback_reports_new_execution_history(self):
+        before, execution, after, index, plan = self.reviewed_transition_fixture(update_worker=True)
+        after["status"]["executionCount"] = 35
+        provider = Mock(side_effect=[before, execution, {"spec": after["spec"]}, {}, after])
+        with self.assertRaisesRegex(gate.HandoffError, "execution history"):
+            s.rollout_reviewed_rehearsal_transition(provider, "--apply", plan, plan["planSha256"], index, pause=self.fail)
+        self.assertEqual([call.args[0] for call in provider.call_args_list], ["GET", "GET", "PUT", "PUT", "GET"])
+        self.assertEqual(sum(call.args[:2] == ("PUT", s.h.promotion["ENDPOINT"]) for call in provider.call_args_list), 1)
+
     def test_predecessor_digest_cannot_be_reused_for_the_continuation(self):
         digest = s.continuation.IMAGE.split("@")[1]
         with self.assertRaisesRegex(ValueError, "Unreviewed successor"):
