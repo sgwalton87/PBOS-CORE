@@ -224,3 +224,24 @@ and the issuance marker before any later handoff.
    run, credential versions, lease, lock, journal and PR before any other action.
    No automatic retry. Task completion alone does not certify the mission; verify
    the execution-specific draft, receipts and exact-head CI independently.
+
+## Independent rehearsal shutdown evidence
+
+From the reviewed Core checkout with its locked dependencies installed, use the
+existing execution export, controller result, exact retained archive and the
+provider's **public** PEM. Run this before posting the independent receipt review.
+
+```sh
+python3 -B containers/mb03-controller/rehearsal_gate.py verify-worker-shutdown \
+  --controller-result "$CONTROLLER_RESULT" --execution-export "$EXECUTION_EXPORT" \
+  --worker-archive "$WORKER_ARCHIVE" --provider-public-pem "$PROVIDER_PUBLIC_PEM"
+```
+
+On success, copy the returned `workerShutdownProof` and `checks.workerShutdown`
+into the receipt for that execution. Keep the other checks in the receipt.
+The gate rechecks the signatures for provisioning, the returned edit and
+shutdown against the provider identity and public-key fingerprint on the signed
+controller and the executed rehearsal. The archive digest must match the worker
+edit check, and all three records must describe one Sandbox within the execution
+window. Independent review of the complete receipt and credential retirement
+are still required.

@@ -59,6 +59,8 @@ on:
       - containers/mb03-controller/rehearsal_gate.py
       - containers/mb03-controller/rehearsal_manifest.py
       - containers/mb03-controller/rehearsal_readiness.py
+      - pbos/tools/mb03-verify-rehearsal-shutdown.ts
+      - containers/mb03-controller/tests/fixtures/rehearsal-worker-shutdown.json
       - containers/mb03-controller/tests/test_rehearsal_gate.py
       - containers/mb03-controller/tests/test_rehearsal_manifest.py
       - containers/mb03-controller/tests/test_rehearsal_readiness.py

@@ -16,8 +16,10 @@ import recovery_custodian as custody
 
 class RehearsalGateTest(unittest.TestCase):
     def setUp(self):
+        # Offline provider-signed fixture; only the synthetic public key and envelopes are retained.
+        self.worker = json.loads((Path(__file__).parent / "fixtures/rehearsal-worker-shutdown.json").read_text())
         run = "projects/pbos-genesis-staging/locations/us-west1/jobs/pbos-mb03-playbook-rehearsal/executions/pbos-mb03-playbook-rehearsal-abc"
-        self.pins = {"jobGeneration": "41", "jobSpecSha256": "a" * 64, "brokerAdminVersion": "1",
+        self.pins = {"providerAuthorityId": "reviewed-authority", "providerPublicKeySha256": self.worker["providerPublicKeySha256"], "providerId": self.worker["providerId"], "jobGeneration": "41", "jobSpecSha256": "a" * 64, "brokerAdminVersion": "1",
                      "controllerEntrypoint": "a" * 64, "rehearsalControllerEntrypoint": "b" * 64}
         self.receipt = {"schema": "pbos.mb03.disposable-rehearsal.v1", "missionId": "MB03-MISSION-001",
             "status": "PASS", "execution": run, "verifiedAt": "2026-12-03T00:00:00Z",
@@ -29,6 +31,7 @@ class RehearsalGateTest(unittest.TestCase):
             "draftNumber": 1, "writerBotId": 123, "draftHead": "a" * 40, "checkoutSha": "a" * 40, "draftCount": 1, "changedFileCount": 1,
             "lostAcknowledgmentEvidenceSha256": "b" * 64, "differences": [], "plannedDeployment": self.pins}
         contract = dict.fromkeys(gate.PATH_PINS, "fixture")
+        contract.update(self.worker["pins"])
         contract["upstreamVersion"] = "3"
         contract["brokerRevision"] = gate.BROKER + "-00003-fixture"
         self.receipt["missionContract"] = {**contract, **dict.fromkeys(gate.SUBSTITUTIONS, "planned")}
@@ -39,6 +42,8 @@ class RehearsalGateTest(unittest.TestCase):
                                         "test": self.receipt["observedContract"][field]}
                                        for field, kind in sorted(gate.SUBSTITUTIONS.items())]
         result, execution, archive, logs, revision = self.broker_exports()
+        self.receipt["workerShutdownProof"] = {"archive": self.worker["archive"], "providerPublicKeyPem": self.worker["providerPublicKeyPem"]}
+        self.receipt["checks"]["workerShutdown"]["evidenceSha256"] = gate.digest(self.worker["archive"]["value"]["disposal"])
         self.receipt["checks"]["workerEdit"]["evidenceSha256"] = result["workerEvidenceSha256"]
         self.receipt["brokerStreamProof"] = gate.prepare_broker_stream_proof(result, execution, archive, logs, revision)
         self.receipt["checks"]["brokerStream"]["evidenceSha256"] = gate.digest(self.receipt["brokerStreamProof"])
@@ -69,15 +74,8 @@ class RehearsalGateTest(unittest.TestCase):
         result = {key: receipt[key] for key in ("execution", "attemptNonce", "executionStartedAt", "seedStateSha256")}
         source = "b2c2259d67f30ca068f32cd1889542991f294e42"
         worker_id = "vercel-pbos-canary-01"
-        binding = {"authorityId": "reviewed-authority", "fence": "97c62fe1-0b6f-4bf4-9a76-d508d1d8c5fb",
-                   "approvalDigest": "a" * 64, "deadline": "2026-12-02T23:59:45.000Z",
-                   "mission": {"missionId": "MB03-MISSION-001", "repository": "sgwalton87/playbook-platform",
-                               "environment": "DISPOSABLE", "sourceSha": source, "workerId": worker_id,
-                               "attemptId": result["attemptNonce"], "stateNamespace": "mb03-rehearsal-" + result["attemptNonce"],
-                               "allowedPaths": ["docs/pbos-missions/MB03-MISSION-001.md"]}}
-        archive = json.dumps({"retainUntil": "2027-03-02T23:59:00.000Z", "value": {
-            "schema": "pbos.mb03.hosted-remote-worker.v1", "binding": binding}},
-            sort_keys=True, separators=(",", ":")).encode()
+        binding = self.worker["archive"]["value"]["binding"]
+        archive = json.dumps(self.worker["archive"], sort_keys=True, separators=(",", ":")).encode()
         result.update(writerBotId=123, draft={"url": f"https://github.com/{gate.FIXTURE_REPO}/pull/1", "number": 1,
                       "headSha": receipt["draftHead"], "baseSha": gate.FIXTURE_BASE, "branch": gate.FIXTURE_BRANCH, "fileOperation": "modified"},
                       schema="pbos.mb03.disposable-rehearsal-result.v1", status="REHEARSAL_DRAFT_PUBLISHED",
@@ -89,6 +87,9 @@ class RehearsalGateTest(unittest.TestCase):
             ("PBOS_REHEARSAL_STORAGE_ID", result["attemptNonce"]), ("PBOS_PLAYBOOK_SOURCE_SHA", source),
             ("PBOS_REHEARSAL_STATE_SHA256", receipt["seedStateSha256"]),
             ("PBOS_WORKER_ID", worker_id), ("PBOS_PROVIDER_AUTHORITY_ID", binding["authorityId"]), ("PBOS_REHEARSAL_WRITER_BOT_ID", "123"))]
+        env.extend({"name": gate.CONTROLLER_ENV_PINS[k], "value": v} for k, v in self.worker["pins"].items())
+        env.append({"name": "PBOS_PROVIDER_PUBLIC_KEY_SHA256", "value": self.worker["providerPublicKeySha256"]})
+        env.append({"name": "PBOS_PROVIDER_ID", "value": self.worker["providerId"]})
         env.extend(self.ephemeral_env())
         task = {"maxRetries": 0, "containers": [{"args": [gate.REHEARSAL_CONTROLLER_MODE], "env": env}]}
         execution = {"kind": "Execution",
@@ -166,6 +167,52 @@ class RehearsalGateTest(unittest.TestCase):
         self.verify(self.receipt)
         with self.assertRaisesRegex(gate.HandoffError, "jobGeneration"):
             self.verify(self.receipt, dict(self.pins, jobGeneration="42"))
+
+    def test_shutdown_requires_more_than_a_digest_and_independent_comment(self):
+        self.receipt.pop("workerShutdownProof", None)
+        with self.assertRaisesRegex(gate.HandoffError, "shutdown"):
+            self.verify(self.receipt)
+
+    def test_signed_shutdown_is_bound_to_execution_archive_key_session_edit_policy_and_time(self):
+        result, execution, *_ = self.broker_exports()
+        container, = execution["spec"]["template"]["spec"]["containers"]
+        completed = execution["status"]["completionTime"]
+        archive = self.worker["archive"]
+        worker = archive["value"]
+        proof = self.receipt["workerShutdownProof"]
+        sha = self.receipt["checks"]["workerShutdown"]["evidenceSha256"]
+        self.assertEqual(gate.verify_worker_shutdown(proof, result, container, completed), sha)
+        # Rebuild the outer digests for each mutation. The provider signatures and execution pins remain independent.
+        for change, target, reason in (
+                ({"signature": "0" * 128}, worker["provision"], "signature"),
+                ({"signature": "0" * 128}, worker["receipt"], "signature"),
+                ({"signature": "0" * 128}, worker["disposal"], "signature"),
+                (self.worker["otherSession"], worker["disposal"], "disposal receipt"),
+                ({"disposedAt": "2026-12-02T23:59:00.000000001Z"}, worker["disposal"]["payload"], "chronology"),
+                ({"retainUntil": completed}, archive, "retention"),
+                ({"digest": "c" * 64}, worker["manifest"][0], "reviewed rehearsal edit")):
+            with self.subTest(change=change), patch.dict(target, change), self.assertRaisesRegex(gate.HandoffError, reason):
+                gate.verify_worker_shutdown(proof, dict(result, workerEvidenceSha256=gate.digest(archive)), container, completed)
+        for env, value, reason in (("PBOS_PROVIDER_PUBLIC_KEY_SHA256", "c" * 64, "key pin"),
+                                   ("PBOS_VERCEL_SANDBOX_PROJECT_ID", "other", "provision binding")):
+            entry, = [e for e in container["env"] if e["name"] == env]
+            with self.subTest(env=env), patch.dict(entry, value=value), self.assertRaisesRegex(gate.HandoffError, reason):
+                gate.verify_worker_shutdown(proof, result, container, completed)
+        with patch.dict(self.receipt["checks"]["workerShutdown"], evidenceSha256="a" * 64), self.assertRaisesRegex(gate.HandoffError, "disposal digest"):
+            self.verify(self.receipt)
+
+    def test_shutdown_cli_emits_only_the_verified_public_proof_and_scoped_check(self):
+        result, execution, archive, *_ = self.broker_exports()
+        with tempfile.TemporaryDirectory() as folder:
+            args = [sys.executable, str(Path(gate.__file__)), "verify-worker-shutdown"]
+            for name, data in (("controller-result", json.dumps(result).encode()), ("execution-export", json.dumps(execution).encode()),
+                               ("worker-archive", archive), ("provider-public-pem", self.worker["providerPublicKeyPem"].encode())):
+                path = Path(folder) / name
+                path.write_bytes(data)
+                args.extend(("--" + name, str(path)))
+            output = subprocess.run(args, capture_output=True, check=True, timeout=25)
+        self.assertEqual(json.loads(output.stdout), {"workerShutdownProof": self.receipt["workerShutdownProof"],
+            "checks": {"workerShutdown": self.receipt["checks"]["workerShutdown"]}, "independentReviewRequired": True})
 
     def test_broker_stream_proof_requires_exact_binding_completed_ordinals_and_provider_metadata(self):
         result, execution, archive, logs, revision = self.broker_exports()
@@ -398,6 +445,9 @@ class RehearsalGateTest(unittest.TestCase):
                                "value": "b2c2259d67f30ca068f32cd1889542991f294e42"}]}
         admin_secret = "mb03-model-broker-admin-credential"
         admin_key = {"name": admin_secret, "key": "1"}
+        controller["env"].extend([{"name": "PBOS_PROVIDER_AUTHORITY_ID", "value": "reviewed-authority"},
+                                  {"name": "PBOS_PROVIDER_PUBLIC_KEY_SHA256", "value": self.worker["providerPublicKeySha256"]},
+                                  {"name": "PBOS_PROVIDER_ID", "value": self.worker["providerId"]}])
         controller["env"].append({"name": "PBOS_MODEL_ADMIN_CREDENTIAL", "valueFrom": {"secretKeyRef": admin_key}})
         upstream = {"name": "PBOS_MODEL_UPSTREAM_KEY_FILE", "value": "/keys/upstream"}
         admin = {"name": "PBOS_MODEL_BROKER_ADMIN_FILE", "value": "/admin/key"}
@@ -864,6 +914,9 @@ class RehearsalGateTest(unittest.TestCase):
         source_env = {"name": "PBOS_PLAYBOOK_SOURCE_SHA", "value": source}
         container["env"].append({"name": "PBOS_REHEARSAL_WRITER_BOT_ID", "value": "123"})
         container["env"].append({"name": "PBOS_PROVIDER_AUTHORITY_ID", "value": "reviewed-authority"})
+        container["env"].extend([{"name": "PBOS_PROVIDER_PUBLIC_KEY_SHA256", "value": self.worker["providerPublicKeySha256"]},
+                                 {"name": "PBOS_PROVIDER_ID", "value": self.worker["providerId"]},
+                                 {"name": "PBOS_WORKER_ID", "value": "vercel-pbos-canary-01"}])
         container["env"].append(source_env)
         gate.verify_execution(receipt, lookup)
         lookup.assert_called_once_with("pbos-mb03-playbook-rehearsal-abc")
