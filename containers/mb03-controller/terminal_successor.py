@@ -4,7 +4,7 @@ import json
 import subprocess
 
 from recovery_handoff import AMD64_IMAGE, BASE, PIN
-from recovery_custodian import BRANCH, SOURCE, TARGET
+from recovery_custodian import BRANCH, SOURCE, TARGET, verify_publication_absent
 from writer_custodian import PLATFORM
 from worker_boot import WORKER
 
@@ -106,12 +106,6 @@ def later_boot_receipt(log):
 def boot_logs():
     return command("gh", "api", "--method", "GET",
                    "repos/sgwalton87/PBOS-CORE/actions/jobs/142841061940/logs")
-
-
-def verify_publication_absent(read):
-    check(isinstance(read_refs := read("/git/matching-refs/heads/" + BRANCH), list)
-          and not any(ref["ref"] == "refs/heads/" + BRANCH for ref in read_refs), "existing mission branch")
-    check(read("/pulls?state=all&head=sgwalton87%3A" + BRANCH + "&per_page=1") == [], "existing mission PR")
 
 
 def verify_terminal_state(storage):

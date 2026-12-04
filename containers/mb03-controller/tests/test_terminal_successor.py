@@ -54,13 +54,19 @@ class TerminalSuccessorReview(unittest.TestCase):
 
     def test_publication_checks_exact_branch_and_all_pr_states(self):
         head = "refs/heads/" + review.BRANCH
-        for refs, prs, error in (([{"ref": head}], [], "branch"),
+        def ref(name):
+            return {"ref": name, "object": {"type": "commit", "sha": "a" * 40}}
+        for refs, prs, error in (([ref(head)], [], "branch"),
+                                 ([ref("refs/heads/pbos")], [], "branch"),
+                                 ([ref(head + "/preview")], [], "branch"),
                                  ([], [{"state": "closed"}], "PR"),
                                  ([], [{"draft": True}], "PR"),
                                  ({}, [], "branch"), ([], None, "PR"),
-                                 ([{"ref": head + "-archive"}], [], None)):
+                                 ([ref("refs/heads/unrelated")], [], "branch"),
+                                 ([{"ref": head + "-archive"}], [], "branch"),
+                                 ([ref(head + "-archive"), ref("refs/heads/pbos/other")], [], None)):
             def read(path):
-                if path == "/git/matching-refs/heads/" + review.BRANCH:
+                if path == "/git/matching-refs/heads/pbos":
                     return refs
                 self.assertEqual(path, "/pulls?state=all&head=sgwalton87%3A" + review.BRANCH + "&per_page=1")
                 return prs

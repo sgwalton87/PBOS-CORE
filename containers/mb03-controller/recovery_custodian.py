@@ -34,6 +34,22 @@ def public_key_fingerprint(pem):
     return hashlib.sha256(der).hexdigest()
 
 
+def verify_publication_absent(read):
+    target = "refs/heads/" + BRANCH
+    refs = read("/git/matching-refs/heads/pbos")
+    require(isinstance(refs, list), "Mission branch inventory unavailable")
+    for ref in refs:
+        name = ref.get("ref") if isinstance(ref, dict) else None
+        obj = ref.get("object") if isinstance(ref, dict) else None
+        require(isinstance(name, str) and name.startswith("refs/heads/pbos") and isinstance(obj, dict)
+                and obj.get("type") == "commit" and isinstance(obj.get("sha"), str)
+                and re.fullmatch(r"[0-9a-f]{40}", obj["sha"]), "Invalid mission branch inventory")
+        require(name != target and not target.startswith(name + "/") and not name.startswith(target + "/"),
+                "Mission branch name already occupied; reconcile only")
+    require(read("/pulls?state=all&head=sgwalton87%3A" + BRANCH + "&per_page=1") == [],
+            "Existing mission PR or unavailable inventory; reconcile only")
+
+
 def github_preflight(token):
     repo = "/repos/" + writer.PLATFORM
     def read(path):
@@ -48,10 +64,7 @@ def github_preflight(token):
     target = read("/contents/" + TARGET + "?ref=" + h.BASE)
     require(target["path"] == TARGET and target["type"] == "file" and
             target["sha"] == "7e046b0a3b1526a8a683eef2e3a9991c40325094", "Recovery target changed")
-    require(read("/pulls?state=all&head=sgwalton87%3Apbos%2Fmission-MB03-MISSION-001&base=main&per_page=2") == [],
-            "Existing recovery PR; reconcile only")
-    require(writer.github("GET", repo + "/git/ref/heads/" + BRANCH, token)[0] == 404,
-            "Recovery branch exists or cannot be inspected")
+    verify_publication_absent(read)
 
 
 class RecoveryCustody:

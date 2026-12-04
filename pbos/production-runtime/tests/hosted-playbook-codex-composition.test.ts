@@ -219,7 +219,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
                     return Response.json({ total_count: 0, repositories: [] });
                 }
             }
-            if (path.endsWith("/git/matching-refs/heads/pbos/mission-MB03-MISSION-001")) {
+            if (path.endsWith("/git/matching-refs/heads/pbos")) {
                 expect(init?.method).toBe("GET");
                 expect(live.size).toBe(0);
                 return Response.json([]);

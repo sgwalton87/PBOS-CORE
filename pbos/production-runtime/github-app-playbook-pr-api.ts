@@ -182,11 +182,13 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
 
   private async publicationSlotIsEmpty(repository: string, branch: string): Promise<boolean> {
     const repo = this.repo(repository);
-    const refs = await this.api("GET", repo + "/git/matching-refs/heads/" + branch);
+    // The exact target, its parent, and its children all prevent Git from creating this branch.
+    const refs = await this.api("GET", repo + "/git/matching-refs/heads/pbos");
     const prs = await this.api("GET", repo + "/pulls?state=all&head=sgwalton87%3A" + encodeURIComponent(branch) + "&per_page=1");
-    const prefix = "refs/heads/" + branch;
-    return Array.isArray(refs) && refs.every(ref => typeof ref?.ref === "string" && ref.ref.startsWith(prefix)
-      && ref.ref !== prefix && ref.object?.type === "commit" && typeof ref.object.sha === "string"
+    const target = "refs/heads/" + branch;
+    return Array.isArray(refs) && refs.every(ref => typeof ref?.ref === "string" && ref.ref.startsWith("refs/heads/pbos")
+      && ref.ref !== target && !target.startsWith(ref.ref + "/") && !ref.ref.startsWith(target + "/")
+      && ref.object?.type === "commit" && typeof ref.object.sha === "string"
       && /^[a-f0-9]{40}$/.test(ref.object.sha)) &&
       Array.isArray(prs) && prs.length === 0;
   }
