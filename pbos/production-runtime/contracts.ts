@@ -76,6 +76,7 @@ export interface ProductionRun {
     readonly currentCommit: string;
     readonly requestedObjective: string;
     readonly selectedMission: string;
+    readonly selectedMissionId?: string;
     readonly selectionRationale: string;
     readonly dependencySnapshot: readonly string[];
     readonly status: ProductionStatus;

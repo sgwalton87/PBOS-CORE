@@ -30,12 +30,12 @@ export class ProductionRecoveryAuthority {
         const existing = this.state.productionRecoveryEpochs(runId).find(epoch => epoch.status === "AWAITING_AUTHORIZATION");
         if (existing) return existing;
 
+        const mission = this.production.missionForRun(run);
+        if (!mission) throw new Error(`Recovery Authority cannot resolve existing mission ${run.selectedMission}.`);
         const epochs = this.state.productionRecoveryEpochs(runId);
         const previous = epochs.at(-1);
         if (previous?.status === "ACTIVE") this.exhaust(previous,
             `Recovery epoch ${previous.epochNumber} consumed its authorized repair capacity without functional acceptance.`);
-        const mission = this.state.missionQueue(run.systemId).find(item => item.title === run.selectedMission);
-        if (!mission) throw new Error(`Recovery Authority cannot resolve existing mission ${run.selectedMission}.`);
         const stages = this.state.productionStages(runId);
         const events = this.state.productionEvents(runId);
         const repairs: RecoveryRepairRecord[] = events.filter(event => event.type === "REPAIR_STARTED").map(start => {

@@ -42,7 +42,7 @@ export class AutonomousProductionKernel {
             ? this.production.normalizeFunctionalAcceptanceLineage(runId)
             : existing;
         if (!run || run.status !== "VALIDATING") throw new Error(`Run ${runId} is not ready for functional application verification.`);
-        const mission = this.state.missionQueue(run.systemId).find(item => item.title === run.selectedMission);
+        const mission = this.production.missionForRun(run);
         if (mission?.completionPolicy?.kind !== "FUNCTIONAL_APPLICATION") {
             throw new Error(`Run ${runId} is not governed by a functional application completion policy.`);
         }

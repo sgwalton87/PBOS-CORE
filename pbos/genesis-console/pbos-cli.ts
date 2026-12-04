@@ -22,7 +22,7 @@ import { createDefaultRemediationHandler, GitHubCheckCollector, isRetryableRemed
 import { NodeCommandRunner } from "../platform";
 import { AutonomousBatchService, BackgroundMonitor, BackgroundProcessLauncher, OperatorContinuityService, OperatorMemoService } from "../operator-continuity";
 import { ProductionRecoveryAuthority, ProductionRuntimeService, ProtectedEnvironmentResolver } from "../production-runtime";
-import { GovernedMissionQueue, ProductionMissionAdapterRegistry, ProductionMissionRunner } from "../production-runtime";
+import { boundMissionId, GovernedMissionQueue, ProductionMissionAdapterRegistry, ProductionMissionRunner } from "../production-runtime";
 import { startMissionControl } from "../mission-control";
 import { isPlaybookAcademicRecoveryDefect, playbookAcademicJourneyExecutor, playbookApplicationJourneyExecutor, playbookFoundationExecutor,
     playbookMessagingJourneyExecutor, playbookNotificationJourneyExecutor, playbookOpportunityJourneyExecutor,
@@ -110,9 +110,12 @@ export function isResumableProductionValidationStatus(status: ProductionRun["sta
 
 export function isUnstartedDuplicateProductionRun(candidate: ProductionRun,
     authoritative: ProductionRun): boolean {
+    const candidateId = boundMissionId(candidate);
+    const authoritativeId = boundMissionId(authoritative);
     return candidate.runId !== authoritative.runId && candidate.systemId === authoritative.systemId &&
         candidate.repository === authoritative.repository &&
         candidate.selectedMission === authoritative.selectedMission &&
+        (candidateId === undefined || authoritativeId === undefined || candidateId === authoritativeId) &&
         ["AUTHORIZED", "QUEUED", "STARTING", "RUNNING", "RECOVERING"].includes(candidate.status) &&
         candidate.currentCommit === candidate.startingCommit && !candidate.functionalAcceptancePlan &&
         candidate.acceptanceEvidence.length === 0 && candidate.evidenceIds.length === 0 &&
@@ -567,7 +570,8 @@ async function resumeExistingProductionValidation(services: ReturnType<typeof ru
     if (!productionRun) return undefined;
     const duplicate = [...services.state.productionRuns()].reverse()
         .find(item => isUnstartedDuplicateProductionRun(item, productionRun));
-    if (duplicate) {
+    const duplicateMission = duplicate && services.production.missionForRun(duplicate);
+    if (duplicate && duplicateMission && duplicateMission.missionId === services.production.missionForRun(productionRun)?.missionId) {
         services.production.cancel(duplicate.runId, duplicate.actorId);
         stdout.write(`[RECOVERY] Cancelled unstarted duplicate run ${duplicate.runId}; ` +
             `authoritative lineage remains ${productionRun.runId}.\n`);
@@ -605,7 +609,7 @@ async function resumeExistingProductionValidation(services: ReturnType<typeof ru
     }
     let refreshedRun = services.production.run(productionRun.runId)!;
     if (refreshedRun.status === "AWAITING_APPROVAL") {
-        const mission = services.state.missionQueue(systemId).find(item => item.title === refreshedRun.selectedMission);
+        const mission = services.production.missionForRun(refreshedRun, services.state.missionQueue(systemId));
         remediationRun = await services.remediation.resume(remediationRun.runId,
             run => services.workflows.authorizeRemediation(session, run.pullRequest.branch));
         if (!mission) {
@@ -626,8 +630,7 @@ async function resumeExistingProductionValidation(services: ReturnType<typeof ru
     }
     const activeEpoch = refreshedRun.activeRecoveryEpochId
         ? services.state.productionRecoveryEpoch(refreshedRun.activeRecoveryEpochId) : undefined;
-    const blockedMission = services.state.missionQueue(refreshedRun.systemId)
-        .find(item => item.title === refreshedRun.selectedMission);
+    const blockedMission = services.production.missionForRun(refreshedRun);
     const functionalDefects = [
         ...services.state.productionStages(refreshedRun.runId).map(stage => stage.error),
         blockedMission?.executionBlocker
@@ -885,7 +888,7 @@ async function resumeExistingProductionValidation(services: ReturnType<typeof ru
         stdout.write("PBOS will resume the blocked functional run only after the replacement revision passes independent checks.\n");
         return 0;
     }
-    const productionMission = services.state.missionQueue(systemId).find(item => item.title === productionRun.selectedMission);
+    const productionMission = services.production.missionForRun(productionRun, services.state.missionQueue(systemId));
     let governedRun = services.production.run(productionRun.runId)!;
     const validatedRevision = remediationRun.headSha;
     if (governedRun.currentCommit !== validatedRevision) {
@@ -950,7 +953,7 @@ async function resumeExistingProductionValidation(services: ReturnType<typeof ru
         return 0;
     }
     const currentRemediation = services.state.remediationRun(remediationRun.runId);
-    const mission = services.state.missionQueue(systemId).find(item => item.title === productionRun.selectedMission);
+    const mission = services.production.missionForRun(productionRun, services.state.missionQueue(systemId));
     if (!currentRemediation || currentRemediation.state !== "READY_FOR_CERTIFICATION" ||
         !currentRemediation.evidence.some(item => item.state === "PASSED") || !mission) {
         throw new Error("Production validation reached approval without matching passed pull-request evidence and mission lineage.");
@@ -969,7 +972,7 @@ async function reconcileFailedWebStagingEvidence(services: ReturnType<typeof run
     const remediation = [...services.state.remediationRuns()].reverse().find(item => item.systemId === systemId &&
         item.pullRequest.repository === failed.repository && item.pullRequest.branch === failed.currentBranch);
     if (!remediation) throw new Error("Failed web-staging evidence recovery cannot resolve its existing pull request.");
-    const mission = services.state.missionQueue(systemId).find(item => item.title === failed.selectedMission);
+    const mission = services.production.missionForRun(failed, services.state.missionQueue(systemId));
     if (!mission) throw new Error("Failed web-staging evidence recovery cannot resolve its existing mission.");
     const approval = durableMissionApproval(services, mission);
     if (!approval) throw new Error("Failed web-staging evidence recovery requires the original durable mission approval.");
@@ -1001,7 +1004,7 @@ function retryableCanonWorkerInfrastructureFailure(error: string | undefined): b
 async function reconcileFailedCanonExecution(services: ReturnType<typeof runtime>, systemId: string): Promise<void> {
     const failed = [...services.state.productionRuns()].reverse().find(item => item.systemId === systemId && item.status === "FAILED");
     if (!failed) return;
-    const mission = services.state.missionQueue(systemId).find(item => item.title === failed.selectedMission);
+    const mission = services.production.missionForRun(failed, services.state.missionQueue(systemId));
     if (!mission || !/^048-(?:phase-\d{2}(?:-item-[a-z0-9-]+)?|os-|onboarding-|domain-|requirement-)/.test(mission.missionId)) return;
     const failedStage = [...services.state.productionStages(failed.runId)].reverse()
         .find(stage => stage.type === "EXECUTION" && stage.status === "FAILED");
@@ -1033,7 +1036,7 @@ async function runNextProductionMission(target?: string): Promise<number> {
     const recoveringExecution = services.production.activeRun()?.status === "RECOVERING"
         ? services.production.activeRun() : undefined;
     const next = recoveringExecution?.systemId === selectedSystemId
-        ? candidates.find(item => item.title === recoveringExecution.selectedMission)
+        ? services.production.missionForRun(recoveringExecution, candidates)
         : new GovernedMissionQueue().next(candidates);
     if (!next) {
         const incomplete = candidates.filter(item => item.status !== "COMPLETE");

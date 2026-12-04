@@ -216,7 +216,7 @@ export class ProductionMissionRunner {
         for (let index = 0; index < maximumMissions; index += 1) {
             const recovering = this.runtime.activeRun(request.repository);
             const mission = recovered?.mission ?? (recovering?.status === "RECOVERING"
-                ? this.state.missionQueue(request.systemId).find(item => item.title === recovering.selectedMission)
+                ? this.runtime.missionForRun(recovering, this.state.missionQueue(request.systemId))
                 : new GovernedMissionQueue().next(this.state.missionQueue(request.systemId)));
             if (!mission || (disposable && mission.missionId !== disposable.missionId)) {
                 return { runs: completed, stopReason: "NO_ELIGIBLE_MISSION" };
@@ -252,7 +252,7 @@ export class ProductionMissionRunner {
             } else {
                 run = this.runtime.begin({ systemId: request.systemId, actorId: request.actorId,
                     authorizationArtifactId: request.authorizationArtifactId, repository: request.repository,
-                    branch: request.branch, commit: request.commit, objective: mission.title, mission: mission.title,
+                    branch: request.branch, commit: request.commit, objective: mission.title, mission: mission.title, missionId: mission.missionId,
                     rationale: mission.rationale, dependencies: mission.dependencies, parentRunId,
                     triggerSource: parentRunId ? "CONTINUATION" : request.triggerSource ?? "CLI",
                     autonomousContinuation: request.autonomousContinuation ?? true, runType: "READINESS",
@@ -348,8 +348,8 @@ export class ProductionMissionRunner {
     certify(runId: string, approvalId: string): ProductionRun {
         const run = this.runtime.run(runId);
         if (!run || run.status !== "AWAITING_APPROVAL") throw new Error(`Run ${runId} is not awaiting approval.`);
-        const mission = this.state.missionQueue(run.systemId).find(item => item.title === run.selectedMission && item.status === "ACTIVE");
-        if (!mission) throw new Error(`Active mission for run ${runId} was not found.`);
+        const mission = this.runtime.missionForRun(run);
+        if (mission?.status !== "ACTIVE") throw new Error(`Active mission for run ${runId} was not found.`);
         new FunctionalAcceptanceVerifier().assertCertificationEvidence(mission, run);
         const certified = mission.completionPolicy?.kind === "FUNCTIONAL_APPLICATION"
             ? this.runtime.certifyFunctionalApplication(runId, approvalId)
@@ -363,9 +363,8 @@ export class ProductionMissionRunner {
     assertCertifiable(runId: string): void {
         const run = this.runtime.run(runId);
         if (!run || run.status !== "AWAITING_APPROVAL") throw new Error(`Run ${runId} is not awaiting approval.`);
-        const mission = this.state.missionQueue(run.systemId)
-            .find(item => item.title === run.selectedMission && item.status === "ACTIVE");
-        if (!mission) throw new Error(`Active mission for run ${runId} was not found.`);
+        const mission = this.runtime.missionForRun(run);
+        if (mission?.status !== "ACTIVE") throw new Error(`Active mission for run ${runId} was not found.`);
         new FunctionalAcceptanceVerifier().assertCertificationEvidence(mission, run);
     }
 

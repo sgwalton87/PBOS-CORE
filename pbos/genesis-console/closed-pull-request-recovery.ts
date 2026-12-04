@@ -34,10 +34,11 @@ export function assertIsolatedRecoveryState(stateRoot: string, originalStateRoot
 export async function prepareClosedPullRequestRecovery(state: GenesisStateRepository, commands: CommandRunner, runId: string,
     replacementNumber: number, baseCommit: string, commit: string, checkout: string) {
     const run = state.productionRun(runId);
-    const mission = run && state.missionQueue(run.systemId).find(item => item.title === run.selectedMission);
+    const production = new ProductionRuntimeService(state);
+    const mission = run && production.missionForRun(run);
     const historicalId = run?.evidenceIds.filter(id => id.startsWith("remediation-run:")).at(-1)?.slice("remediation-run:".length);
     const historical = historicalId && state.remediationRun(historicalId);
-    const production = new ProductionRuntimeService(state);
+
     if (!run || run.status !== "BLOCKED" || run.activeRecoveryEpochId || production.repairBudget(runId).remaining < 1 ||
         run.repository !== "sgwalton87/playbook-platform" || mission?.missionId !== HOSTINGER_MISSION ||
         mission.completionPolicy?.kind !== "FUNCTIONAL_APPLICATION" ||

@@ -44,6 +44,77 @@ describe("canonical PBOS production runtime", () => {
         expect(fixture.runtime.snapshot().status).toBe("IDLE");
     });
 
+    it("blocks the selected mission even when another queue item has the same title", () => {
+        const fixture = runtime();
+        const first = { missionId: "sibling", systemId: input.systemId, title: input.mission, dependencies: [],
+            status: "COMPLETE" as const, rationale: "Prior mission", approvalRequired: true, evidenceIds: ["prior"] };
+        const selected = { ...first, missionId: "selected", status: "ACTIVE" as const, evidenceIds: [] };
+        fixture.state.saveMissionQueue([first, selected], input.systemId);
+        const run = fixture.runtime.begin({ ...input, missionId: selected.missionId });
+        const service = new ProductionRuntimeService(new GenesisStateRepository(fixture.path));
+        expect(service.blockMissionForRun(run.runId, "Worker stopped").missionId).toBe(selected.missionId);
+        const items = fixture.state.missionQueue(input.systemId);
+        expect(items.find(item => item.missionId === first.missionId)).toMatchObject({ status: "COMPLETE", evidenceIds: ["prior"] });
+        expect(items.find(item => item.missionId === selected.missionId)).toMatchObject({ blockedRunId: run.runId });
+    });
+
+    it("refuses an ambiguous historical run before changing either queue entry", () => {
+        const fixture = runtime();
+        const run = fixture.runtime.begin(input);
+        const item = { missionId: "first", systemId: input.systemId, title: input.mission, dependencies: [],
+            status: "ACTIVE" as const, rationale: "Selected", approvalRequired: true, evidenceIds: [] };
+        const queue = [item, { ...item, missionId: "second" }];
+        fixture.state.saveMissionQueue(queue, input.systemId);
+        expect(() => fixture.runtime.blockMissionForRun(run.runId, "Stopped")).toThrow(/ambiguous/i);
+        expect(fixture.state.missionQueue(input.systemId)).toEqual(queue);
+    });
+
+    it("recovers historical queue bindings from the durable hold or execution plan", () => {
+        const fixture = runtime();
+        const run = fixture.runtime.begin(input);
+        const item = { missionId: "first", systemId: input.systemId, title: input.mission, dependencies: [],
+            status: "ACTIVE" as const, rationale: "Queued", approvalRequired: true, evidenceIds: [] };
+        const second = { ...item, missionId: "second" };
+        fixture.state.saveMissionQueue([item, { ...second, blockedRunId: run.runId }], input.systemId);
+        expect(fixture.runtime.missionForRun(run)?.missionId).toBe("second");
+        fixture.state.saveMissionQueue([item, second], input.systemId);
+        const plan = { runId: run.runId, planId: "plan", missionId: second.missionId, objective: input.mission,
+            governingSpecifications: [], inScope: [], outOfScope: [], dependencies: [], expectedFiles: [],
+            databaseChanges: [], apiChanges: [], uiChanges: [], securityImplications: [], dataImplications: [],
+            accessibilityImplications: [], testPlan: [], previewPlan: [], recoveryPlan: [], approvalRequirements: [], createdAt: run.startedAt,
+            certificationCriteria: [], expectedArtifacts: [] };
+        const historical = fixture.runtime.recordExecutionPlan(run.runId, plan);
+        expect(fixture.runtime.missionForRun(historical)?.missionId).toBe("second");
+        expect(() => fixture.runtime.recordExecutionPlan(run.runId, { ...plan, missionId: "first" })).toThrow(/identity mismatch/);
+        expect(() => fixture.runtime.missionForRun({ ...historical, selectedMissionId: "first" })).toThrow(/Conflicting/);
+    });
+
+    it("B08/B09: a cancelled run holds only its own queue entry and prevents another dispatch", async () => {
+        const fixture = runtime();
+        const first = { missionId: "done", systemId: input.systemId, title: input.mission, dependencies: [],
+            status: "COMPLETE" as const, rationale: "Verified", approvalRequired: false, evidenceIds: ["existing"] };
+        fixture.state.saveMissionQueue([first,
+            { ...first, missionId: "target", status: "ELIGIBLE" },
+            { ...first, missionId: "later", dependencies: ["target"], status: "BLOCKED" }], input.systemId);
+        const runner = new ProductionMissionRunner(fixture.state, fixture.runtime);
+        await runner.run(input, () => async () => ({
+            outputs: {}, evidenceIds: [], validations: [],
+            deferredValidation: { remediationRunId: "fixture", pullRequestUrl: "https://example.invalid/pr" }
+        }));
+        const run = fixture.state.productionRuns()[0];
+        expect(run.selectedMissionId).toBe("target");
+        const service = new ProductionRuntimeService(new GenesisStateRepository(fixture.path));
+        service.cancel(run.runId, input.actorId);
+        service.reconcileMissionExecutionState(input.systemId);
+        const items = fixture.state.missionQueue(input.systemId);
+        expect(items.map(item => [item.missionId, item.status])).toEqual([
+            ["done", "COMPLETE"], ["target", "BLOCKED"], ["later", "BLOCKED"]]);
+        expect(items[1].blockedRunId).toBe(run.runId);
+        const next = await runner.run(input, () => { throw new Error("Unexpected dispatch"); });
+        expect(next.stopReason).toBe("NO_ELIGIBLE_MISSION");
+        expect(fixture.state.productionRuns()).toHaveLength(1);
+    });
+
     it("reports queue holds by exact system and run on a fresh runtime", () => {
         const fixture = runtime();
         const run = fixture.runtime.begin(input);
