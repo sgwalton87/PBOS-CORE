@@ -9,7 +9,7 @@ import { GovernedMissionQueue } from "../../production-runtime/mission-queue";
 import { ProductionMissionRunner } from "../../production-runtime/production-mission-runner";
 import { ProductionRuntimeService } from "../../production-runtime/production-runtime-service";
 import { MB03_PROTECTED_PACKAGE_BINDINGS, REHEARSAL_MISSION } from "../mb03-mission-package";
-import { seedDisposableRehearsalState } from "../mb03-rehearsal-state";
+import { inspectRehearsalState, seedDisposableRehearsalState } from "../mb03-rehearsal-state";
 
 const storageId = "11111111-1111-4111-8111-111111111111";
 const systemId = MB03_PROTECTED_PACKAGE_BINDINGS.systemId;
@@ -44,6 +44,30 @@ describe("offline disposable rehearsal state", () => {
         expect(new GovernedMissionQueue().next(items)?.missionId).toBe(REHEARSAL_MISSION);
         new ProductionMissionRunner(state, runtime).assertHostedDisposableAdmission({ systemId, repository: PLAYBOOK_REMOTE_REPOSITORY,
             authorizationArtifactId: `hosted-approval:${storageId}` }, { namespace: receipt.namespace, attemptId: storageId, missionId: REHEARSAL_MISSION });
+    });
+
+    it("inspects the same bytes as hosted readiness without changing the seed", () => {
+        const receipt = seedDisposableRehearsalState(storageId, path);
+        const bytes = readFileSync(path);
+        expect(inspectRehearsalState(storageId, receipt.authorityId, receipt.stateSha256, path)).toEqual({
+            status: "REHEARSAL_SEED_ADMISSION_VERIFIED", stateSha256: receipt.stateSha256, namespace: receipt.namespace,
+            authorityId: receipt.authorityId, queueHead: REHEARSAL_MISSION
+        });
+        expect(() => inspectRehearsalState(storageId, receipt.authorityId, "a".repeat(64), path)).toThrow("digest mismatch");
+        expect(readFileSync(path)).toEqual(bytes);
+    });
+
+    it.each(["queue empty", "active lease", "bad event"] as const)("rejects digest-matched state with %s", problem => {
+        const {authorityId} = seedDisposableRehearsalState(storageId, path);
+        const state = JSON.parse(readFileSync(path, "utf8"));
+        if (problem === "queue empty") state.missionQueue = [];
+        if (problem === "active lease") state.executionLeases = [{repository: PLAYBOOK_REMOTE_REPOSITORY, status: "ACTIVE"}];
+        if (problem === "bad event") state.productionEvents = [{runId: "absent-run", eventId: "fixture", sequence: 1}];
+        const bytes = Buffer.from(JSON.stringify(state));
+        writeFileSync(path, bytes);
+        const reason = {"queue empty": "queue head", "active lease": "active run or lease", "bad event": "integrity failed"};
+        expect(() => inspectRehearsalState(storageId, authorityId, evidenceDigest(bytes), path)).toThrow(reason[problem]);
+        expect(readFileSync(path)).toEqual(bytes);
     });
 
     it("does not replace an existing file or resolve a symbolic link", () => {
