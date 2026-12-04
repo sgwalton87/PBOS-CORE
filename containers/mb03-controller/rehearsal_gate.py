@@ -78,6 +78,33 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def controller_runtime_policy_sha(metadata, task):
+    """Cloud Run v1 stores these on the Job execution template and on Execution metadata."""
+    annotations = metadata.get("annotations") if isinstance(metadata, dict) else None
+    require(isinstance(annotations, dict) and annotations.get("run.googleapis.com/execution-environment") == "gen2",
+            "Missing or incorrect gen2 Cloud Run execution environment")
+    keys = ("run.googleapis.com/execution-environment", "run.googleapis.com/vpc-access-connector",
+            "run.googleapis.com/vpc-access-egress", "run.googleapis.com/network-interfaces")
+    policy = {key: annotations[key] for key in keys if key in annotations}
+    require(all(isinstance(value, str) and value.strip() for value in policy.values()),
+            "Malformed Cloud Run runtime policy annotation")
+    interfaces = "run.googleapis.com/network-interfaces"
+    if interfaces in policy:
+        try:
+            policy[interfaces] = parse_evidence_json(policy[interfaces])
+        except ValueError:
+            raise HandoffError("Malformed Cloud Run network interfaces annotation") from None
+        require(isinstance(policy[interfaces], list) and policy[interfaces]
+                and all(isinstance(interface, dict) and interface for interface in policy[interfaces]),
+                "Malformed Cloud Run network interfaces annotation")
+    timeout = task.get("timeoutSeconds")
+    require(type(timeout) in (int, str) and re.fullmatch(r"[1-9][0-9]*", str(timeout)),
+            "Missing or malformed Cloud Run task timeout")
+    container, = task["containers"]
+    settings = {key: container[key] for key in ("resources", "workingDir", "securityContext") if key in container}
+    return digest({"annotations": policy, "timeoutSeconds": str(timeout), "container": settings})
+
+
 def describe(kind, name):
     try:
         return json.loads(subprocess.check_output(["gcloud", "run", kind, "describe", name,
@@ -313,6 +340,7 @@ def deployment(controller_mode, read=describe):
             "controllerImage": container["image"], "controllerIdentity": task["serviceAccountName"],
             "brokerIdentity": broker["serviceAccountName"], "upstreamVersion": upstream_version, "brokerAdminVersion": admin_version,
             "jobUid": job["metadata"]["uid"], "jobGeneration": str(job["metadata"]["generation"]),
+            "controllerRuntimePolicySha256": controller_runtime_policy_sha(job["spec"]["template"].get("metadata"), task),
             "jobSpecSha256": digest(job["spec"]), "brokerUid": service["metadata"]["uid"],
             "brokerRevision": name, "brokerImage": revision["status"]["imageDigest"],
             "brokerSpecSha256": digest(revision["spec"]), "brokerTrafficSha256": digest(traffic),
@@ -793,6 +821,7 @@ def check(packet, review, current, now):
     issued, expires = evidence_time(receipt["verifiedAt"]), evidence_time(receipt["expiresAt"])
     require(issued <= now < expires, "Rehearsal receipt expired or not yet valid")
     expected = receipt["plannedDeployment"]
+    require("controllerRuntimePolicySha256" in expected, "Rehearsal receipt is missing the reviewed controller runtime policy")
     require(set(expected) == set(current), "Rehearsal deployment pins incomplete")
     for field in current:
         require(expected[field] == current[field], f"Rehearsal deployment changed: {field}")
@@ -885,6 +914,9 @@ def verify_execution(receipt, read=describe_execution):
     started, completed = completed_rehearsal_execution(execution, obj)
     meta, spec = obj["metadata"], obj["spec"]
     labels = meta["labels"]
+    task = spec["template"]["spec"]
+    require(controller_runtime_policy_sha(meta, task) == receipt["plannedDeployment"].get("controllerRuntimePolicySha256"),
+            "Executed controller runtime policy differs from the signed staging job")
     require(meta["uid"] == receipt["executionUid"] and labels["run.googleapis.com/jobUid"] == receipt["executionJobUid"]
             and receipt["executionJobUid"] != receipt["plannedDeployment"]["jobUid"]
             and valid_uid(receipt["executionJobUid"]) and valid_generation(receipt["executionJobGeneration"])
@@ -895,7 +927,6 @@ def verify_execution(receipt, read=describe_execution):
     require(evidence_time(started) <= evidence_time(receipt["executionStartedAt"]) <= evidence_time(completed),
             "Recorded controller start is outside the provider execution window")
     contract = receipt["observedContract"]
-    task = spec["template"]["spec"]
     container, = task["containers"]
     require(reviewed_playbook_source(container) == receipt["plannedDeployment"]["playbookSource"],
             "Executed Playbook source differs from the planned deployment")

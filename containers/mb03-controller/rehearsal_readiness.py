@@ -11,6 +11,7 @@ from rehearsal_gate import (ATTEMPT_ID, HASH, PROJECT, REGION, REHEARSAL_JOB, ST
 from rehearsal_manifest import ARGS, COMMAND, REHEARSAL_ROLE, SERVICE_ACCOUNT
 from successor_handoff import h
 from writer_handoff import HandoffError, require
+from rehearsal_gate import controller_runtime_policy_sha
 
 SCHEMA = "pbos.mb03.rehearsal-bindings.v1"
 STATUS = "REHEARSAL_BINDINGS_VERIFIED"
@@ -71,6 +72,10 @@ def verify_readiness_execution(manifest, reviewed_sha, job, execution, logs, con
         executed["image"] = planned["image"]
     require(digest(actual_task) == digest(planned_task) and cloud_run_secret_aliases(execution) == cloud_run_secret_aliases(manifest),
             "Executed rehearsal task differs from the reviewed manifest")
+
+    reviewed_policy = controller_runtime_policy_sha(manifest["spec"]["template"].get("metadata"), planned_task)
+    require(controller_runtime_policy_sha(execution_meta, execution["spec"]["template"]["spec"]) == reviewed_policy,
+            "Executed readiness controller runtime policy differs from the reviewed manifest")
 
     nonce = literal_env(planned, "PBOS_REHEARSAL_STORAGE_ID")
     namespace = literal_env(planned, "PBOS_STATE_NAMESPACE")

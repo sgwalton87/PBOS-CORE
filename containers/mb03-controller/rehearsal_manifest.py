@@ -11,7 +11,7 @@ from pathlib import Path
 
 from rehearsal_gate import (ATTEMPT_ID, CLEAN_REHEARSAL_DATABASE, CONTROLLER_ENV_PINS, HASH, JOB, MISSION_NEON_BRANCH, NEON_BRANCH_ENV,
                             NEON_DATABASE_ENV, PROJECT, REGION, REHEARSAL_JOB, REHEARSAL_ROLE, STAGING_PROJECT_NUMBER,
-                            cloud_run_secret_aliases, cloud_run_secret_version, controller_storage_routes, digest, literal_env,
+                            controller_runtime_policy_sha, cloud_run_secret_aliases, cloud_run_secret_version, controller_storage_routes, digest, literal_env,
                             parse_evidence_json, read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source, storage_bindings,
                             verify_isolated_storage, verify_write_routes)
 from successor_handoff import REHEARSAL_WORKER_IMAGE, h, reviewed_transition
@@ -146,6 +146,7 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
             and set(proposed["metadata"].get("labels", {})) <= {"cloud.googleapis.com/location"},
             "Expected a review manifest with only staging resource metadata")
     production, rehearsal = (template["template"]["spec"] for template in (signed_template, rehearsal_template))
+    controller_runtime_policy_sha(signed["spec"]["template"].get("metadata"), production)
     signed_container, = production["containers"]
     container, = rehearsal["containers"]
     require(type(rehearsal_template["taskCount"]) is int and rehearsal_template["taskCount"] == 1

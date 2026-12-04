@@ -101,6 +101,13 @@ class RehearsalManifestTests(unittest.TestCase):
     def render(self):
         return manifest.render_rehearsal_job_manifest(self.signed, self.seed_receipt, self.seed_state, self.render_inputs)
 
+    def test_rejects_source_template_without_reviewed_execution_environment(self):
+        annotations = self.signed["spec"]["template"]["metadata"]["annotations"]
+        for value in (None, "gen1"):
+            with self.subTest(value=value), patch.dict(annotations, {"run.googleapis.com/execution-environment": value}), \
+                    self.assertRaisesRegex(manifest.HandoffError, "gen2"):
+                self.render()
+
     def test_renders_isolated_readiness_with_numbered_references_and_no_execution_credentials(self):
         self.signed["metadata"].update(uid="fixture-signed-job", resourceVersion="fixture-version")
         self.signed["status"] = {"observedGeneration": 40}

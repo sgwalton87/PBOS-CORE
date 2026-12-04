@@ -21,6 +21,8 @@ class RehearsalGateTest(unittest.TestCase):
         run = "projects/pbos-genesis-staging/locations/us-west1/jobs/pbos-mb03-playbook-rehearsal/executions/pbos-mb03-playbook-rehearsal-abc"
         self.pins = {"providerAuthorityId": "reviewed-authority", "providerPublicKeySha256": self.worker["providerPublicKeySha256"], "providerId": self.worker["providerId"], "jobGeneration": "41", "jobSpecSha256": "a" * 64, "brokerAdminVersion": "1",
                      "controllerEntrypoint": "a" * 64, "rehearsalControllerEntrypoint": "b" * 64}
+        self.pins["controllerRuntimePolicySha256"] = gate.digest({
+            "annotations": {"run.googleapis.com/execution-environment": "gen2"}, "timeoutSeconds": "600", "container": {}})
         self.receipt = {"schema": "pbos.mb03.disposable-rehearsal.v1", "missionId": "MB03-MISSION-001",
             "status": "PASS", "execution": run, "verifiedAt": "2026-12-03T00:00:00Z",
             "executionUid": "exec-uid", "attemptNonce": "964d9946-79c8-4185-bbdf-3594d0a735b5",
@@ -231,6 +233,14 @@ class RehearsalGateTest(unittest.TestCase):
         self.verify(self.receipt)
         with self.assertRaisesRegex(gate.HandoffError, "jobGeneration"):
             self.verify(self.receipt, dict(self.pins, jobGeneration="42"))
+
+    def test_previous_receipt_requires_a_new_runtime_policy_pin(self):
+        previous = copy.deepcopy(self.receipt)
+        del previous["plannedDeployment"]["controllerRuntimePolicySha256"]
+        with self.assertRaisesRegex(gate.HandoffError, "missing the reviewed controller runtime policy"):
+            self.verify(previous)
+        with self.assertRaisesRegex(gate.HandoffError, "controllerRuntimePolicySha256"):
+            self.verify(self.receipt, dict(self.pins, controllerRuntimePolicySha256="0" * 64))
 
     def test_shutdown_requires_more_than_a_digest_and_independent_comment(self):
         self.receipt.pop("workerShutdownProof", None)
@@ -522,7 +532,7 @@ class RehearsalGateTest(unittest.TestCase):
         ready = [{"type": "Ready", "status": "True"}]
         running = {"observedGeneration": 1, "conditions": ready}
         revision = gate.BROKER + "-00001-fixture"
-        task = {"containers": [controller], "serviceAccountName": "controller-account"}
+        task = {"containers": [controller], "serviceAccountName": "controller-account", "timeoutSeconds": 600}
         resources = {
             ("jobs", gate.JOB): {"metadata": {"uid": "controller-uid", "generation": 1}, "status": running,
                                  "spec": {"template": {"spec": {"template": {"spec": task}}}}},
@@ -539,6 +549,8 @@ class RehearsalGateTest(unittest.TestCase):
         for (key, name), resource in resources.items():
             resource["kind"] = {"jobs": "Job", "services": "Service", "revisions": "Revision"}[key]
             resource["metadata"].update(name=name, namespace="211508256780", labels={"cloud.googleapis.com/location": gate.REGION})
+        template = resources[("jobs", gate.JOB)]["spec"]["template"]
+        template["metadata"] = {"annotations": {"run.googleapis.com/execution-environment": "gen2"}}
         read = lambda kind, name: resources[kind, name]
         with patch.object(gate, "storage_bindings", return_value={}), patch.object(gate, "verify_write_routes"):
             deployed = gate.deployment("--terminal-successor", read)
@@ -589,9 +601,9 @@ class RehearsalGateTest(unittest.TestCase):
             upstream_secret = broker_upstream_mount["secretName"]
             with (
                 patch.dict(admin_key, name="controller-admin-alias"),
-                patch.dict(signed_template, metadata={"annotations": {
+                patch.dict(signed_template["metadata"]["annotations"], {
                     alias_annotation: f"controller-admin-alias:projects/{gate.PROJECT}/secrets/{admin_secret}"
-                }}),
+                }),
                 patch.dict(broker_upstream_mount, secretName="upstream-alias"),
                 patch.dict(broker_admin_mount, secretName="broker-admin-alias"),
                 patch.dict(revision_annotations, {alias_annotation:
@@ -927,7 +939,7 @@ class RehearsalGateTest(unittest.TestCase):
             controllerEntrypoint=gate.digest({k: container[k] for k in ("command","args")}))
         labels = {"cloud.googleapis.com/location": "us-west1", "run.googleapis.com/job": "pbos-mb03-playbook-rehearsal",
                   "run.googleapis.com/jobUid": "rehearsal-uid", "run.googleapis.com/jobGeneration": "2"}
-        task = {"serviceAccountName": "fixture", "maxRetries": 0, "containers": [container]}
+        task = {"serviceAccountName": "fixture", "maxRetries": 0, "timeoutSeconds": "600", "containers": [container]}
         container["volumeMounts"] = [{"name":"state","mountPath":"/var/lib/pbos-missions"},
                                      {"name":"evidence","mountPath":"/var/lib/pbos-evidence"}]
         container["env"].append({"name":"PBOS_REHEARSAL_STORAGE_ID", "value":nonce})
@@ -947,6 +959,7 @@ class RehearsalGateTest(unittest.TestCase):
                   "startTime": "2026-12-02T23:58:30Z", "completionTime": "2026-12-02T23:59:00Z"}
         execution = {"kind":"Execution", "metadata":{"name": "pbos-mb03-playbook-rehearsal-abc", "namespace":"211508256780",
                      "uid":"exec-uid", "labels":labels}, "spec": {"parallelism":1, "taskCount":1, "template":{"spec":task}}, "status":status}
+        execution["metadata"]["annotations"] = {"run.googleapis.com/execution-environment": "gen2"}
         def job(name, runtime_task):
             return {"metadata":{"uid":name + "-uid","name":name,"namespace":"211508256780","generation":"3",
                     "labels":{"cloud.googleapis.com/location":gate.REGION}}, "status":{"observedGeneration":3,
@@ -984,6 +997,13 @@ class RehearsalGateTest(unittest.TestCase):
         container["env"].append(source_env)
         gate.verify_execution(receipt, lookup)
         lookup.assert_called_once_with("pbos-mb03-playbook-rehearsal-abc")
+        with patch.dict(execution["metadata"]["annotations"], {"run.googleapis.com/vpc-access-egress": "all-traffic"}), \
+                self.assertRaisesRegex(gate.HandoffError, "runtime policy differs"):
+            gate.verify_execution(receipt, lookup)
+        for target, overrides in ((task, {"timeoutSeconds": "1"}), (container, {"resources": {"limits": {"cpu": "2"}}}),
+                                  (container, {"workingDir": "/tmp"}), (container, {"securityContext": {"runAsUser": 2000}})):
+            with self.subTest(overrides=overrides), patch.dict(target, overrides), self.assertRaisesRegex(gate.HandoffError, "runtime policy differs"):
+                gate.verify_execution(receipt, lookup)
         with patch.dict(receipt, writerBotId=124), self.assertRaisesRegex(gate.HandoffError, "writer"):
             gate.verify_execution(receipt, lookup)
         for label, field, malformed in (("jobUid", "executionJobUid", ""), ("jobGeneration", "executionJobGeneration", "0")):
@@ -1006,7 +1026,7 @@ class RehearsalGateTest(unittest.TestCase):
             patch.dict(template, metadata={"annotations": {
                 "run.googleapis.com/secrets": f"execution-admin-alias:projects/{gate.PROJECT}/secrets/{gate.BROKER_ADMIN_SECRET}"
             }}),
-            patch.dict(execution["metadata"], annotations={
+            patch.dict(execution["metadata"]["annotations"], {
                 "run.googleapis.com/secrets": f"execution-admin-alias:projects/{gate.STAGING_PROJECT_NUMBER}/secrets/{gate.BROKER_ADMIN_SECRET}"
             }),
         ):
