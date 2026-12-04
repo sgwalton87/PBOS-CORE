@@ -77,6 +77,30 @@ class RehearsalReadinessTest(unittest.TestCase):
         with patch.dict(self.entry, jsonPayload=None, textPayload=json.dumps(self.receipt)):
             self.assertEqual(self.verify(), result)
 
+    def test_rejects_coercible_execution_counts_and_spec_drift(self):
+        for target, key, invalid in (
+            (self.execution["spec"], "parallelism", True),
+            (self.execution["spec"], "taskCount", 1.9),
+            (self.executable_task, "maxRetries", False),
+            (self.execution["status"], "succeededCount", "01"),
+            (self.execution["status"], "failedCount", 0.5),
+            (self.execution["status"], "cancelledCount", None),
+            (self.execution["status"], "retriedCount", False),
+            (self.job["spec"]["template"]["spec"], "taskCount", True),
+            (self.executable_task["volumes"][0]["csi"], "readOnly", 1),
+        ):
+            with self.subTest(key=key), patch.dict(target, {key: invalid}), self.assertRaises(gate.HandoffError):
+                self.verify()
+        with patch.dict(self.execution["status"], succeededCount="1", retriedCount="0"):
+            self.assertEqual(self.verify()["receipt"], self.receipt)
+
+    def test_rejects_malformed_counts_even_in_a_reviewed_manifest(self):
+        for spec in (self.manifest, self.job):
+            spec["spec"]["template"]["spec"]["parallelism"] = True
+        self.sha = gate.digest(self.manifest)
+        with self.assertRaisesRegex(gate.HandoffError, "Reviewed manifest"):
+            self.verify()
+
     def test_rejects_drift_override_retry_and_unrelated_execution(self):
         task = self.executable_task
         for target, changes, error in (
@@ -119,6 +143,17 @@ class RehearsalReadinessTest(unittest.TestCase):
                 self.verify()
         with self.assertRaisesRegex(gate.HandoffError, "exactly one"):
             self.verify(logs=[self.entry, copy.deepcopy(self.entry)])
+
+    def test_rejects_conflicting_authorization_in_text_marker_and_duplicate_export_fields(self):
+        ambiguous = '{"missionExecutionAuthorized":true,' + json.dumps(self.receipt)[1:]
+        with patch.dict(self.entry, jsonPayload=None, textPayload=ambiguous), self.assertRaisesRegex(
+                gate.HandoffError, "Duplicate JSON field"):
+            self.verify()
+        with tempfile.TemporaryDirectory() as directory:
+            export = Path(directory) / "execution.json"
+            export.write_text('{"status":{"failedCount":1,"failedCount":0}}')
+            with self.assertRaisesRegex(gate.HandoffError, "Duplicate JSON field"):
+                gate.read_review_export(export)
 
     def test_cli_checks_only_local_evidence_and_emits_review_digest(self):
         with tempfile.TemporaryDirectory() as directory:

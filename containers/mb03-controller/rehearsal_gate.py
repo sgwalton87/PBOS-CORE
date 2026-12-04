@@ -63,6 +63,15 @@ BROKER_ORIGINS = {"modelOrigin": "https://mb03-model-ingress.playbookseriesinc.o
 BROKER_ADMIN_SECRET = "mb03-model-broker-admin-credential"
 
 
+def parse_evidence_json(data):
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        require(len(fields) == len(pairs), "Duplicate JSON field in rehearsal evidence")
+        return fields
+
+    return json.loads(data, object_pairs_hook=unique_fields)
+
+
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -314,7 +323,7 @@ def verify_deployment_exports(controller_mode, job, service, revision):
 def load_packet():
     result = subprocess.run(["git", "show", "HEAD:" + PACKET], capture_output=True, timeout=10)
     require(result.returncode == 0, "Missing independently verified Mission 001 rehearsal receipt at the reviewed commit")
-    return json.loads(result.stdout)
+    return parse_evidence_json(result.stdout)
 
 
 def require_disposable_execution(execution):
@@ -363,7 +372,7 @@ def derive_worker_archive_binding_sha256(worker_archive, result, container):
     require(isinstance(worker_archive, bytes) and 0 < len(worker_archive) <= MAX_WORKER_ARCHIVE
             and hashlib.sha256(worker_archive).hexdigest() == result["workerEvidenceSha256"],
             "Rehearsal worker archive does not match the controller's exact evidence bytes")
-    archive = json.loads(worker_archive.decode("utf-8"))
+    archive = parse_evidence_json(worker_archive.decode("utf-8"))
     evidence = archive.get("value") if isinstance(archive, dict) else None
     require(isinstance(evidence, dict) and evidence.get("schema") == "pbos.mb03.hosted-remote-worker.v1",
             "Unknown rehearsal worker archive format")
@@ -586,7 +595,7 @@ def check(packet, review, current, now):
                 f"Missing or unrelated rehearsal evidence for {name}")
     require(re.fullmatch(HASH, receipt["lostAcknowledgmentEvidenceSha256"]),
             "Missing separate publication reconciliation evidence")
-    require(receipt["draftCount"] == 1 and receipt["changedFileCount"] == 1 and
+    require(exact_integer(receipt["draftCount"], 1) and exact_integer(receipt["changedFileCount"], 1) and
             re.fullmatch(r"[a-f0-9]{40}", receipt["draftHead"]) and receipt["checkoutSha"] == receipt["draftHead"],
             "Exact draft, changed file, or checked-out commit mismatch")
     planned, observed = receipt["missionContract"], receipt["observedContract"]
@@ -634,6 +643,14 @@ def describe_execution(name):
         raise HandoffError(f"Cannot read disposable Cloud Run execution {name}") from None
 
 
+def exact_integer(value, expected):
+    return type(value) is int and type(expected) is int and value == expected
+
+
+def exact_count(value, expected):
+    return exact_integer(value, expected) or (isinstance(value, str) and value == str(expected))
+
+
 def completed_rehearsal_execution(execution, obj):
     require_disposable_execution(execution)
     resource = execution.split("/")
@@ -644,9 +661,9 @@ def completed_rehearsal_execution(execution, obj):
             and labels["cloud.googleapis.com/location"] == REGION and labels["run.googleapis.com/job"] == job_name
             and isinstance(meta.get("uid"), str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", meta["uid"]),
             "Disposable execution resource or UID mismatch")
-    require(int(spec["taskCount"]) == 1 and int(spec["parallelism"]) == 1
-            and int(status.get("succeededCount", 0)) == 1 and int(spec["template"]["spec"]["maxRetries"]) == 0
-            and not any(int(status.get(k, 0)) for k in ("failedCount", "cancelledCount", "retriedCount"))
+    require(exact_count(spec.get("taskCount"), 1) and exact_count(spec.get("parallelism"), 1)
+            and exact_count(status.get("succeededCount"), 1) and exact_count(spec["template"]["spec"].get("maxRetries"), 0)
+            and all(exact_count(status.get(k, 0), 0) for k in ("failedCount", "cancelledCount", "retriedCount"))
             and [c["status"] for c in status["conditions"] if c["type"] == "Completed"] == ["True"]
             and evidence_time(status["startTime"]) <= evidence_time(status["completionTime"]),
             "Disposable execution did not complete once")
@@ -827,19 +844,19 @@ def verify_github(receipt, api=gh_json):
             and receipt["missionContract"]["repositoryId"] == "1273877600", "GitHub rehearsal target mismatch")
     identity = (receipt["execution"], receipt["checks"]["workerEdit"]["evidenceSha256"], receipt["writerBotId"])
     published = read_fixture_draft(*identity, api)
-    require(published == (receipt["draftNumber"], head), "Disposable draft lineage changed")
+    require(exact_integer(receipt["draftNumber"], published[0]) and published[1] == head, "Disposable draft lineage changed")
     verify_fixture_workflow(head, api)
     root = f"repos/{FIXTURE_REPO}"
     endpoint = f"{root}/actions/runs/{run_id}"
     run = api(endpoint)
-    require(run["id"] == run_id and run["repository"]["id"] == FIXTURE_ID and run["event"] == "workflow_dispatch"
+    require(exact_integer(run["id"], run_id) and exact_integer(run["repository"]["id"], FIXTURE_ID) and run["event"] == "workflow_dispatch"
             and run["workflow_id"] == CI_WORKFLOW_ID and run["path"] == CI_FILE and run["head_sha"] == head
             and run["head_branch"] == FIXTURE_BRANCH and run["status"] == "completed" and run["conclusion"] == "success"
-            and type(receipt["ciRunAttempt"]) is int and receipt["ciRunAttempt"] == run["run_attempt"] > 0, "Disposable exact-head CI mismatch")
+            and exact_integer(receipt["ciRunAttempt"], run["run_attempt"]) and run["run_attempt"] > 0, "Disposable exact-head CI mismatch")
     jobs = api(f"{root}/actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs")
-    require(jobs["total_count"] == len(jobs["jobs"]) == 1 and jobs["jobs"][0]["name"] == "Verify exact disposable proposal"
+    require(exact_integer(jobs["total_count"], 1) and len(jobs["jobs"]) == 1 and jobs["jobs"][0]["name"] == "Verify exact disposable proposal"
             and jobs["jobs"][0]["conclusion"] == "success" and jobs["jobs"][0]["status"] == "completed"
-            and jobs["jobs"][0]["run_id"] == run_id and jobs["jobs"][0]["run_attempt"] == run["run_attempt"]
+            and exact_integer(jobs["jobs"][0]["run_id"], run_id) and exact_integer(jobs["jobs"][0]["run_attempt"], run["run_attempt"])
             and jobs["jobs"][0]["head_sha"] == head, "Missing exact checkout verification job")
     created, completed = run.get("created_at"), jobs["jobs"][0].get("completed_at")
     require(isinstance(created, str) and isinstance(completed, str)
@@ -847,10 +864,10 @@ def verify_github(receipt, api=gh_json):
             "Disposable exact-head CI is outside the rehearsal receipt window")
     fields = ("id", "head_sha", "run_attempt", "status", "conclusion", "created_at")
     discovered = find_fixture_ci(head, api)
-    require(discovered is not None and all(discovered.get(k) == run[k] for k in fields),
+    require(discovered is not None and all(type(discovered.get(k)) is type(run[k]) and discovered[k] == run[k] for k in fields),
             "Reviewed CI attempt differs from exact-head inventory")
     latest = api(endpoint)
-    require(all(latest.get(k) == run[k] for k in fields),
+    require(all(type(latest.get(k)) is type(run[k]) and latest[k] == run[k] for k in fields),
             "Disposable CI attempt changed during verification")
     require(read_fixture_draft(*identity, api) == published, "Disposable draft changed during CI verification")
 
@@ -882,7 +899,7 @@ def read_evidence_export(path, maximum):
 
 
 def read_review_export(path):
-    return json.loads(read_evidence_export(path, 1024 * 1024))
+    return parse_evidence_json(read_evidence_export(path, 1024 * 1024))
 
 
 if __name__ == "__main__":

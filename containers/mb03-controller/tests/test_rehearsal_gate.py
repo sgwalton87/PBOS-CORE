@@ -494,7 +494,7 @@ class RehearsalGateTest(unittest.TestCase):
 
     def test_fail_closed(self):
         for changes, error in (({"status": "FAIL"}, "PASS"), ({"expiresAt": "2026-12-02T00:00:00Z"}, "expired"),
-            ({"draftCount": 2}, "draft"), ({"checkoutSha": "c" * 40}, "commit"),
+            ({"draftCount": 2}, "draft"), ({"draftCount": True}, "draft"), ({"changedFileCount": 1.0}, "draft"), ({"checkoutSha": "c" * 40}, "commit"),
             ({"checks": {}}, "Missing"), ({"differences": [{"kind": "command"}]}, "difference")):
             with self.subTest(changes=changes), self.assertRaisesRegex(gate.HandoffError, error):
                 self.verify(dict(self.receipt, **changes))
@@ -560,12 +560,17 @@ class RehearsalGateTest(unittest.TestCase):
                   main_ref_url: main_ref, head_ref_url: head_ref, jobs_url: jobs,
                   list_url: {"total_count": 1, "workflow_runs": [run]}}
         gate.verify_github(receipt, github.__getitem__)
+        for number in (True, 1.0):
+            with self.subTest(number=number), self.assertRaises(gate.HandoffError):
+                gate.verify_github(dict(receipt, draftNumber=number), github.__getitem__)
         for key, value in ((draft_url, [pr, pr]), (draft_url, [dict(pr, body="different execution")]),
                            (draft_url, [dict(pr, user={"id": 456, "type": "Bot"})]),
                            (commit_url, dict(commit, parents=[])),
                            (commit_url, dict(commit, tree={"sha": "2c6ae89b8f0476c6ee22413b5b011f60ab105604"})),
                            (run_url, dict(run, head_sha="b"*40)), (workflow_url, {"sha": "b"*40}),
                            (jobs_url, {"total_count": 0, "jobs": []}),
+                           (jobs_url, dict(jobs, total_count=True)),
+                           (jobs_url, dict(jobs, jobs=[dict(jobs["jobs"][0], run_attempt=True)])),
                            (jobs_url, {"total_count": 1, "jobs": [dict(jobs["jobs"][0], run_attempt=2)]})):
             with self.subTest(key=key, value=value), self.assertRaises(gate.HandoffError):
                 gate.verify_github(receipt, (github | {key: value}).__getitem__)
