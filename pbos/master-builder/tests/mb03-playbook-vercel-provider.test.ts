@@ -212,6 +212,69 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
         expect(f.vm.stop).not.toHaveBeenCalled();
     });
 
+    it.each(["wrong image", "persistent", "snapshot", "missing session"])(
+        "keeps the reservation and refuses a same-name cleanup target with %s", async mismatch => {
+            const f = setup();
+            f.api.create.mockRejectedValueOnce(new Error("create response lost"));
+            const recovered = { ...f.vm, name: `pbos-playbook-${f.binding.fence}`,
+                image: mismatch === "wrong image" ? f.policy.image.replace(/a$/, "b") : f.policy.image,
+                persistent: mismatch === "persistent", currentSnapshotId: mismatch === "snapshot" ? "snapshot-id" : undefined,
+                currentSession: mismatch === "missing session" ? () => ({ sessionId: "" }) : f.vm.currentSession };
+            f.api.get.mockResolvedValueOnce(recovered);
+            await expect(f.provider.provision(f.binding, f.signal)).rejects.toThrow();
+            await expect(f.provider.dispose(f.binding)).rejects.toThrow();
+            expect(f.api.get).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: recovered.name, resume: false }));
+            expect(f.vm.stop).not.toHaveBeenCalled();
+            expect(f.api.create).toHaveBeenCalledOnce();
+            expect(f.policy.dispatch.reserve).toHaveBeenCalledOnce();
+            expect(f.policy.modelLeases.issue).not.toHaveBeenCalled();
+        }
+    );
+
+    it.each(["stop", "revocation"])("waits for outstanding cleanup after failed %s", async failed => {
+        const f = setup();
+        await f.provider.provision(f.binding, f.signal);
+        let release!: () => void;
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        if (failed === "stop") {
+            f.vm.stop.mockRejectedValueOnce(new Error("failed stop"));
+            f.api.get.mockRejectedValueOnce(new Error("lookup unavailable"));
+            f.policy.modelLeases.revoke.mockImplementationOnce(async () => { await pending; return undefined; });
+        } else {
+            f.policy.modelLeases.revoke.mockRejectedValueOnce(new Error("failed revocation"));
+            f.vm.stop.mockImplementationOnce(async () => {
+                await pending;
+                return { id: f.vm.currentSession().sessionId, status: "stopped" };
+            });
+        }
+        let settled = false;
+        const disposed = f.provider.dispose(f.binding);
+        void disposed.then(() => { settled = true; }, () => { settled = true; });
+        try {
+            await new Promise(resolve => setImmediate(resolve));
+            expect(f.vm.stop).toHaveBeenCalledOnce();
+            expect(f.policy.modelLeases.revoke).toHaveBeenCalledOnce();
+            expect(settled).toBe(false);
+        } finally {
+            release();
+            await expect(disposed).rejects.toThrow(`failed ${failed}`);
+        }
+        await expect(f.provider.dispose(f.binding)).rejects.toThrow(`failed ${failed}`);
+        expect(f.vm.stop).toHaveBeenCalledOnce();
+        expect(f.policy.modelLeases.revoke).toHaveBeenCalledOnce();
+    });
+
+    it("reports both failed cleanup operations without issuing a receipt", async () => {
+        const f = setup();
+        await f.provider.provision(f.binding, f.signal);
+        f.vm.stop.mockRejectedValueOnce(new Error("stop unavailable"));
+        f.api.get.mockRejectedValueOnce(new Error("lookup unavailable"));
+        f.policy.modelLeases.revoke.mockRejectedValueOnce(new Error("revocation unavailable"));
+        await expect(f.provider.dispose(f.binding)).rejects.toThrow("Sandbox shutdown and model lease revocation both failed");
+        expect(f.vm.stop).toHaveBeenCalledOnce();
+        expect(f.policy.modelLeases.revoke).toHaveBeenCalledOnce();
+    });
+
     it.each(["lost stop response", "stopping response", "wrong session", "snapshot", "lookup denied", "revocation denied"])(
         "verifies mission cleanup before signing a disposal receipt: %s", async outcome => {
             const f = setup();

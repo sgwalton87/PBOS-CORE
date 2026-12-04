@@ -42,8 +42,9 @@ class RehearsalReadinessTest(unittest.TestCase):
         self.job = copy.deepcopy(self.manifest)
         self.job["metadata"].update(uid="job-uid", generation=3, namespace=gate.STAGING_PROJECT_NUMBER, labels=region)
         self.job["status"] = {"observedGeneration": 3, "conditions": [{"type": "Ready", "status": "True"}],
-                              "latestCreatedExecution": {"name": self.name, "completionStatus": "EXECUTION_SUCCEEDED"}}
-        self.execution = {"kind": "Execution", "metadata": {"name": self.name, "uid": "execution-uid", "namespace": gate.STAGING_PROJECT_NUMBER,
+                              "latestCreatedExecution": {"name": self.name, "completionStatus": "EXECUTION_SUCCEEDED",
+                                  "creationTimestamp": "2026-12-03T23:39:59Z", "completionTimestamp": "2026-12-03T23:40:08Z"}}
+        self.execution = {"kind": "Execution", "metadata": {"name": self.name, "uid": "execution-uid", "creationTimestamp": "2026-12-03T23:39:59Z", "namespace": gate.STAGING_PROJECT_NUMBER,
             "labels": {**region, "run.googleapis.com/job": gate.REHEARSAL_JOB, "run.googleapis.com/jobUid": "job-uid",
                        "run.googleapis.com/jobGeneration": "3"}}, "spec": copy.deepcopy(template),
             "status": {"succeededCount": 1, "startTime": "2026-12-03T23:40:00Z", "completionTime": "2026-12-03T23:40:08Z",
@@ -76,6 +77,19 @@ class RehearsalReadinessTest(unittest.TestCase):
         self.assertTrue(result["independentReviewRequired"])
         with patch.dict(self.entry, jsonPayload=None, textPayload=json.dumps(self.receipt)):
             self.assertEqual(self.verify(), result)
+
+    def test_requires_matching_cloud_run_lifecycle_times(self):
+        latest = self.job["status"]["latestCreatedExecution"]
+        for key, value in (("creationTimestamp", "2026-12-03T23:39:59.000000001Z"),
+                           ("completionTimestamp", "2026-12-03T23:40:08.000000001Z"),
+                           ("completionTimestamp", None)):
+            with self.subTest(key=key, value=value), patch.dict(latest, {key: value}), self.assertRaises(gate.HandoffError):
+                self.verify()
+        after_start = {"creationTimestamp": "2026-12-03T23:40:01Z"}
+        with patch.dict(latest, after_start), patch.dict(self.execution["metadata"], after_start), self.assertRaises(gate.HandoffError):
+            self.verify()
+        with patch.dict(latest, completionTimestamp="2026-12-03T23:40:08.000000+00:00"):
+            self.assertEqual(self.verify()["receipt"], self.receipt)
 
     def test_rejects_coercible_execution_counts_and_spec_drift(self):
         for target, key, invalid in (

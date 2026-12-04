@@ -322,6 +322,17 @@ function requireSandboxName(vm: Pick<Vm, "name">, requested: string) {
     if (vm.name !== requested) throw new Error(`Sandbox identity mismatch. Reconcile requested sandbox=${requested}`);
 }
 
+async function findDisposableSession(api: SandboxApi, input: ImageIdentity, name: string, signal: AbortSignal) {
+    const { token, teamId, projectId } = input;
+    const vm = await api.get({ name, token, teamId, projectId, resume: false, signal });
+    requireSandboxName(vm, name);
+    if (vm.persistent !== false || !matchesSandboxImage(vm.image, input.image) || vm.currentSnapshotId !== undefined)
+        throw new Error("Recovered Sandbox does not match the requested disposable image.");
+    const sessionId = vm.currentSession().sessionId;
+    if (typeof sessionId !== "string" || !sessionId.trim()) throw new Error("Missing recovered Sandbox session.");
+    return { vm, sessionId };
+}
+
 async function confirmSandboxStop(api: SandboxApi, input: ImageIdentity, name: string, sessionId: string) {
     const { token, teamId, projectId } = input;
     const signal = AbortSignal.timeout(5000);
@@ -384,15 +395,9 @@ async function withReadinessSandbox(input: ImageIdentity, signal: AbortSignal, a
         // sandbox without resuming it. A recovered session is only for teardown.
         let recoveredSessionId: string;
         try {
-            const { token, teamId, projectId } = input;
-            const observed = await api.get({ name: sandboxName, token, teamId, projectId, resume: false,
-                signal: AbortSignal.timeout(5000) });
-            requireSandboxName(observed, sandboxName);
-            if (observed.persistent !== false || !matchesSandboxImage(observed.image, input.image) ||
-                observed.currentSnapshotId !== undefined) throw new Error("Unexpected recovered rehearsal sandbox.");
-            recoveredSessionId = observed.currentSession().sessionId;
-            if (!recoveredSessionId) throw new Error("Missing recovered rehearsal session.");
-            await stopReadinessSandbox(observed, api, input, sandboxName, recoveredSessionId, true);
+            const recovered = await findDisposableSession(api, input, sandboxName, AbortSignal.timeout(5000));
+            recoveredSessionId = recovered.sessionId;
+            await stopReadinessSandbox(recovered.vm, api, input, sandboxName, recoveredSessionId, true);
         } catch {
             throw new Error(`${failure} teardown=unconfirmed`);
         }
@@ -647,11 +652,11 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
             const stop = async () => {
                 if (!attempt.create) return undefined;
                 const name = `pbos-${this.policy.playbook ? "playbook" : "canary"}-${binding.fence}`;
-                const vm = await attempt.create.catch(async () => this.sandbox.get({
-                    ...await this.credentials(), name, resume: false, signal,
-                }));
-                requireSandboxName(vm, name);
-                const sandboxId = vm.currentSession().sessionId;
+                const { vm, sessionId: sandboxId } = await attempt.create.then(created => {
+                    requireSandboxName(created, name);
+                    return { vm: created, sessionId: created.currentSession().sessionId };
+                }, async () => findDisposableSession(this.sandbox,
+                    { ...await this.credentials(), image: this.policy.image }, name, signal));
                 let stopError: unknown;
                 const stopped = await vm.stop({ signal }).catch(error => {
                     stopError = error;
@@ -669,7 +674,12 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
                 // The broker must tombstone the fence even if the issuance request was interrupted.
                 await this.policy.modelLeases.revoke(binding, signal);
             };
-            const [sandboxId] = await Promise.all([stop(), revoke()]);
+            const [shutdown, revocation] = await Promise.allSettled([stop(), revoke()]);
+            if (shutdown.status === "rejected" && revocation.status === "rejected")
+                throw new Error("Sandbox shutdown and model lease revocation both failed.");
+            if (shutdown.status === "rejected") throw shutdown.reason;
+            if (revocation.status === "rejected") throw revocation.reason;
+            const sandboxId = shutdown.value;
             if (!sandboxId) return undefined;
             return this.signed<RemoteDisposal>(REMOTE_DISPOSAL_DOMAIN, { providerId: this.policy.providerId, bindingDigest, sandboxId,
                 disposedAt: new Date().toISOString(), status: "STOPPED_AND_REVOKED" });
