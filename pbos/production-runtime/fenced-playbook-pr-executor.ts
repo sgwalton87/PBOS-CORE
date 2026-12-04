@@ -110,7 +110,7 @@ async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
     }
     const content = await api.getFileContent(input.repository,input.branch,input.path);
     if (content !== input.content) throw new Error("Existing mission PR content differs from the signed payload.");
-    if (input.repository === rehearsalRepository) {
+    if (tracked) {
       await fence();
       const [currentBase, currentHead, currentDraft] = await Promise.all([
         api.getBranchSha(input.repository, "main"),
@@ -120,7 +120,7 @@ async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
       if (currentBase !== base || currentHead !== existing.headSha || !currentDraft ||
           currentDraft.number !== existing.number || currentDraft.url !== existing.url ||
           currentDraft.baseSha !== base || currentDraft.headSha !== currentHead) {
-        throw new Error("Disposable draft changed during reconciliation.");
+        throw new Error("Mission draft changed during reconciliation.");
       }
       await fence();
     }

@@ -155,6 +155,18 @@ describe("Mission 001 tracked-document safeguards", () => {
     await expect(api.assertSingleTrackedEdit(input, head, blob)).rejects.toThrow("only the approved edit");
   });
 
+  it("accounts for a closed mission proposal even after it was retargeted", async () => {
+    const prior = {html_url: "https://github.com/" + input.repository + "/pull/7", number: 7,
+      state: "closed", draft: true, head: {ref: input.branch, sha: head, repo: {full_name: input.repository}},
+      base: {ref: "archived", sha: input.baseSha, repo: {full_name: input.repository}}};
+    const api = new GitHubAppPlaybookPrApi("fixture", async url => {
+      const query = new URL(String(url)).searchParams;
+      expect(query.get("head")).toBe("sgwalton87:" + input.branch);
+      return Response.json(query.has("base") || query.get("state") !== "all" ? [] : [prior]);
+    });
+    await expect(api.findPullRequest(input.repository, input.branch, "main")).rejects.toThrow("draft PR lineage");
+  });
+
   it.each([{state: "open", draft: false}, {state: "closed", draft: true}])(
     "refuses to replace a mission PR in state $state with draft=$draft", async status => {
       const repo = {full_name: input.repository};
