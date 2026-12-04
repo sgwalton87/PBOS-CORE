@@ -118,6 +118,18 @@ describe("PBOS Ecosystem Integration Architecture", () => {
             actorId: "actor", payload: {}, purpose: "Check governed runtime health",
             correlationId: "correlation", provenance: ["external-system"], requestedAt: new Date()
         };
+        let handled = false;
+        const signalBoundary = new RuntimeCommunicationBoundary(systems, domains, {
+            LIFECYCLE_EVENT: async () => { handled = true; }
+        });
+        const signal = { ...base, type: "LIFECYCLE_EVENT" as const, authority: {
+            allowed: true, actorId: "actor", action: "PUBLISH_LIFECYCLE_EVENT", reason: "fixture", authorityId: "authority"
+        }};
+        for (const invalid of [{ correlationId: "" }, { communicationId: " " }, { provenance: null }, { provenance: [" "] }]) {
+            await expect(signalBoundary.communicate({ ...signal, ...invalid } as typeof signal)).rejects.toThrow();
+            expect(handled).toBe(false);
+        }
+        expect(signalBoundary.history("connector")).toEqual([]);
         const health = await boundary.communicate({
             ...base, type: "HEALTH_CHECK",
             authority: { allowed: true, actorId: "actor", action: "READ_RUNTIME_HEALTH", authorityId: "authority", reason: "permitted" }
