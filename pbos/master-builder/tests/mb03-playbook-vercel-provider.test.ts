@@ -212,6 +212,139 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
         expect(f.vm.stop).not.toHaveBeenCalled();
     });
 
+    it("leaves a conflicting matching-name Sandbox untouched after an explicit create denial", async () => {
+        const f = setup();
+        const transport = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status: 403 }));
+        try {
+            f.api.create.mockImplementationOnce(async params => {
+                const send = (params as { name: string; fetch: typeof fetch }).fetch;
+                await send("https://sandbox.example.invalid/v3/sandboxes", { method: "POST" });
+                throw new Error("Expected the create to be denied");
+            });
+            await expect(f.provider.provision(f.binding, f.signal)).rejects.toThrow("HTTP 403");
+            await expect(f.provider.dispose(f.binding)).rejects.toThrow("conflicts with rejected creation");
+            expect(f.api.get).toHaveBeenCalledOnce();
+            expect(f.vm.stop).not.toHaveBeenCalled();
+            expect(f.policy.dispatch.reserve).toHaveBeenCalledOnce();
+            expect(transport).toHaveBeenCalledOnce();
+        } finally {
+            transport.mockRestore();
+        }
+    });
+
+    it("does not reserve dispatch if disposal occurred while resolving the controller identity", async () => {
+        const f = setup();
+        let release!: () => void;
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        const policy = { ...f.policy, credentials: async () => { await pending; return f.policy.credentials(); } };
+        const provider = new VercelPlaybookProvider(policy, f.api as unknown as Pick<typeof Sandbox, "create" | "get">);
+        const provisioning = provider.provision(f.binding, f.signal);
+        await provider.dispose(f.binding);
+        release();
+        await expect(provisioning).rejects.toThrow();
+        expect(policy.dispatch.reserve).not.toHaveBeenCalled();
+        expect(f.api.create).not.toHaveBeenCalled();
+    });
+
+    it.each(["creation", "lease issuance"])("does not advance provisioning after disposal during %s", async phase => {
+        const f = setup();
+        let release!: () => void;
+        let reached!: () => void;
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        const active = new Promise<void>(resolve => { reached = resolve; });
+        if (phase === "creation") {
+            f.api.create.mockImplementationOnce(async ({ name }) => {
+                reached();
+                await pending;
+                return Object.assign(f.vm, { name });
+            });
+        } else {
+            const issue = f.policy.modelLeases.issue.getMockImplementation()!;
+            f.policy.modelLeases.issue.mockImplementationOnce(async () => {
+                reached();
+                await pending;
+                return issue();
+            });
+        }
+        const provisioning = f.provider.provision(f.binding, f.signal);
+        await active;
+        const disposing = f.provider.dispose(f.binding);
+        release();
+        await expect(provisioning).rejects.toThrow("disposed");
+        await disposing;
+        if (phase === "creation") {
+            expect(f.vm.runCommand).not.toHaveBeenCalled();
+            expect(f.policy.modelLeases.issue).not.toHaveBeenCalled();
+        } else {
+            expect(f.policy.modelLeases.revoke).toHaveBeenCalledOnce();
+        }
+        expect(f.vm.updateNetworkPolicy).not.toHaveBeenCalled();
+        expect(f.vm.stop).toHaveBeenCalledOnce();
+    });
+
+    it.each(["wrong image", "persistent", "snapshot", "missing session"])(
+        "keeps the reservation and refuses a same-name cleanup target with %s", async mismatch => {
+            const f = setup();
+            f.api.create.mockRejectedValueOnce(new Error("create response lost"));
+            const recovered = { ...f.vm, name: `pbos-playbook-${f.binding.fence}`,
+                image: mismatch === "wrong image" ? f.policy.image.replace(/a$/, "b") : f.policy.image,
+                persistent: mismatch === "persistent", currentSnapshotId: mismatch === "snapshot" ? "snapshot-id" : undefined,
+                currentSession: mismatch === "missing session" ? () => ({ sessionId: "" }) : f.vm.currentSession };
+            f.api.get.mockResolvedValueOnce(recovered);
+            await expect(f.provider.provision(f.binding, f.signal)).rejects.toThrow();
+            await expect(f.provider.dispose(f.binding)).rejects.toThrow();
+            expect(f.api.get).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: recovered.name, resume: false }));
+            expect(f.vm.stop).not.toHaveBeenCalled();
+            expect(f.api.create).toHaveBeenCalledOnce();
+            expect(f.policy.dispatch.reserve).toHaveBeenCalledOnce();
+            expect(f.policy.modelLeases.issue).not.toHaveBeenCalled();
+        }
+    );
+
+    it.each(["stop", "revocation"])("waits for outstanding cleanup after failed %s", async failed => {
+        const f = setup();
+        await f.provider.provision(f.binding, f.signal);
+        let release!: () => void;
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        if (failed === "stop") {
+            f.vm.stop.mockRejectedValueOnce(new Error("failed stop"));
+            f.api.get.mockRejectedValueOnce(new Error("lookup unavailable"));
+            f.policy.modelLeases.revoke.mockImplementationOnce(async () => { await pending; return undefined; });
+        } else {
+            f.policy.modelLeases.revoke.mockRejectedValueOnce(new Error("failed revocation"));
+            f.vm.stop.mockImplementationOnce(async () => {
+                await pending;
+                return { id: f.vm.currentSession().sessionId, status: "stopped" };
+            });
+        }
+        let settled = false;
+        const disposed = f.provider.dispose(f.binding);
+        void disposed.then(() => { settled = true; }, () => { settled = true; });
+        try {
+            await new Promise(resolve => setImmediate(resolve));
+            expect(f.vm.stop).toHaveBeenCalledOnce();
+            expect(f.policy.modelLeases.revoke).toHaveBeenCalledOnce();
+            expect(settled).toBe(false);
+        } finally {
+            release();
+            await expect(disposed).rejects.toThrow(`failed ${failed}`);
+        }
+        await expect(f.provider.dispose(f.binding)).rejects.toThrow(`failed ${failed}`);
+        expect(f.vm.stop).toHaveBeenCalledOnce();
+        expect(f.policy.modelLeases.revoke).toHaveBeenCalledOnce();
+    });
+
+    it("reports both failed cleanup operations without issuing a receipt", async () => {
+        const f = setup();
+        await f.provider.provision(f.binding, f.signal);
+        f.vm.stop.mockRejectedValueOnce(new Error("stop unavailable"));
+        f.api.get.mockRejectedValueOnce(new Error("lookup unavailable"));
+        f.policy.modelLeases.revoke.mockRejectedValueOnce(new Error("revocation unavailable"));
+        await expect(f.provider.dispose(f.binding)).rejects.toThrow("Sandbox shutdown and model lease revocation both failed");
+        expect(f.vm.stop).toHaveBeenCalledOnce();
+        expect(f.policy.modelLeases.revoke).toHaveBeenCalledOnce();
+    });
+
     it.each(["lost stop response", "stopping response", "wrong session", "snapshot", "lookup denied", "revocation denied"])(
         "verifies mission cleanup before signing a disposal receipt: %s", async outcome => {
             const f = setup();

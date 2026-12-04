@@ -81,10 +81,14 @@ def verify_readiness_execution(manifest, reviewed_sha, job, execution, logs, con
     resource = f"projects/{PROJECT}/locations/{REGION}/jobs/{REHEARSAL_JOB}/executions/{execution_name}"
     started, completed = completed_rehearsal_execution(resource, execution)
     labels = execution_meta["labels"]
+    latest = status["latestCreatedExecution"]
     require(labels.get("run.googleapis.com/jobUid") == meta["uid"] and labels.get("run.googleapis.com/jobGeneration") == generation
-            and status["latestCreatedExecution"]["name"] == execution_name
-            and status["latestCreatedExecution"]["completionStatus"] == "EXECUTION_SUCCEEDED",
+            and latest["name"] == execution_name
+            and latest["completionStatus"] == "EXECUTION_SUCCEEDED",
             "Readiness execution is not the latest successful execution of this job generation")
+    require(evidence_time(latest.get("creationTimestamp")) == evidence_time(execution_meta.get("creationTimestamp")) <= evidence_time(started)
+            and evidence_time(latest.get("completionTimestamp")) == evidence_time(completed),
+            "Readiness execution lifecycle timestamps differ from the job summary or precede creation")
     actual_task = copy.deepcopy(execution["spec"]["template"]["spec"])
     executed, = actual_task["containers"]
     observed_image = executed["image"]
