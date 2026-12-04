@@ -12,7 +12,7 @@ from pathlib import Path
 from rehearsal_gate import (ATTEMPT_ID, CLEAN_REHEARSAL_DATABASE, CONTROLLER_ENV_PINS, HASH, JOB, MISSION_NEON_BRANCH, NEON_BRANCH_ENV,
                             NEON_DATABASE_ENV, PROJECT, REGION, REHEARSAL_JOB, REHEARSAL_ROLE, STAGING_PROJECT_NUMBER,
                             controller_runtime_policy_sha, cloud_run_secret_aliases, cloud_run_secret_version, controller_storage_routes, digest, literal_env,
-                            parse_evidence_json, read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source, storage_bindings,
+                            parse_evidence_json, public_key_fingerprint, read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source, storage_bindings,
                             verify_isolated_storage, verify_write_routes)
 from successor_handoff import REHEARSAL_WORKER_IMAGE, h, reviewed_transition
 from writer_handoff import HandoffError, require
@@ -138,6 +138,25 @@ def readiness_env(signed_container, *, attempt, authority, state_sha, operator, 
     return env
 
 
+def require_separate_operator_key(signed_container, operator):
+    live = [literal_env(signed_container, name) for name in ("PBOS_APPROVAL_PUBLIC_KEY_SHA256", "PBOS_PROVIDER_PUBLIC_KEY_SHA256")]
+    require(all(re.fullmatch(HASH, pin) for pin in live), "Signed job public-key fingerprints are incomplete")
+    require(re.fullmatch(HASH, operator) and operator not in {
+        *live,
+        "44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a",
+        "db04246cbc743ba2c75652de473ea3aba8e558f954826dd6e30d8bd0425bcff0",
+    }, "Rehearsal readiness requires a separately reviewed operator public key")
+
+
+def inspect_operator_key(signed, pem):
+    task = job_template(signed, JOB)["template"]["spec"]
+    container, = task["containers"]
+    fingerprint = public_key_fingerprint(pem)
+    require_separate_operator_key(container, fingerprint)
+    return {"status": "REHEARSAL_OPERATOR_PUBLIC_KEY_INSPECTED", "operatorPublicKeySha256": fingerprint,
+            "independentReviewRequired": True, "missionExecutionAuthorized": False}
+
+
 def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
     """Validate a local manifest without accessing credentials or preparing an execution."""
     signed_template, rehearsal_template = job_template(signed, JOB), job_template(proposed, REHEARSAL_JOB)
@@ -179,12 +198,7 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state):
             and authority != literal_env(signed_container, "PBOS_DISPOSABLE_AUTHORITY_ID"),
             "Rehearsal readiness requires its own UUID and disposable authority")
     verify_state_seed(seed_receipt, seed_state, attempt, authority, state_sha)
-    require(re.fullmatch(HASH, operator) and operator not in {
-        literal_env(signed_container, "PBOS_APPROVAL_PUBLIC_KEY_SHA256"),
-        literal_env(signed_container, "PBOS_PROVIDER_PUBLIC_KEY_SHA256"),
-        "44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a",
-        "db04246cbc743ba2c75652de473ea3aba8e558f954826dd6e30d8bd0425bcff0",
-    }, "Rehearsal readiness requires a separately reviewed operator public key")
+    require_separate_operator_key(signed_container, operator)
     endpoint = host.split(".")[0].removesuffix("-pooler")
     require(re.fullmatch(r"ep-[a-z0-9-]+\.(?:[a-z0-9-]+\.)*neon\.tech", host) and endpoint not in {
                 production_host.split(".")[0].removesuffix("-pooler"), "ep-silent-lab-ar43qcr3"},
@@ -371,8 +385,9 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--rehearsal-job", type=Path, help="Verify a proposed readiness-only job JSON")
     mode.add_argument("--render-inputs", type=Path, help="Render from local Neon/operator pins and numbered secret references")
-    parser.add_argument("--state-seed-receipt", type=Path, required=True, help="Local offline state-seed receipt JSON")
-    parser.add_argument("--state-seed", type=Path, required=True, help="Exact local rehearsal Genesis state bytes")
+    mode.add_argument("--inspect-operator-public-key", type=Path, help="Inspect one local public PEM against the exported signed job before requesting independent review")
+    parser.add_argument("--state-seed-receipt", type=Path, help="Local offline state-seed receipt JSON")
+    parser.add_argument("--state-seed", type=Path, help="Exact local rehearsal Genesis state bytes")
     args = parser.parse_args()
     transition_context = (args.reviewed_plan_sha, args.before_job, args.latest_execution, args.controller_index)
     if args.transition_plan and not all(transition_context):
@@ -380,6 +395,14 @@ def main():
     if args.signed_job and any(value is not None for value in transition_context):
         parser.error("Transition evidence requires --transition-plan")
     try:
+        if args.inspect_operator_public_key:
+            if not args.signed_job or args.state_seed or args.state_seed_receipt:
+                parser.error("Public-key inspection takes only --signed-job and --inspect-operator-public-key")
+            print(json.dumps(inspect_operator_key(read_review_export(args.signed_job),
+                                                  read_evidence_export(args.inspect_operator_public_key, 4096))))
+            return
+        if not args.state_seed or not args.state_seed_receipt:
+            parser.error("Manifest rendering and verification require --state-seed-receipt and --state-seed")
         seed_receipt = read_review_export(args.state_seed_receipt)
         seed_state = read_evidence_export(args.state_seed, MAX_STATE_BYTES)
         transition = {}
