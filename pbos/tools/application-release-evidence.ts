@@ -38,26 +38,32 @@ export function verifyApplicationRelease(observation: ApplicationReleaseObservat
     if (!observation.repository.includes("/") || !/^[a-f0-9]{7,40}$/i.test(observation.revision)) {
         throw new Error("Release evidence requires an exact application repository revision.");
     }
-    if (observation.brandAssetIds.length === 0 || !sha256.test(observation.designTokenSha256)) {
+    if (!Array.isArray(observation.brandAssetIds) || observation.brandAssetIds.length === 0
+        || !observation.brandAssetIds.every(id => typeof id === "string" && id.trim().length > 0)
+        || typeof observation.designTokenSha256 !== "string" || !sha256.test(observation.designTokenSha256)) {
         throw new Error("Release evidence requires approved brand assets and immutable design tokens.");
     }
-    if (!observation.web.stagingUrl.startsWith("https://") || !observation.web.stakeholderAcceptanceId.trim()
-        || !observation.web.responsivePass || !observation.web.wcag22AaPass
-        || !observation.web.securityPass || !observation.web.performancePass) {
+    if (typeof observation.web.stagingUrl !== "string" || !observation.web.stagingUrl.startsWith("https://")
+        || !URL.canParse(observation.web.stagingUrl) || !observation.web.stakeholderAcceptanceId.trim()
+        || observation.web.responsivePass !== true || observation.web.wcag22AaPass !== true
+        || observation.web.securityPass !== true || observation.web.performancePass !== true) {
         throw new Error("CIP-048 web staging acceptance evidence is incomplete.");
     }
     for (const [platform, mobile] of [["iOS", observation.ios], ["Android", observation.android]] as const) {
-        if (!mobile.artifactId.trim() || !mobile.physicalDevicePass || !mobile.accessibilityPass || !mobile.secureStoragePass
-            || !mobile.deepLinkPass || !mobile.notificationConsentPass || !mobile.privacyDisclosureApproved
-            || !mobile.internalDistributionPass || !mobile.signingOwnerVerified) {
+        if (!mobile.artifactId.trim() || mobile.physicalDevicePass !== true || mobile.accessibilityPass !== true || mobile.secureStoragePass !== true
+            || mobile.deepLinkPass !== true || mobile.notificationConsentPass !== true || mobile.privacyDisclosureApproved !== true
+            || mobile.internalDistributionPass !== true || mobile.signingOwnerVerified !== true) {
             throw new Error(`CIP-049 ${platform} release-candidate evidence is incomplete.`);
         }
     }
-    if (!observation.crossPlatformJourneyParityPass) throw new Error("Cross-platform journey parity is not proven.");
-    if (!observation.protectedStoreSubmissionNotPerformed) {
+    if (observation.crossPlatformJourneyParityPass !== true) throw new Error("Cross-platform journey parity is not proven.");
+    if (observation.protectedStoreSubmissionNotPerformed !== true) {
         throw new Error("Evidence preparation must stop before protected store submission.");
     }
-    if (Number.isNaN(Date.parse(observation.observedAt))) throw new Error("Release evidence requires a valid observation timestamp.");
+    const observedAt = Date.parse(observation.observedAt);
+    if (typeof observation.observedAt !== "string" || !Number.isFinite(observedAt) || observedAt > Date.now()) {
+        throw new Error("Release evidence requires a valid observation timestamp in the past or present.");
+    }
     return { evidenceId: `PBOS-APPLICATION-RELEASE-${observation.revision.toUpperCase()}-001`,
         repository: observation.repository, revision: observation.revision,
         webStagingUrl: observation.web.stagingUrl, iosArtifactId: observation.ios.artifactId,

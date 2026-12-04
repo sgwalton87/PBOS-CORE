@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ApplicationReleaseObservation, verifyApplicationRelease } from "../../tools/application-release-evidence";
+import { ApplicationReleaseObservation, verifyApplicationRelease, verifyApplicationReleaseFile } from "../../tools/application-release-evidence";
 
 const mobile = { artifactId: "artifact-1", physicalDevicePass: true, accessibilityPass: true,
     secureStoragePass: true, deepLinkPass: true, notificationConsentPass: true,
@@ -22,5 +25,35 @@ describe("CIP-048 and CIP-049 application release evidence", () => {
         expect(() => verifyApplicationRelease({ ...valid(), web: { ...valid().web, wcag22AaPass: false } })).toThrow("CIP-048");
         expect(() => verifyApplicationRelease({ ...valid(), ios: { ...valid().ios, secureStoragePass: false } })).toThrow("iOS");
         expect(() => verifyApplicationRelease({ ...valid(), protectedStoreSubmissionNotPerformed: false })).toThrow("store submission");
+    });
+});
+
+describe("release observations read from JSON", () => {
+    it("retains valid evidence and rejects malformed required observations at the file boundary", () => {
+        const dir = mkdtempSync(join(tmpdir(), "pbos-application-release-"));
+        const path = join(dir, "observation.json");
+        const baseline = valid();
+        try {
+            writeFileSync(path, JSON.stringify(baseline));
+            expect(verifyApplicationReleaseFile(path)).toEqual(verifyApplicationRelease(baseline));
+            const cases = [
+                ...["responsivePass", "wcag22AaPass", "securityPass", "performancePass"].map(flag =>
+                    ({ ...baseline, web: { ...baseline.web, [flag]: "false" } })),
+                ...(["ios", "android"] as const).flatMap(platform =>
+                    Object.keys(mobile).filter(key => key !== "artifactId").map(flag =>
+                        ({ ...baseline, [platform]: { ...baseline[platform], [flag]: "false" } }))),
+                { ...baseline, crossPlatformJourneyParityPass: 1 },
+                { ...baseline, protectedStoreSubmissionNotPerformed: "false" },
+                { ...baseline, brandAssetIds: ["  "] }, { ...baseline, brandAssetIds: "asset" },
+                { ...baseline, web: { ...baseline.web, stagingUrl: "https://" } },
+                { ...baseline, observedAt: "2099-01-01T00:00:00Z" }
+            ];
+            for (const observation of cases) {
+                writeFileSync(path, JSON.stringify(observation));
+                expect(() => verifyApplicationReleaseFile(path)).toThrow();
+            }
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
     });
 });
