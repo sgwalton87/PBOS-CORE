@@ -31,6 +31,13 @@ REHEARSAL_WORKER_IMAGE = ("vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-pl
                           "@sha256:d3e2be0f9ca1b27e5fc839bef3f42fdafed1a04a4c227b600faf5110cae87b52")
 TRANSITION_SCHEMA = "pbos.mb03.rehearsal-image-transition.v1"
 TWO_IMAGE_TRANSITION_SCHEMA = "pbos.mb03.rehearsal-controller-and-worker-transition.v1"
+REFRESH_SCHEMA = "pbos.mb03.generation-41-controller-refresh.v1"
+# Issued plan 47254299947 and completed rollout 47255114353.
+REHEARSAL_GENERATION = 41
+REHEARSAL_SOURCE = "86501dda55ec16f5108de6ab8884cc122f242386"
+REHEARSAL_CONTROLLER_DIGEST = "sha256:db0e215bd4731213aa156303c4d15cf411380d00dc0b2fcc04748a5aee49862f"
+REHEARSAL_SPEC_SHA = "8c0986e38bf42e82198440004a4e5a7d8e2260928f1f497c474243d60fc771d7"
+REHEARSAL_EXECUTION_SHA = "457fd35ed47f76463d72ba19c7eaf5527a275c3d933279b972adeac5a39966e8"
 
 
 def checksum(value):
@@ -137,14 +144,35 @@ def candidate_spec(before, controller_image, update_worker):
     return spec
 
 
+def transition_source(job):
+    generation = int(job["metadata"]["generation"])
+    if generation == REHEARSAL_GENERATION:
+        check_signed_job_identity(job, generation)
+        require(checksum(job["spec"]) == REHEARSAL_SPEC_SHA, "Generation 41 job spec differs from the reviewed rollout")
+        require(type(job["status"]["executionCount"]) is int and job["status"]["executionCount"] == 34 and
+                job["status"]["latestCreatedExecution"]["name"] == terminal.JOB + "-gj87g" and
+                job["status"]["latestCreatedExecution"]["completionStatus"] == "EXECUTION_FAILED",
+                "Generation 41 execution count or latest execution differs from the reviewed rollout")
+        return generation, checked_image(REHEARSAL_CONTROLLER_DIGEST)
+    image = checked_image(DEPLOYED_DIGEST)
+    check_configuration(job, DEPLOYED_GENERATION, image)
+    return DEPLOYED_GENERATION, image
+
+
 def preview_rehearsal_image_transition(job, execution, candidate_core, candidate_digest, *, update_worker=False):
     """Bind an image-only proposal to local provider snapshots for independent review."""
-    before = checked_image(DEPLOYED_DIGEST)
     after = checked_image(candidate_digest)
+    generation, before = transition_source(job)
     require(isinstance(candidate_core, str) and re.fullmatch(r"[0-9a-f]{40}", candidate_core)
-            and candidate_core != DEPLOYED_IMAGE_SOURCE and after not in (before, h.IMAGE, continuation.IMAGE),
+            and candidate_core != DEPLOYED_IMAGE_SOURCE
+            and after not in (before, h.IMAGE, continuation.IMAGE, checked_image(DEPLOYED_DIGEST)),
             "New candidate Core commit and controller image are required")
-    check_configuration(job, DEPLOYED_GENERATION, before)
+    schema = TWO_IMAGE_TRANSITION_SCHEMA if update_worker else TRANSITION_SCHEMA
+    if generation == REHEARSAL_GENERATION:
+        require(not update_worker, "Generation 41 permits only the controller image to change")
+        require(candidate_core != REHEARSAL_SOURCE, "Candidate Core matches the deployed generation-41 source")
+        require(checksum(execution) == REHEARSAL_EXECUTION_SHA, "Historical gj87g execution differs from the reviewed export")
+        schema = REFRESH_SCHEMA
     meta, status = job["metadata"], job["status"]
     latest, count = status["latestCreatedExecution"], status["executionCount"]
     name, outcome = latest["name"], latest["completionStatus"]
@@ -176,9 +204,9 @@ def preview_rehearsal_image_transition(job, execution, candidate_core, candidate
 
     desired_spec = candidate_spec(job["spec"], after, update_worker)
     plan = {
-        "schema": TWO_IMAGE_TRANSITION_SCHEMA if update_worker else TRANSITION_SCHEMA,
+        "schema": schema,
         "project": terminal.PROJECT, "region": REGION, "job": terminal.JOB, "jobUid": meta["uid"],
-        "generation": DEPLOYED_GENERATION, "resourceVersion": meta["resourceVersion"],
+        "generation": generation, "resourceVersion": meta["resourceVersion"],
         "executionCount": count, "latestExecution": name, "latestExecutionUid": execution_meta["uid"],
         "latestExecutionStatus": outcome, "latestExecutionCompletedAt": completed_at,
         "latestExecutionSha256": checksum(execution),
@@ -194,7 +222,7 @@ def preview_rehearsal_image_transition(job, execution, candidate_core, candidate
 def reviewed_transition(preview, reviewed_sha, before, execution, index_bytes):
     plan = preview["plan"]
     schema = plan["schema"]
-    require(schema in (TRANSITION_SCHEMA, TWO_IMAGE_TRANSITION_SCHEMA), "Unrecognized image transition plan")
+    require(schema in (TRANSITION_SCHEMA, TWO_IMAGE_TRANSITION_SCHEMA, REFRESH_SCHEMA), "Unrecognized image transition plan")
     update_worker = schema == TWO_IMAGE_TRANSITION_SCHEMA
     image_digest = plan["candidateImage"].rsplit("@", 1)[-1]
     expected = preview_rehearsal_image_transition(before, execution, plan["candidateCore"], image_digest,
@@ -209,7 +237,8 @@ def reviewed_transition(preview, reviewed_sha, before, execution, index_bytes):
 
 def verify_rehearsal_image_transition(preview, reviewed_sha, before, execution, after, index_bytes):
     desired_spec, amd64 = reviewed_transition(preview, reviewed_sha, before, execution, index_bytes)
-    check_signed_job_identity(after, DEPLOYED_GENERATION + 1)
+    next_generation = preview["plan"]["generation"] + 1
+    check_signed_job_identity(after, next_generation)
     before_meta, after_meta = before["metadata"], after["metadata"]
     before_status, after_status = before["status"], after["status"]
     require(after_meta["resourceVersion"] != before_meta["resourceVersion"]
@@ -230,7 +259,7 @@ def verify_rehearsal_image_transition(preview, reviewed_sha, before, execution, 
     require(checksum(effective(after["spec"])) == checksum(effective(desired_spec)),
             "Signed controller export differs from the reviewed image changes")
     return {"status": "IMAGE_TRANSITION_EXPORTS_VERIFIED", "planSha256": reviewed_sha,
-            "generation": DEPLOYED_GENERATION + 1, "executionCount": after_status["executionCount"],
+            "generation": next_generation, "executionCount": after_status["executionCount"],
             "controllerAmd64Image": amd64, "missionAuthorized": False}
 
 
@@ -249,7 +278,7 @@ def read_rehearsal_transition_baseline(request):
     """Read the pinned signed job and its latest execution for the transition verifier."""
     endpoint = h.promotion["ENDPOINT"]
     before = request("GET", endpoint)
-    check_configuration(before, DEPLOYED_GENERATION, checked_image(DEPLOYED_DIGEST))
+    transition_source(before)
     latest = before["status"]["latestCreatedExecution"]["name"]
     require(isinstance(latest, str) and re.fullmatch(re.escape(terminal.JOB) + r"-[a-z0-9]+", latest),
             "Invalid latest signed controller execution name")
@@ -259,25 +288,27 @@ def read_rehearsal_transition_baseline(request):
 
 def rollout_reviewed_rehearsal_transition(request, mode, preview, reviewed_sha, index_bytes, *, pause=time.sleep):
     """Preview or replace the signed job once after a protected caller verifies independent approval."""
-    require(mode in ("--preview", "--apply") and preview["plan"]["schema"] == TWO_IMAGE_TRANSITION_SCHEMA,
-            "Expected the reviewed controller and worker transition")
+    require(mode in ("--preview", "--apply") and preview["plan"]["schema"] in (TWO_IMAGE_TRANSITION_SCHEMA, REFRESH_SCHEMA),
+            "Expected a reviewed rehearsal rollout")
     require(isinstance(reviewed_sha, str) and re.fullmatch(r"[0-9a-f]{64}", reviewed_sha)
             and reviewed_sha == preview["planSha256"], "Expected the independently reviewed plan SHA-256")
     before, execution = read_rehearsal_transition_baseline(request)
     desired, amd64 = reviewed_transition(preview, reviewed_sha, before, execution, index_bytes)
     manifest = {"apiVersion": "run.googleapis.com/v1", "kind": "Job", "metadata": {"name": terminal.JOB}, "spec": desired}
 
+    source_generation = preview["plan"]["generation"]
+
     def check_readback(current, generation):
-        if generation == DEPLOYED_GENERATION:
+        if generation == source_generation:
             reviewed_transition(preview, reviewed_sha, current, execution, index_bytes)
         else:
             verify_rehearsal_image_transition(preview, reviewed_sha, before, execution, current, index_bytes)
 
     h.promotion["apply_reviewed"](mode, request, pause, before, manifest, h.promotion["effective_spec"](desired),
-                                  check_readback, DEPLOYED_GENERATION, endpoint=h.promotion["ENDPOINT"])
+                                  check_readback, source_generation, endpoint=h.promotion["ENDPOINT"])
     applied = mode == "--apply"
     return {"status": "REHEARSAL_IMAGE_TRANSITION_VERIFIED" if applied else "SERVER_PREVIEW_VERIFIED",
-            "planSha256": reviewed_sha, "generation": DEPLOYED_GENERATION + int(applied),
+            "planSha256": reviewed_sha, "generation": source_generation + int(applied),
             "executionCount": before["status"]["executionCount"], "controllerAmd64Image": amd64,
             "missionAuthorized": False}
 

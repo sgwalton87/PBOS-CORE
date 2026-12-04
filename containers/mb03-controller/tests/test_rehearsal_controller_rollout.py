@@ -43,7 +43,7 @@ class ProtectedRehearsalControllerRollout(unittest.TestCase):
                 rollout.check_run_scope(RUN_ID, CORE, PLAN_SHA, self.api)
 
     def test_plan_reads_baseline_and_gives_exact_approval_text_without_replacement(self):
-        preview = {"status": "IMAGE_TRANSITION_PREVIEW", "planSha256": PLAN_SHA, "plan": {}, "missionAuthorized": False}
+        preview = {"status": "IMAGE_TRANSITION_PREVIEW", "planSha256": PLAN_SHA, "plan": {"schema": rollout.transition.REFRESH_SCHEMA}, "missionAuthorized": False}
         request = Mock(side_effect=AssertionError("unexpected provider call"))
         with (
             patch.object(rollout.transition, "read_rehearsal_transition_baseline", return_value=("job", "execution")),
@@ -53,12 +53,23 @@ class ProtectedRehearsalControllerRollout(unittest.TestCase):
             patch.object(rollout.transition, "rollout_reviewed_rehearsal_transition") as apply,
         ):
             result = rollout.run("plan", RUN_ID, CORE, IMAGE_DIGEST, "", b"index", api=self.api, request=request)
-        prepare.assert_called_once_with("job", "execution", CORE, IMAGE_DIGEST, update_worker=True)
+        prepare.assert_called_once_with("job", "execution", CORE, IMAGE_DIGEST)
         parity.assert_called_once_with(preview, PLAN_SHA, "job", "execution", b"index")
         apply.assert_not_called()
         request.assert_not_called()
         self.assertEqual(result, {**preview, "controllerAmd64Image": "child", "requiredApprovalComment": rollout.approval_comment(PLAN_SHA)})
         self.assertNotIn(RUN_PATH + "/approvals", [entry.args[0] for entry in self.api.call_args_list])
+
+    def test_old_two_image_plan_cannot_enter_the_generation_41_workflow(self):
+        old = {"plan": {"schema": rollout.transition.TWO_IMAGE_TRANSITION_SCHEMA}}
+        with (
+            patch.object(rollout.transition, "read_rehearsal_transition_baseline", return_value=("job", "execution")),
+            patch.object(rollout.transition, "preview_rehearsal_image_transition", return_value=old),
+            patch.object(rollout.transition, "rollout_reviewed_rehearsal_transition") as apply,
+            self.assertRaisesRegex(rollout.HandoffError, "generation-41 controller-only plan"),
+        ):
+            rollout.run("apply", RUN_ID, CORE, IMAGE_DIGEST, PLAN_SHA, b"index", api=self.api, request=Mock())
+        apply.assert_not_called()
 
     def test_apply_rechecks_review_at_the_replacement_and_refuses_drift(self):
         endpoint = rollout.transition.h.promotion["ENDPOINT"]
@@ -71,14 +82,14 @@ class ProtectedRehearsalControllerRollout(unittest.TestCase):
 
         with (
             patch.object(rollout.transition, "read_rehearsal_transition_baseline", return_value=("job", "execution")),
-            patch.object(rollout.transition, "preview_rehearsal_image_transition", return_value={"planSha256": PLAN_SHA}) as prepare,
+            patch.object(rollout.transition, "preview_rehearsal_image_transition", return_value={"planSha256": PLAN_SHA, "plan": {"schema": rollout.transition.REFRESH_SCHEMA}}) as prepare,
             patch.object(rollout.transition, "rollout_reviewed_rehearsal_transition", side_effect=changed_approval) as apply,
         ):
             with self.assertRaisesRegex(rollout.HandoffError, "exact plan"):
                 rollout.run("apply", RUN_ID, CORE, IMAGE_DIGEST, PLAN_SHA, b"index", api=self.api, request=request)
             request.assert_called_once_with("PUT", endpoint + "?dryRun=all", {})
             self.review["comment"] = rollout.approval_comment(PLAN_SHA)
-            prepare.return_value = {"planSha256": "e" * 64}
+            prepare.return_value = {"planSha256": "e" * 64, "plan": {"schema": rollout.transition.REFRESH_SCHEMA}}
             with self.assertRaisesRegex(rollout.HandoffError, "differs from the reviewed plan"):
                 rollout.run("apply", RUN_ID, CORE, IMAGE_DIGEST, PLAN_SHA, b"index", api=self.api, request=request)
             self.assertEqual(apply.call_count, 1)
