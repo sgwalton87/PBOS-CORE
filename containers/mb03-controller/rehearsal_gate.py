@@ -63,6 +63,15 @@ BROKER_ORIGINS = {"modelOrigin": "https://mb03-model-ingress.playbookseriesinc.o
 BROKER_ADMIN_SECRET = "mb03-model-broker-admin-credential"
 
 
+def parse_evidence_json(data):
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        require(len(fields) == len(pairs), "Duplicate JSON field in rehearsal evidence")
+        return fields
+
+    return json.loads(data, object_pairs_hook=unique_fields)
+
+
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -314,7 +323,7 @@ def verify_deployment_exports(controller_mode, job, service, revision):
 def load_packet():
     result = subprocess.run(["git", "show", "HEAD:" + PACKET], capture_output=True, timeout=10)
     require(result.returncode == 0, "Missing independently verified Mission 001 rehearsal receipt at the reviewed commit")
-    return json.loads(result.stdout)
+    return parse_evidence_json(result.stdout)
 
 
 def require_disposable_execution(execution):
@@ -363,7 +372,7 @@ def derive_worker_archive_binding_sha256(worker_archive, result, container):
     require(isinstance(worker_archive, bytes) and 0 < len(worker_archive) <= MAX_WORKER_ARCHIVE
             and hashlib.sha256(worker_archive).hexdigest() == result["workerEvidenceSha256"],
             "Rehearsal worker archive does not match the controller's exact evidence bytes")
-    archive = json.loads(worker_archive.decode("utf-8"))
+    archive = parse_evidence_json(worker_archive.decode("utf-8"))
     evidence = archive.get("value") if isinstance(archive, dict) else None
     require(isinstance(evidence, dict) and evidence.get("schema") == "pbos.mb03.hosted-remote-worker.v1",
             "Unknown rehearsal worker archive format")
@@ -890,7 +899,7 @@ def read_evidence_export(path, maximum):
 
 
 def read_review_export(path):
-    return json.loads(read_evidence_export(path, 1024 * 1024))
+    return parse_evidence_json(read_evidence_export(path, 1024 * 1024))
 
 
 if __name__ == "__main__":

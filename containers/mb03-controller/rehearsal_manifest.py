@@ -10,7 +10,7 @@ from pathlib import Path
 from rehearsal_gate import (ATTEMPT_ID, CLEAN_REHEARSAL_DATABASE, CONTROLLER_ENV_PINS, HASH, JOB, MISSION_NEON_BRANCH, NEON_BRANCH_ENV,
                             NEON_DATABASE_ENV, PROJECT, REGION, REHEARSAL_JOB, REHEARSAL_ROLE, STAGING_PROJECT_NUMBER,
                             cloud_run_secret_aliases, cloud_run_secret_version, controller_storage_routes, digest, literal_env,
-                            read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source, storage_bindings,
+                            parse_evidence_json, read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source, storage_bindings,
                             verify_isolated_storage, verify_write_routes)
 from successor_handoff import REHEARSAL_WORKER_IMAGE, h, reviewed_transition
 from writer_handoff import HandoffError, require
@@ -86,7 +86,7 @@ def verify_state_seed(receipt, state_bytes, attempt, authority, expected_sha):
             and receipt["authorityId"] == authority and receipt["stateSha256"] == expected_sha
             and receipt["rehearsalExecutionAuthorized"] is False and receipt["missionExecutionAuthorized"] is False,
             "Rehearsal state seed receipt differs from the proposed namespace, authority or digest")
-    state = json.loads(state_bytes)
+    state = parse_evidence_json(state_bytes)
     require(state["disposableNamespace"] == namespace and state["disposableAuthorityId"] == authority,
             "Rehearsal state seed bytes differ from the proposed namespace or authority")
 

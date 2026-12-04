@@ -7,7 +7,7 @@ from pathlib import Path
 
 from rehearsal_gate import (ATTEMPT_ID, HASH, PROJECT, REGION, REHEARSAL_JOB, STAGING_PROJECT_NUMBER,
                             cloud_run_secret_aliases, completed_rehearsal_execution, digest, evidence_time, exact_count,
-                            literal_env, read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source)
+                            literal_env, parse_evidence_json, read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source)
 from rehearsal_manifest import ARGS, COMMAND, REHEARSAL_ROLE, SERVICE_ACCOUNT
 from successor_handoff import h
 from writer_handoff import HandoffError, require
@@ -24,8 +24,8 @@ def readiness_stdout(logs, expected, execution_name, started, completed):
         payload = entry.get("jsonPayload")
         if payload is None and isinstance(entry.get("textPayload"), str):
             try:
-                payload = json.loads(entry["textPayload"])
-            except ValueError:
+                payload = parse_evidence_json(entry["textPayload"])
+            except json.JSONDecodeError:
                 continue
         if isinstance(payload, dict) and (payload.get("schema") == SCHEMA or payload.get("status") == STATUS):
             markers.append((entry, payload))

@@ -144,6 +144,17 @@ class RehearsalReadinessTest(unittest.TestCase):
         with self.assertRaisesRegex(gate.HandoffError, "exactly one"):
             self.verify(logs=[self.entry, copy.deepcopy(self.entry)])
 
+    def test_rejects_conflicting_authorization_in_text_marker_and_duplicate_export_fields(self):
+        ambiguous = '{"missionExecutionAuthorized":true,' + json.dumps(self.receipt)[1:]
+        with patch.dict(self.entry, jsonPayload=None, textPayload=ambiguous), self.assertRaisesRegex(
+                gate.HandoffError, "Duplicate JSON field"):
+            self.verify()
+        with tempfile.TemporaryDirectory() as directory:
+            export = Path(directory) / "execution.json"
+            export.write_text('{"status":{"failedCount":1,"failedCount":0}}')
+            with self.assertRaisesRegex(gate.HandoffError, "Duplicate JSON field"):
+                gate.read_review_export(export)
+
     def test_cli_checks_only_local_evidence_and_emits_review_digest(self):
         with tempfile.TemporaryDirectory() as directory:
             command = [sys.executable, str(CONTROLLER / "rehearsal_readiness.py"), "--reviewed-manifest-sha", self.sha]
