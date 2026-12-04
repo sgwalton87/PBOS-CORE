@@ -3,7 +3,7 @@
  * No merge, workflow dispatch, or arbitrary repository writes are exposed.
  */
 import type { FencedPrInput, GithubDraftReference, GitHubPrApi } from "./fenced-playbook-pr-executor";
-import { createFencedRehearsalPr, rehearsalBase, rehearsalInputBlob, rehearsalRepository } from "./fenced-playbook-pr-executor";
+import { MissingDraftAcknowledgment, createFencedRehearsalPr, rehearsalBase, rehearsalInputBlob, rehearsalRepository } from "./fenced-playbook-pr-executor";
 import { withRehearsalPublisherFence, type HostedExecutionLease, type RehearsalWorkerFence } from "./hosted-approved-mission";
 import { verifyRehearsalWorkerOutput, type RehearsalPublicationContext } from "./rehearsal-worker-output";
 type Json = Record<string,unknown>;
@@ -99,12 +99,15 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     }
     return client;
   }
-  private async api(method: string, path: string, body?: Json): Promise<Json> {
-    const response=await this.request(`https://api.github.com${path}`,{
+  private send(method: string, path: string, body?: Json): Promise<Response> {
+    return this.request(`https://api.github.com${path}`,{
       method,redirect:"error",headers:{"Authorization":`Bearer ${this.token}`,"Accept":"application/vnd.github+json",
         "X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json"},
       body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(15000)
     });
+  }
+  private async api(method: string, path: string, body?: Json): Promise<Json> {
+    const response = await this.send(method, path, body);
     if (!response.ok) {
       if(response.status===404 && path.includes("/git/ref/heads/")) throw new Error("GITHUB_BRANCH_NOT_FOUND");
       throw new Error(`GitHub App API ${method} ${response.status}`);
@@ -266,10 +269,35 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   }
   async createPullRequest(repository:string,branch:string,base:string,title:string,body:string):Promise<GithubDraftReference> {
     if(base!=="main"||!/^pbos\/mission-[a-zA-Z0-9_-]{1,90}$/.test(branch))throw new Error("PR mutation invalid.");
-    const j=await this.api("POST",`${this.repo(repository)}/pulls`,{head:branch,base,title,body,draft:true});
+    const path = this.repo(repository) + "/pulls";
+    const payload = {head: branch, base, title, body, draft: true};
+    const j = repository === rehearsalRepository
+      ? await this.readRehearsalCreateResponse(path, payload)
+      : await this.api("POST", path, payload);
     return this.validPr(j, repository, branch);
   }
+  private async readRehearsalCreateResponse(path: string, payload: Json): Promise<Json> {
+    let response: Response;
+    try {
+      response = await this.send("POST", path, payload);
+    } catch {
+      throw new MissingDraftAcknowledgment();
+    }
+    if (response.status !== 201) throw Error(`GitHub App API POST ${response.status}`);
+    let body: string;
+    try {
+      body = await response.text();
+    } catch {
+      throw new MissingDraftAcknowledgment();
+    }
+    try {
+      return JSON.parse(body) as Json;
+    } catch {
+      throw Error("Invalid GitHub draft creation response.");
+    }
+  }
   private validPr(j:Json, repository:string, branch:string):GithubDraftReference{
+    if (!j || typeof j !== "object") throw new Error("Untrusted GitHub PR response.");
     const url=j.html_url,number=j.number;
     if(typeof url!=="string"||url!==`https://github.com/${this.repository}/pull/${number}`||
       typeof number!=="number"||!Number.isSafeInteger(number)||number<1)throw new Error("Untrusted GitHub PR response.");
