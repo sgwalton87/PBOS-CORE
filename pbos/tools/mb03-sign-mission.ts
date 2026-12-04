@@ -2,9 +2,10 @@ import { createPrivateKey, randomUUID, sign } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { StringDecoder } from "node:string_decoder";
 import { stdin as input, stderr as output } from "node:process";
 import {
-  hostedApprovalSigningBytes, hostedMissionScopeDigest, planReadyRecoveryDigest, verifyHostedMissionApproval, verifyPlanReadyRecoveryApproval,
+  approvalWindowIsOpen, hostedApprovalSigningBytes, hostedMissionScopeDigest, planReadyRecoveryDigest, verifyHostedMissionApproval, verifyPlanReadyRecoveryApproval,
   verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval, type SignedPlanReadyApproval,
   type SignedHostedMissionApproval, type HostedMissionLineage
 } from "../production-runtime/hosted-signed-mission-approval";
@@ -21,7 +22,7 @@ export const MB03_MISSION_SCOPES = {
   "MB03-MISSION-001": { branch: "pbos/mission-MB03-MISSION-001", path: "docs/pbos-missions/MB03-MISSION-001.md", contentSha256: "bc314aa604692bd5545efe8346b1ad41cbddd97c6aa75a9beae75c98e8b6665f" },
   "MB03-MISSION-002": { branch: "pbos/mission-MB03-MISSION-002", path: "docs/pbos-missions/MB03-MISSION-002.md", contentSha256: "a589864a241ac2d8d35416c317369d2ac350a4f1c254a6d1da0f1af575a2379b" }
 } as const;
-const SOURCE = "b2c2259d67f30ca068f32cd1889542991f294e42";
+const SOURCE = MB03_PLAYBOOK_SOURCE_SHA;
 const REPOSITORY = MB03_PLAYBOOK_REPOSITORY;
 const MISSIONS = MB03_MISSION_SCOPES;
 
@@ -63,6 +64,7 @@ export function makeSuccessorPayload(now = new Date(), nonce = randomUUID()): Si
 
 export function signSuccessorPayload(payload: SignedTerminalSuccessorApproval["payload"], privatePem: Buffer,
     passphrase: string, publicPem: string, now = new Date()): SignedTerminalSuccessorApproval {
+  requireOpenWindow(payload, now);
   const key = createPrivateKey({ key: privatePem, format: "pem", passphrase });
   if (key.asymmetricKeyType !== "ed25519") throw Error("SUCCESSOR_SIGNER_KEY_TYPE");
   const approval = { payload, signatureBase64: sign(null, hostedApprovalSigningBytes(payload), key).toString("base64") };
@@ -91,6 +93,7 @@ export function makeRecoveryPayload(now = new Date(), nonce = randomUUID()): Sig
 
 export function signRecoveryPayload(payload: SignedPlanReadyApproval["payload"], privatePem: Buffer,
     passphrase: string, publicPem: string, now = new Date()) {
+  requireOpenWindow(payload, now);
   const privateKey = createPrivateKey({ key: privatePem, format: "pem", passphrase });
   if (privateKey.asymmetricKeyType !== "ed25519") throw Error("Recovery requires an Ed25519 key.");
   const approval = { payload, signatureBase64: sign(null, hostedApprovalSigningBytes(payload), privateKey).toString("base64") };
@@ -99,23 +102,58 @@ export function signRecoveryPayload(payload: SignedPlanReadyApproval["payload"],
   return recovery;
 }
 
-export function signMissionPayload(payload: ReturnType<typeof makeUnsignedMissionPayload>, privatePem: Buffer, passphrase: string, publicPem: string): SignedHostedMissionApproval {
+export function signMissionPayload(payload: ReturnType<typeof makeUnsignedMissionPayload>, privatePem: Buffer, passphrase: string, publicPem: string, now = new Date()): SignedHostedMissionApproval {
+  requireOpenWindow(payload, now);
   const privateKey = createPrivateKey({ key: privatePem, format: "pem", passphrase });
   if (privateKey.asymmetricKeyType !== "ed25519") throw new Error("The custodian key must be Ed25519.");
   const envelope: SignedHostedMissionApproval = { payload, signatureBase64: sign(null, hostedApprovalSigningBytes(payload), privateKey).toString("base64") };
   const expected: HostedMissionLineage = { missionId: payload.missionId, repository: REPOSITORY, commit: SOURCE, operatorId: payload.operatorId,
     scope: MISSIONS[payload.missionId as keyof typeof MISSIONS] };
-  if (!verifyHostedMissionApproval(envelope, expected, publicPem, new Date(Date.parse(payload.issuedAt) + 1000))) throw new Error("Generated signature failed independent verification.");
+  if (!verifyHostedMissionApproval(envelope, expected, publicPem, now)) throw new Error("Generated signature failed independent verification.");
   return envelope;
 }
 
-async function hidden(prompt: string): Promise<string> {
-  output.write(prompt); const chars: string[] = [];
-  input.setRawMode?.(true); input.resume();
-  return await new Promise(resolvePromise => {
-    const onData = (chunk: Buffer) => { const value = chunk.toString(); if (value === "\r" || value === "\n") { input.setRawMode?.(false); input.pause(); input.off("data", onData); output.write("\n"); resolvePromise(chars.join("")); } else if (value === "\u0003") process.exit(130); else if (value === "\u007f") chars.pop(); else chars.push(value); };
-    input.on("data", onData);
-  });
+function requireOpenWindow(payload: { issuedAt: string; expiresAt: string }, now = new Date()): void {
+  if (!approvalWindowIsOpen(payload, now)) throw Error("Signing window is closed.");
+}
+
+export async function readSigningPassphrase(signal: AbortSignal, terminal: NodeJS.ReadStream = input,
+    display: Pick<NodeJS.WriteStream, "write"> = output): Promise<string> {
+  if (signal.aborted) throw Error("Signing window is closed.");
+  const raw = terminal.isRaw;
+  const paused = terminal.isPaused();
+  const decoder = new StringDecoder("utf8");
+  const chars: string[] = [];
+  terminal.setRawMode(true);
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      const abort = () => finish(Error("Signing window is closed."));
+      const cancel = () => finish(Error("Signing cancelled."));
+      function finish(error?: Error) {
+        terminal.off("data", onData).off("end", cancel).off("close", cancel).off("error", cancel);
+        signal.removeEventListener("abort", abort);
+        if (error) reject(error);
+        else resolve(chars.join(""));
+      }
+      function onData(chunk: string | Buffer) {
+        for (const character of typeof chunk === "string" ? chunk : decoder.write(chunk)) {
+          if (character === "\r" || character === "\n") return finish();
+          if (character === "\u0003" || character === "\u0004") return cancel();
+          if (character === "\u007f" || character === "\b") chars.pop();
+          else chars.push(character);
+        }
+      }
+      terminal.on("data", onData).once("end", cancel).once("close", cancel).once("error", cancel);
+      signal.addEventListener("abort", abort, { once: true });
+      display.write("Private-key passphrase (hidden): ");
+      terminal.resume();
+    });
+  } finally {
+    terminal.setRawMode(raw);
+    if (paused) terminal.pause();
+    chars.length = 0;
+    display.write("\n");
+  }
 }
 
 export function assertRegisteredStagingKey(publicPem: string): void {
@@ -162,7 +200,8 @@ async function main(): Promise<void> {
   try {
     await confirmSigningPhrase(phrase, successor, prompt => rl.question(prompt, { signal }));
   } finally { rl.close(); }
-  const passphrase = await hidden("Private-key passphrase (hidden): ");
+  const passphrase = await readSigningPassphrase(signal);
+  requireOpenWindow(payload);
   const privatePem = readProtected(privatePath);
   try {
     const signed = payload.schema === "pbos.hosted-terminal-successor.v1"
@@ -170,6 +209,7 @@ async function main(): Promise<void> {
       : payload.schema === "pbos.hosted-plan-ready-recovery.v1"
       ? signRecoveryPayload(payload, privatePem, passphrase, publicPem)
       : signMissionPayload(payload, privatePem, passphrase, publicPem);
+    requireOpenWindow(payload);
     console.log(JSON.stringify(signed));
   } finally { privatePem.fill(0); }
 }
