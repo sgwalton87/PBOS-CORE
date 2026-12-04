@@ -418,6 +418,20 @@ describe("canonical PBOS production runtime", () => {
             input.branch, "abcdef2", "DUPLICATE")).toThrow("blocked production lineage");
     });
 
+    it("rejects a mixed-system queue replacement before either system's saved state changes", () => {
+        const fixture = runtime();
+        const item = { missionId: "first", systemId: "fixture-a", title: "First", dependencies: [],
+            status: "QUEUED" as const, rationale: "", approvalRequired: true, evidenceIds: [] };
+        const sibling = { ...item, missionId: "second", systemId: "fixture-b" };
+        fixture.runtime.reconcileQueue(item.systemId, [item]);
+        fixture.runtime.reconcileQueue(sibling.systemId, [sibling]);
+        const original = readFileSync(fixture.path);
+        expect(() => fixture.runtime.reconcileQueue(item.systemId, [sibling])).toThrow();
+        expect(readFileSync(fixture.path)).toEqual(original);
+        expect(() => fixture.state.saveMissionQueue([item, sibling], item.systemId)).toThrow();
+        expect(readFileSync(fixture.path)).toEqual(original);
+    });
+
     it("rejects invalid status transitions and mission dependency cycles", () => {
         expect(() => assertProductionTransition("AUTHORIZED", "CERTIFIED")).toThrow(/Invalid PBOS production transition/);
         const queue = new GovernedMissionQueue();
