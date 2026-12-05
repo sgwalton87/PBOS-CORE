@@ -335,9 +335,10 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state, *,
                     "Expected the read-only sealed canonical and PPS storage routes")
         else:
             name, version = secret_volume(volume, SHARED_SECRET_MOUNTS[path])
-            require(cloud_run_secret_version(name, version, aliases, path)
-                    == cloud_run_secret_version(name, version, signed_aliases, path),
+            resource = cloud_run_secret_version(name, version, aliases, path)
+            require(resource == cloud_run_secret_version(name, version, signed_aliases, path),
                     "Shared readiness secret differs from the signed candidate")
+            require_separate_rehearsal_secrets((resource,), "mounted credentials")
     operator_secret, operator_version = secret_volume(volumes[mounts[OPERATOR_MOUNT]["name"]], "public.pem")
     signed_names = task_secret_names(production, signed_container)
     database_resource = require_distinct_secret_version(database_secret, db_ref["key"], aliases, signed_aliases, signed_names,

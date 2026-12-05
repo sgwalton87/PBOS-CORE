@@ -47,8 +47,8 @@ def verify_readiness_mounts(manifest, task, container, nonce, db_ref, *, executi
         if path in secret_mounts:
             name, version = secret_volume(volume, secret_mounts[path])
             resource = cloud_run_secret_version(name, version, aliases, path)
+            require_separate_rehearsal_secrets((resource,), "readiness credentials")
             if path == OPERATOR_MOUNT:
-                require_separate_rehearsal_secrets((resource,), "readiness credentials")
                 require(resource == f"{STAGING_SECRETS}{name}/versions/{version}" and name != db_ref["name"],
                         "Readiness operator and Neon references must use separate staging secrets without redirection")
         else:

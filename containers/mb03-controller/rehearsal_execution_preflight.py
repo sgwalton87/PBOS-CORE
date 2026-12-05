@@ -8,7 +8,7 @@ from rehearsal_execution_manifest import PROVIDER_FILE, PROVIDER_MOUNT, REHEARSA
 from rehearsal_gate import (HASH, REHEARSAL_CONTROLLER_MODE, REHEARSAL_JOB, cloud_run_env_secret_version,
                             cloud_run_secret_aliases, describe, digest, exact_count, execution_credential_versions,
                             literal_env, read_credential_version_metadata, read_review_export, require_broker_admin_reference,
-                            require_rehearsal_execution_mode, staging_secret_version)
+                            require_rehearsal_execution_mode, require_separate_rehearsal_secrets, staging_secret_version)
 from rehearsal_manifest import ARGS, COMMAND, SERVICE_ACCOUNT, indexed, job_template, readiness_job_template
 from rehearsal_readiness import (observed_ready_job, readiness_job_binding, require_matching_job_spec,
                                  require_reviewable_job_metadata, verify_readiness_manifest_policy)
@@ -55,7 +55,8 @@ def reviewed_execution_manifest(document, reviewed_sha):
         literals += (ACK_DRILL_ENV,)
     execution_env = {name: {"name": name, "value": literal_env(container, name)} for name in literals}
     aliases = cloud_run_secret_aliases(manifest)
-    cloud_run_env_secret_version(container, "PBOS_CHECKPOINT_KEY_BASE64", aliases)
+    checkpoint = cloud_run_env_secret_version(container, "PBOS_CHECKPOINT_KEY_BASE64", aliases)
+    require_separate_rehearsal_secrets((checkpoint,), "checkpoint credentials")
     broker_admin = "PBOS_MODEL_ADMIN_CREDENTIAL"
     admin_version = cloud_run_env_secret_version(container, broker_admin, aliases).rsplit("/", 1)[-1]
     require_broker_admin_reference(container, admin_version, aliases)

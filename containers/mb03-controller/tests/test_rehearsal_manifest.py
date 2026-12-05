@@ -198,6 +198,8 @@ class RehearsalManifestTests(unittest.TestCase):
                 ("provider path", "literal PBOS_PROVIDER_SIGNING_KEY_FILE"),
                 ("provider mount", "mounts with no additional volumes"),
                 ("database secret", "protected Mission 001 custody secrets"),
+                ("checkpoint secret", "protected Mission 001 custody secrets"),
+                ("provider secret", "protected broker secrets"),
                 ("operator secret", "protected broker secrets")):
             candidate = copy.deepcopy(output["manifest"])
             candidate_task = task(candidate)
@@ -207,18 +209,31 @@ class RehearsalManifestTests(unittest.TestCase):
             elif binding == "provider mount":
                 container["volumeMounts"] = [mount for mount in container["volumeMounts"]
                                              if mount["mountPath"] != execution_manifest.PROVIDER_MOUNT]
-            elif binding == "database secret":
+            elif binding in ("database secret", "checkpoint secret"):
                 env = manifest.indexed(container["env"], "name", "test environment entry")
-                env["PBOS_DATABASE_URL"]["valueFrom"]["secretKeyRef"]["name"] = "mb03-staging-writer-grant"
+                name = {"database secret": "PBOS_DATABASE_URL", "checkpoint secret": "PBOS_CHECKPOINT_KEY_BASE64"}[binding]
+                env[name]["valueFrom"]["secretKeyRef"]["name"] = "mb03-staging-writer-grant"
             else:
                 volumes = manifest.indexed(candidate_task["volumes"], "name", "test volume")
-                volumes["operator-public-key"]["secret"]["secretName"] = "mb03-model-upstream-api-key"
+                name = {"operator secret": "operator-public-key", "provider secret": "provider-signing-key"}[binding]
+                volumes[name]["secret"]["secretName"] = "mb03-model-upstream-api-key"
             sha = manifest.digest(candidate)
             deployed = {**job, "spec": copy.deepcopy(candidate["spec"])}
             wrapped = {"manifest": candidate, "verification": {**output["verification"], "manifestSha256": sha}}
             for document in (candidate, wrapped):
                 with self.subTest(binding=binding, wrapped=document is wrapped), self.assertRaisesRegex(manifest.HandoffError, diagnostic):
                     execution_preflight.verify_execution_preflight(document, sha, deployed, records)
+
+    def test_execution_renderer_refuses_protected_checkpoint_and_provider_aliases(self):
+        readiness = self.render()
+        report = readiness["verification"]
+        for name in ("mb03-checkpoint-key", "mb03-provider-signing-key"):
+            signed = copy.deepcopy(self.signed)
+            signed["spec"]["template"]["metadata"]["annotations"][manifest.SECRET_ANNOTATION] = (
+                f"{name}:{manifest.STAGING_SECRETS}mb03-mission-001-recovery-approval")
+            with self.subTest(name=name), self.assertRaisesRegex(manifest.HandoffError, "protected Mission 001 custody secrets"):
+                execution_manifest.prepare_execution_manifest(readiness["manifest"], report["manifestSha256"], signed,
+                    self.execution_inputs(), reviewed_signed_sha=manifest.signed_config_sha256(signed))
 
     def test_readiness_candidate_refuses_protected_mission_custody_secrets(self):
         for field, secret, version in (("neonSecret", "mb03-staging-writer-grant", "11"),
