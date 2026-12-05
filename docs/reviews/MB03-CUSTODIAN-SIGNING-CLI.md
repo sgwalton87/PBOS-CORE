@@ -381,7 +381,33 @@ python3 -B containers/mb03-controller/rehearsal_execution_manifest.py \
 
 Run the same command with the final rehearsal's own readiness manifest and
 credential references, omitting `--ack-drill`. Review the complete output and
-use the inner `manifest` object for a separately approved staging update.
+record its `.verification.manifestSha256` as `REVIEWED_EXECUTION_MANIFEST_SHA`.
+
+Prepare the exact replacement from local provider exports and the independently
+accepted bindings run. Use a fresh Cloud Run v1 export of the dedicated job
+following that execution. Set `REVIEWED_BINDINGS` to a JSON object with
+`jobUid`, `jobGeneration`, `executionCount`, the full `execution` resource,
+`executionUid`, and `receiptSha256` from the independently reviewed record.
+Use integers for the generation and count. Keep the bindings manifest,
+execution and original stdout exports together.
+
+```sh
+python3 -B containers/mb03-controller/rehearsal_execution_manifest.py \
+  --readiness-job "$READINESS_MANIFEST" --reviewed-readiness-sha "$REVIEWED_MANIFEST_SHA" \
+  --reviewed-signed-config-sha "$REVIEWED_SIGNED_CONFIG_SHA" \
+  --signed-job "$SIGNED_JOB_EXPORT" --inputs "$REHEARSAL_EXECUTION_INPUTS" --ack-drill \
+  --reviewed-execution-manifest-sha "$REVIEWED_EXECUTION_MANIFEST_SHA" \
+  --before-job-export "$BEFORE_REHEARSAL_JOB" --bindings-execution-export "$BINDINGS_EXECUTION_EXPORT" \
+  --bindings-stdout-export "$BINDINGS_STDOUT_EXPORT" --reviewed-bindings "$REVIEWED_BINDINGS" \
+  --controller-index "$CONTROLLER_INDEX" > "$EXECUTION_REPLACEMENT_REVIEW"
+```
+
+The planner reproduces the executable manifest, verifies the accepted bindings
+receipt against the current job, and adds that job's `resourceVersion` to the
+replacement. Review the full result and the replacement digest before approving
+the exact regional v1 `replaceJob` request. Read back the same job UID, one Ready
+generation advance, and the same execution count, latest execution and summary.
+A changed baseline needs a fresh review. [Cloud Run v1 replaceJob](https://docs.cloud.google.com/run/docs/reference/rest/v1/namespaces.jobs/replaceJob)
 
 After the approved executable configuration and numbered credentials are in
 place, verify them from the authenticated staging session before starting the
