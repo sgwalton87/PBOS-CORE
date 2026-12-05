@@ -1025,61 +1025,17 @@ def verify_fixture_ref(root, branch, expected, api):
             f"Disposable Git ref changed or is malformed: {branch}")
 
 
-def fixture_repository(root, api):
-    repository = api(root)
-    require(isinstance(repository, dict) and exact_integer(repository.get("id"), FIXTURE_ID)
-            and repository.get("full_name") == FIXTURE_REPO and repository.get("private") is True
-            and repository.get("default_branch") == "main", "Disposable repository identity, visibility or default branch changed")
-    return repository
-
-
-def fixture_proposals(root, branch, api):
-    return api(root + "/pulls?" + urlencode({"state": "all", "head": "sgwalton87:" + branch, "per_page": 2}))
-
-
-def inspect_fixture_slot(*, ack_drill, api=gh_json):
-    branch = DRILL_BRANCH if ack_drill else FIXTURE_BRANCH
-    root = f"repos/{FIXTURE_REPO}"
-    repository = fixture_repository(root, api)
-    require(repository.get("archived") is False and repository.get("disabled") is False
-            and repository.get("has_pull_requests") is True, "Disposable repository is unavailable for proposals")
-    verify_fixture_ref(root, "main", FIXTURE_BASE, api)
-    tree = api(f"{root}/git/trees/{FIXTURE_BASE}?recursive=1")
-    require(isinstance(tree, dict) and tree.get("truncated") is False and isinstance(tree.get("tree"), list),
-            "Incomplete disposable base tree")
-    path = "docs/pbos-missions/MB03-MISSION-001.md"
-    entries = [entry for entry in tree["tree"] if entry["path"] == path]
-    require(len(entries) == 1 and entries[0].get("type") == "blob" and entries[0].get("mode") == "100644"
-            and entries[0].get("sha") == "7e046b0a3b1526a8a683eef2e3a9991c40325094",
-            "Disposable input document changed")
-    verify_fixture_workflow(FIXTURE_BASE, api)
-    pages = api(f"{root}/git/matching-refs/heads/pbos?per_page=100", "--paginate", "--slurp")
-    require(isinstance(pages, list) and pages and all(isinstance(page, list) for page in pages),
-            "Incomplete disposable branch inventory")
-    target = "refs/heads/" + branch
-    for page in pages:
-        for ref in page:
-            name = ref["ref"]
-            require(isinstance(name, str) and name.startswith("refs/heads/pbos")
-                    and ref["object"]["type"] == "commit" and re.fullmatch(r"[a-f0-9]{40}", ref["object"]["sha"]),
-                    "Malformed disposable branch inventory")
-            require(name != target and not name.startswith(target + "/") and not target.startswith(name + "/"),
-                    f"Existing Git ref conflicts with {branch}")
-    require(fixture_proposals(root, branch, api) == [], f"Prior proposal found or inventory unavailable for {branch}")
-    verify_fixture_ref(root, "main", FIXTURE_BASE, api)
-    return {"status": "DISPOSABLE_PUBLICATION_SLOT_AVAILABLE", "repository": FIXTURE_REPO, "repositoryId": FIXTURE_ID,
-            "branch": branch, "baseSha": FIXTURE_BASE, "workflowId": CI_WORKFLOW_ID, "workflowBlob": CI_BLOB,
-            "missionExecutionAuthorized": False}
-
-
 def read_fixture_draft(execution, worker_digest, bot_id, api, *, ack_drill=False):
     branch = DRILL_BRANCH if ack_drill else FIXTURE_BRANCH
     require_disposable_execution(execution)
     require(type(bot_id) is int and bot_id > 0 and isinstance(worker_digest, str)
             and re.fullmatch(HASH, worker_digest), "Invalid disposable publication identity")
     root = f"repos/{FIXTURE_REPO}"
-    fixture_repository(root, api)
-    drafts = fixture_proposals(root, branch, api)
+    repository = api(root)
+    require(isinstance(repository, dict) and exact_integer(repository.get("id"), FIXTURE_ID)
+            and repository.get("full_name") == FIXTURE_REPO and repository.get("private") is True
+            and repository.get("default_branch") == "main", "Disposable repository identity, visibility or default branch changed")
+    drafts = api(root + "/pulls?" + urlencode({"state": "all", "head": "sgwalton87:" + branch, "per_page": 2}))
     require(isinstance(drafts, list) and len(drafts) == 1, "Expected exactly one disposable proposal")
     pr, = drafts
     head = pr["head"]["sha"]
@@ -1106,7 +1062,7 @@ def verify_fixture_workflow(head, api):
     require(isinstance(workflow, dict) and workflow.get("id") == CI_WORKFLOW_ID
             and workflow.get("path") == CI_FILE and workflow.get("state") == "active",
             "Pinned disposable workflow is missing, changed or inactive")
-    for commit in dict.fromkeys((FIXTURE_BASE, head)):
+    for commit in (FIXTURE_BASE, head):
         file = api(f"{root}/contents/{CI_FILE}?ref={commit}")
         require(isinstance(file, dict) and file.get("type") == "file"
                 and file.get("path") == CI_FILE and file.get("sha") == CI_BLOB,
@@ -1331,8 +1287,6 @@ def read_review_export(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Read-only inspection of disposable rehearsal evidence")
     commands = parser.add_subparsers(dest="operation", required=True)
-    slot = commands.add_parser("inspect-fixture-slot", help="Read the disposable branch and proposal inventory before signing")
-    slot.add_argument("mode", choices=("ack-drill", "full"))
     inspect = commands.add_parser("inspect-ci", help="Locate the CI run for an existing reviewed disposable draft")
     inspect.add_argument("--execution", required=True)
     inspect.add_argument("--worker-sha256", required=True)
@@ -1381,8 +1335,6 @@ if __name__ == "__main__":
         elif args.operation == "verify-deployment-exports":
             print(json.dumps(verify_deployment_exports("--" + args.controller_mode, read_review_export(args.controller_job),
                 read_review_export(args.broker_service), read_review_export(args.broker_revision_export))))
-        elif args.operation == "inspect-fixture-slot":
-            print(json.dumps(inspect_fixture_slot(ack_drill=args.mode == "ack-drill")))
         elif args.operation == "inspect-ci":
             print(json.dumps(inspect_fixture_ci(args.execution, args.worker_sha256, args.writer_bot_id)))
         elif args.operation == "verify-broker-stream":

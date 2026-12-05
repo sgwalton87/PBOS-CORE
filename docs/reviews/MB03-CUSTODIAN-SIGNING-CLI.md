@@ -302,7 +302,7 @@ The record covers fixture setup. [Staging read-back](https://github.com/sgwalton
    With local copies of the same provider records, use `--job-export`,
    `--execution-export`, and `--stdout-export` in place of `--live-execution`.
 3. Before creating credentials or starting the signing clock, run
-   `python3 -B containers/mb03-controller/rehearsal_gate.py inspect-fixture-slot ack-drill`
+   `python3 -B containers/mb03-controller/rehearsal_fixture_slot.py ack-drill`
    as the authenticated repository reader. Use `full` for the full rehearsal.
    The check inspects the pinned base, input document, checkout workflow,
    conflicting branch names and all-state PR history. The controller checks

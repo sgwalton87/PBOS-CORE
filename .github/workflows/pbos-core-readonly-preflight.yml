@@ -38,6 +38,8 @@ jobs:
         run: |
           python3 -m unittest discover -s containers/mb03-controller/tests -p test_terminal_successor.py
           python3 -m unittest discover -s containers/mb03-controller/tests -p test_recovery_handoff.py
+      - name: Test disposable publication inventory offline
+        run: python3 -B -m unittest discover -s containers/mb03-controller/tests -p test_rehearsal_fixture_slot.py
       - name: Typecheck
         run: npm run typecheck
       - name: Unit and integration tests
