@@ -16,11 +16,11 @@ ENVIRONMENT = "pbos-genesis-staging"
 REVIEWER = 359396399
 
 
-def approval_comment(plan_sha):
-    return f"I approve the MB-03 staging generation-41 controller-only rollout for plan {plan_sha}."
+def approval_comment(plan_sha, generation=41):
+    return f"I approve the MB-03 staging generation-{generation} controller-only rollout for plan {plan_sha}."
 
 
-def check_run_scope(run_id, core, reviewed_plan_sha=None, api=gh_json):
+def check_run_scope(run_id, core, reviewed_plan_sha=None, api=gh_json, generation=41):
     require(isinstance(run_id, str) and re.fullmatch(r"[1-9][0-9]*", run_id)
             and re.fullmatch(r"[0-9a-f]{40}", core), "Expected the protected GitHub run and exact Core SHA")
     path = f"repos/{REPO}/actions/runs/{run_id}"
@@ -37,45 +37,50 @@ def check_run_scope(run_id, core, reviewed_plan_sha=None, api=gh_json):
     reviews = [row for row in api(path + "/approvals")
                if row["user"]["id"] == REVIEWER and any(env["name"] == ENVIRONMENT for env in row["environments"])]
     require(len(reviews) == 1 and reviews[0]["state"] == "approved"
-            and reviews[0].get("comment", "").strip() == approval_comment(reviewed_plan_sha),
+            and reviews[0].get("comment", "").strip() == approval_comment(reviewed_plan_sha, generation),
             "The protected environment reviewer did not approve this exact plan SHA-256")
 
 
-def run(mode, run_id, core, digest, reviewed_sha, index, *, api=gh_json, request=transition.h.request_cloud):
+def run(mode, run_id, core, digest, reviewed_sha, index, *, image_source=None, api=gh_json, request=transition.h.request_cloud):
     apply = mode == "apply"
     require(mode in ("plan", "apply") and (bool(reviewed_sha) == apply),
             "Apply requires a reviewed plan SHA-256 and plan mode requires it to be blank")
     approval = reviewed_sha if apply else None
-    check_run_scope(run_id, core, approval, api)
+    source = image_source or core
+    generation = 42 if source == transition.DRILL_PUBLICATION_CORE else 41
+    require(source == core or generation == 42, "Unreviewed image source")
+    check_run_scope(run_id, core, approval, api, generation)
     before, execution = transition.read_rehearsal_transition_baseline(request)
-    preview = transition.preview_rehearsal_image_transition(before, execution, core, digest)
-    require(preview["plan"]["schema"] == transition.REFRESH_SCHEMA, "Expected the generation-41 controller-only plan")
+    preview = transition.preview_rehearsal_image_transition(before, execution, source, digest)
+    schema = transition.DRILL_REFRESH_SCHEMA if generation == 42 else transition.REFRESH_SCHEMA
+    require(preview["plan"]["schema"] == schema, f"Expected the generation-{generation} controller-only plan")
     if not apply:
         outcome = transition.prospective_rehearsal_image_parity(preview, preview["planSha256"], before, execution, index)
         require(outcome["status"] == "REHEARSAL_IMAGE_PINS_MATCH_PROPOSAL", "The proposal does not pin the reviewed worker")
         return {**preview, "controllerAmd64Image": outcome["controllerAmd64Image"],
-                "requiredApprovalComment": approval_comment(preview["planSha256"])}
+                "requiredApprovalComment": approval_comment(preview["planSha256"], generation)}
     require(preview["planSha256"] == reviewed_sha, "The staging baseline or image differs from the reviewed plan")
 
     def checked_request(method, path, body=None):
         if method == "PUT" and path == transition.h.promotion["ENDPOINT"]:
-            check_run_scope(run_id, core, approval, api)
+            check_run_scope(run_id, core, approval, api, generation)
         return request(method, path, body) if body is not None else request(method, path)
 
     return transition.rollout_reviewed_rehearsal_transition(checked_request, "--apply", preview, reviewed_sha, index)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Preview or apply a protected staging controller-only rollout from generation 41")
+    parser = argparse.ArgumentParser(description="Preview or apply a protected staging controller-only rollout from a reviewed generation")
     parser.add_argument("--mode", choices=("plan", "apply"), required=True)
     parser.add_argument("--core", required=True)
+    parser.add_argument("--image-source", help="Exact source commit of the published controller")
     parser.add_argument("--candidate-digest", required=True)
     parser.add_argument("--controller-index", type=Path, required=True)
     parser.add_argument("--reviewed-plan-sha", default="")
     args = parser.parse_args()
     try:
         index = read_evidence_export(args.controller_index, 1024 * 1024)
-        result = run(args.mode, os.environ["GITHUB_RUN_ID"], args.core, args.candidate_digest, args.reviewed_plan_sha, index)
+        result = run(args.mode, os.environ["GITHUB_RUN_ID"], args.core, args.candidate_digest, args.reviewed_plan_sha, index, image_source=args.image_source)
         print(json.dumps(result, sort_keys=True))
     except HandoffError as error:
         parser.exit(1, f"Controller rollout held: {error}\n")
