@@ -5,6 +5,10 @@ on:
     paths:
       - "containers/mb03-playbook/**"
       - "pbos/master-builder/playbook-remote-mission.ts"
+      - "pbos/master-builder/hosted-playbook-proposal.ts"
+      - "pbos/boot/pps-canon-snapshot-verifier.ts"
+      - "pbos/production-runtime/tests/fixtures/mission-001-reviewed-output.md"
+      - "infra/mb03/mission-001-continuation-review.json"
       - "pbos/master-builder/vercel-remote-provider.ts"
       - "pbos/master-builder/codex-model-lease-broker.ts"
       - "pbos/master-builder/remote-model-credential.ts"
@@ -21,14 +25,23 @@ permissions:
 
 jobs:
   verify:
+    name: ${{ matrix.check }}
     strategy:
       fail-fast: false
       matrix:
-        source:
-          - 'b2c2259d67f30ca068f32cd1889542991f294e42'
-          - '1c313d5f1ce98569a2db940ee7a64e311459c1bf'
+        include:
+          - source: 'b2c2259d67f30ca068f32cd1889542991f294e42'
+            profile: rehearsal
+            check: 'verify (b2c2259d67f30ca068f32cd1889542991f294e42)'
+          - source: '1c313d5f1ce98569a2db940ee7a64e311459c1bf'
+            profile: rehearsal
+            check: 'verify (1c313d5f1ce98569a2db940ee7a64e311459c1bf)'
+          - source: 'b2c2259d67f30ca068f32cd1889542991f294e42'
+            profile: mission
+            check: 'verify Mission 001 worker and canonical output (offline)'
     env:
       PLAYBOOK_SOURCE_SHA: ${{ matrix.source }}
+      MB03_OFFLINE_EDIT_PROFILE: ${{ matrix.profile }}
     # Keep the disposable guest kernel on the Ubuntu LTS runner image.
     runs-on: ubuntu-24.04
     timeout-minutes: 25

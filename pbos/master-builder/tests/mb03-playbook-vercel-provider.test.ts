@@ -9,9 +9,9 @@ import {
     assertPlaybookRemoteTarget, createRemotePlaybookMission, playbookRemotePath
 } from "../playbook-remote-mission";
 import type { PlaybookMb03MissionId, PlaybookRemoteTarget } from "../playbook-remote-mission";
-import { CodexModelLeaseBroker } from "../codex-model-lease-broker";
-import { HttpsModelLeaseIssuer } from "../remote-model-credential";
 import { SandboxCreateError, VercelPlaybookProvider, probeWorkerEdit, rehearsalWorker } from "../vercel-remote-provider";
+import { generateHostedPlaybookProposal } from "../hosted-playbook-proposal";
+import continuationReview from "../../../infra/mb03/mission-001-continuation-review.json";
 import { fixtureDispatchBucket } from "./fixture-dispatch-journal";
 import { evidenceDigest, evidenceJson, requireRemoteSignature } from "../remote-attestation";
 import { REMOTE_DISPOSAL_DOMAIN, verifyProvision, verifyRemoteReturn, verifyRemoteDisposal } from "../trusted-remote-worker";
@@ -722,17 +722,45 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
     };
     const blob = run("git", "-C", "/opt/pbos-source", "rev-parse", sha + ":" + path).trim();
     expect(blob).toBe("7e046b0a3b1526a8a683eef2e3a9991c40325094");
-    const after = "# Disposable MB-03 worker edit verified\n";
+    const decision = continuationReview.decision;
+    const missionProfile = process.env.MB03_OFFLINE_EDIT_PROFILE === "mission";
+    if (missionProfile) expect(sha).toBe(decision.originalSource);
+    let after = "# Disposable MB-03 worker edit verified\n";
+    if (sha === decision.originalSource) {
+        // Independently bind the proposal compiler to the reviewed historical document.
+        // Its source manifest and the separately mounted runtime Canon have different pins.
+        const reviewed = readFileSync("pbos/production-runtime/tests/fixtures/mission-001-reviewed-output.md", "utf8");
+        expect(evidenceDigest(reviewed)).toBe(decision.contentSha256);
+        const pin = reviewed.match(/^- `docs\/PPS\/manifest\.json` SHA-256 `([a-f0-9]{64})`$/m);
+        expect(pin).not.toBeNull();
+        const compiled = await generateHostedPlaybookProposal("MB03-MISSION-001", sha, pin![1],
+            async (file, revision) => run("git", "-C", "/opt/pbos-source", "show", revision + ":" + file));
+        expect(compiled.proposal).toMatchObject({ path: decision.path, branch: decision.branch, content: reviewed });
+        expect(compiled.contentSha256).toBe(decision.contentSha256);
+        expect(blob).toBe(decision.beforeBlob);
+        if (missionProfile) after = compiled.proposal.content;
+    }
     const f = setup("MB03-MISSION-001", {
         after,
         sourceSha: sha, before: run("git", "-C", "/opt/pbos-source", "cat-file", "blob", blob),
         codexBinaryDigest: "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
-        modelOrigin: "http://127.0.0.1:18883"
-    });
+        modelOrigin: "http://127.0.0.1:18884"
+    }, !missionProfile);
     // The fixture supplies a tool call. Only the unprivileged Codex process may make the edit.
     run("python3", "-I", "-c",
         "import subprocess,sys; subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)",
         "python3", "-I", "/tmp/mb03-tool-fixture.py", path, Buffer.from(after).toString("base64"), Buffer.from(f.target.before).toString("base64"));
+    run("python3", "-I", "-c", [
+        "import pathlib, subprocess, sys, time",
+        "with open('/root/mb03-broker.log', 'w') as log:",
+        "    child = subprocess.Popen(['/root/mb03-node', '-e', 'require(process.argv[1])', '/root/mb03-broker.cjs', sys.argv[1]],",
+        "        stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)",
+        "    for _ in range(100):",
+        "        if pathlib.Path('/root/mb03-broker-ready').exists(): break",
+        "        if child.poll() is not None: sys.exit(pathlib.Path(log.name).read_text())",
+        "        time.sleep(0.05)",
+        "    else: sys.exit('Offline broker did not start')",
+    ].join("\n"), JSON.stringify(f.binding));
     let collectorInvocation: string[] = [];
     let collectorCwd = "";
     let workerInvocation: string[] = [];
@@ -754,43 +782,47 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
         workerCwd = cwd;
         expect(result.status, result.stderr + result.stdout).toBe(0);
         expect(run("cat", "/tmp/mb03-tool-receipt")).toBe("call_mb03_fixture");
-        // Replay both actual CLI requests with one two-response rehearsal lease.
-        // Vercel normally injects the lease header outside the VM.
-        const origin = "https://broker.example.invalid";
-        const admin = "synthetic-admin-credential".repeat(2);
-        const upstream = vi.fn<typeof fetch>(async () => new Response("data: fixture\n\n", { headers: { "content-type": "text/event-stream" } }));
-        const broker = new CodexModelLeaseBroker({adminCredential: admin, openAiCredential: "synthetic-upstream-only",
-            modelOrigin: origin, model: f.policy.model}, upstream);
-        const issuer = new HttpsModelLeaseIssuer("https://admin.example.invalid", origin, async () => admin,
-            async (input, init) => broker.administer(new Request(input, init))).forRehearsal();
-        const lease = await issuer.issue(f.binding, f.signal);
-        const respond = (body: string) => broker.respond(new Request(origin + "/v1/responses", {
-            method: "POST", headers: {authorization: `Bearer ${lease.token}`}, body
-        }));
-        const body = run("cat", "/tmp/mb03-request-body");
-        const initial = JSON.parse(body);
+        // Both captures are made at the upstream, after the real broker forwards the CLI requests.
+        const initial = JSON.parse(run("cat", "/tmp/mb03-request-body"));
+        const final = JSON.parse(run("cat", "/tmp/mb03-tool-output-request-body"));
         const prompt = args.at(-1)!;
-        expect(prompt).toContain("Make apply_patch your first and only tool call.");
+        if (missionProfile) {
+            expect(prompt).toContain("Read applicable repository instructions.");
+            expect(prompt).toContain(JSON.stringify(after));
+        } else {
+            expect(prompt).toContain("Make apply_patch your first and only tool call.");
+            const exactPatch = ["*** Begin Patch", "*** Update File: " + path, "@@",
+                ...f.target.before.slice(0, -1).split("\n").map(line => "-" + line),
+                ...after.slice(0, -1).split("\n").map(line => "+" + line), "*** End Patch"].join("\n");
+            expect(prompt.endsWith(exactPatch)).toBe(true);
+        }
         expect(initial.input).toContainEqual(expect.objectContaining({ role: "user", content: expect.arrayContaining([
             expect.objectContaining({ type: "input_text", text: expect.stringContaining(prompt) })
         ]) }));
-        const admitted = await respond(body);
-        expect(admitted.status, "tool types supplied by CLI: " +
-            JSON.stringify(initial.tools?.map((tool: {type: string}) => tool.type))).toBe(200);
-        const toolOutput = run("cat", "/tmp/mb03-tool-output-request-body");
-        expect(JSON.parse(toolOutput).input).toContainEqual(expect.objectContaining({call_id: "call_mb03_fixture",
+        expect(final.input).toContainEqual(expect.objectContaining({call_id: "call_mb03_fixture",
             type: expect.stringMatching(/^(custom_tool_call_output|function_call_output)$/)}));
-        expect((await respond(toolOutput)).status).toBe(200);
-        expect((await respond(toolOutput)).status).toBe(403);
-        expect(upstream).toHaveBeenCalledTimes(2);
-        expect(JSON.parse(String(upstream.mock.calls[1][1]?.body)).tool_choice).toBe("none");
-        for (const [, init] of upstream.mock.calls) {
-            const forwarded = JSON.parse(String(init?.body));
-            expect(forwarded).toMatchObject({model: "gpt-4.1-mini", stream: true, store: false});
-            expect(forwarded).not.toHaveProperty("reasoning");
-            expect(forwarded.include ?? []).not.toContain("reasoning.encrypted_content");
+        if (missionProfile) expect(final.tool_choice).not.toBe("none");
+        else expect(final.tool_choice).toBe("none");
+        for (const body of [initial, final]) {
+            expect(body).toMatchObject({model: "gpt-4.1-mini", stream: true, store: false});
+            expect(body).not.toHaveProperty("reasoning");
+            expect(body.include ?? []).not.toContain("reasoning.encrypted_content");
         }
-        await issuer.revoke(f.binding, f.signal);
+        if (!missionProfile) {
+            const streams = run("cat", "/root/mb03-streams.jsonl").trim().split("\n").map(line => JSON.parse(line));
+            expect(streams).toEqual([1, 2].map(responseOrdinal => ({
+                event: "pbos.mb03.rehearsal-broker-stream.v1", bindingSha256: evidenceDigest(evidenceJson(f.binding)), responseOrdinal,
+            })));
+            expect(run("curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-d", "{}", "http://127.0.0.1:18884/v1/responses")).toBe("403");
+        }
+        run("python3", "-I", "-c", [
+            "import os, pathlib, signal, time",
+            "os.kill(int(pathlib.Path('/root/mb03-broker-ready').read_text()), signal.SIGTERM)",
+            "for _ in range(50):",
+            "    if pathlib.Path('/root/mb03-broker-retired').exists(): break",
+            "    time.sleep(0.1)",
+        ].join("\n"));
+        expect(run("cat", "/root/mb03-broker-retired")).toBe("revoked");
         const binary = args.indexOf("/usr/local/bin/codex");
         expect(binary).toBeGreaterThan(0);
         const worker = [...prefix, command.cmd, ...args.slice(0, binary)];
@@ -808,8 +840,14 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
     const output = await f.provider.execute(f.binding, {title: "offline", rationale: "fixture"}, f.signal);
     expect(output.files).toEqual([{path, contentBase64: Buffer.from(after).toString("base64")}]);
     expect(f.vm.runCommand).toHaveBeenCalledTimes(4);
+    if (missionProfile) return; // Rehearsal-only refusal and no-edit scenarios run in the other fresh guest.
     // Run the same binary, uid, prompt and isolation policy against a controlled
     // two-tool upstream. Older clients classified an empty 403 as retryable.
+    // The completed two-turn lease is retired. The remaining CLI-only error fixtures
+    // address the synthetic endpoint directly to exercise scripted denials and no-edit output.
+    const modelUrl = workerInvocation.indexOf('model_providers.pbos_broker.base_url="http://127.0.0.1:18884/v1"');
+    expect(modelUrl).toBeGreaterThan(0);
+    workerInvocation[modelUrl] = 'model_providers.pbos_broker.base_url="http://127.0.0.1:18883/v1"';
     const retrySetting = workerInvocation.indexOf("model_providers.pbos_broker.stream_max_retries=0");
     expect(retrySetting).toBeGreaterThan(0);
     expect(workerInvocation[retrySetting - 1]).toBe("--config");
