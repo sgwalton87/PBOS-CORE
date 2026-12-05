@@ -1,4 +1,4 @@
-"""Verify one read-only rehearsal from local exports or live staging reads."""
+"""Review a bindings-only rehearsal job update and verify its readiness execution."""
 import argparse
 import copy
 import json
@@ -11,10 +11,10 @@ from rehearsal_gate import (ATTEMPT_ID, HASH, PROJECT, REGION, REHEARSAL_JOB, ST
                             controller_runtime_policy_sha, describe, describe_execution, digest, drill_stdout,
                             evidence_time, exact_count, literal_env, read_evidence_export, read_review_export,
                             rehearsal_neon_binding, rehearsal_stdout_marker, require_disposable_execution,
-                            reviewed_playbook_source, storage_bindings)
+                            reviewed_playbook_source, storage_bindings, valid_generation)
 from rehearsal_manifest import (ARGS, COMMAND, OPERATOR_MOUNT, REHEARSAL_PINS, REHEARSAL_ROLE, SERVICE_ACCOUNT,
                                 SHARED_MOUNTS, SHARED_SECRET_MOUNTS, STATE_MOUNTS, STAGING_SECRETS, indexed, job_template,
-                                read_readiness_job, readiness_env, secret_volume)
+                                read_readiness_job, readiness_env, readiness_job_template, secret_volume)
 from successor_handoff import REHEARSAL_WORKER_IMAGE, h
 from writer_handoff import HandoffError, require
 
@@ -97,7 +97,7 @@ def verify_readiness_manifest_policy(manifest, task, container):
 def reviewed_readiness_workload(manifest, reviewed_sha):
     require(isinstance(reviewed_sha, str) and re.fullmatch(HASH, reviewed_sha) and digest(manifest) == reviewed_sha,
             "Rehearsal manifest does not match the independently reviewed digest")
-    expected = job_template(manifest, REHEARSAL_JOB)
+    expected = readiness_job_template(manifest)
     planned_task = expected["template"]["spec"]
     planned, = planned_task["containers"]
     require(manifest["kind"] == "Job" and manifest["metadata"]["name"] == REHEARSAL_JOB
@@ -110,8 +110,7 @@ def reviewed_readiness_workload(manifest, reviewed_sha):
     return planned_task, planned, verify_readiness_manifest_policy(manifest, planned_task, planned)
 
 
-def verify_readiness_execution(manifest, reviewed_sha, job, execution, logs, controller_index=None):
-    planned_task, planned, neon_binding = reviewed_readiness_workload(manifest, reviewed_sha)
+def observed_ready_job(job):
     meta, status = job["metadata"], job["status"]
     generation = str(meta["generation"])
     require(job["kind"] == "Job" and meta["name"] == REHEARSAL_JOB and meta["namespace"] == STAGING_PROJECT_NUMBER
@@ -120,10 +119,73 @@ def verify_readiness_execution(manifest, reviewed_sha, job, execution, logs, con
             and re.fullmatch(r"[1-9][0-9]*", generation) and str(status["observedGeneration"]) == generation
             and [c["status"] for c in status["conditions"] if c["type"] == "Ready"] == ["True"],
             "Observed rehearsal job is missing, unready or outside staging")
+    return meta, status, generation
+
+
+def require_matching_job_spec(job, manifest):
     effective = h.promotion["effective_spec"]
     require(digest(effective(job["spec"])) == digest(effective(manifest["spec"]))
             and cloud_run_secret_aliases(job) == cloud_run_secret_aliases(manifest),
             "Observed rehearsal job differs from the reviewed manifest")
+
+
+def update_baseline(job):
+    job_template(job, REHEARSAL_JOB)
+    meta, status, generation = observed_ready_job(job)
+    version, count = meta.get("resourceVersion"), status.get("executionCount")
+    require(isinstance(version, str) and version and version.strip() == version,
+            "Expected the existing rehearsal job's resourceVersion")
+    require(valid_generation(count), "Expected a positive rehearsal execution count")
+    latest = status["latestCreatedExecution"]
+    resource = f"projects/{PROJECT}/locations/{REGION}/jobs/{REHEARSAL_JOB}/executions/{latest['name']}"
+    require_disposable_execution(resource)
+    require(latest.get("completionStatus") in ("EXECUTION_SUCCEEDED", "EXECUTION_FAILED", "EXECUTION_CANCELLED"),
+            "The latest rehearsal execution must be terminal")
+    evidence_time(latest.get("completionTimestamp"))
+    return {"jobUid": meta["uid"], "baselineGeneration": int(generation), "executionCount": int(count),
+            "resourceVersion": version, "latestExecution": resource, "executionSummarySha256": digest(latest),
+            "baselineBindingSha256": readiness_job_binding(job)}
+
+
+def prepare_readiness_update(manifest, reviewed_sha, before):
+    _, container, _ = reviewed_readiness_workload(manifest, reviewed_sha)
+    baseline = update_baseline(before)
+    meta = before["metadata"]
+    provider_annotations = {"run.googleapis.com/client-name", "run.googleapis.com/client-version",
+                            "run.googleapis.com/creator", "run.googleapis.com/lastModifier", "run.googleapis.com/operation-id"}
+    current_aliases = cloud_run_secret_aliases({"metadata": meta, "spec": {}})
+    require(set(meta.get("labels", {})) <= {"cloud.googleapis.com/location", "run.googleapis.com/lastUpdatedTime"}
+            and set(meta.get("annotations", {})) <= {*provider_annotations, "run.googleapis.com/secrets"}
+            and current_aliases.items() <= cloud_run_secret_aliases(manifest).items(),
+            "Replacing the rehearsal job would discard existing metadata")
+    replacement = copy.deepcopy(manifest)
+    replacement["metadata"].update(namespace=meta["namespace"], resourceVersion=baseline["resourceVersion"])
+    return {"replacement": replacement, "verification": {
+        "status": "REHEARSAL_READINESS_UPDATE_PREPARED", **baseline, "manifestSha256": reviewed_sha,
+        "replacementSha256": digest(replacement), "attemptNonce": literal_env(container, "PBOS_REHEARSAL_STORAGE_ID"),
+        "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False,
+    }}
+
+
+def verify_readiness_update(manifest, reviewed_sha, before, after):
+    expected = prepare_readiness_update(manifest, reviewed_sha, before)["verification"]
+    observed = update_baseline(after)
+    require(observed["jobUid"] == expected["jobUid"], "Observed replacement changed the rehearsal job UID")
+    require(observed["baselineGeneration"] == expected["baselineGeneration"] + 1
+            and observed["resourceVersion"] != expected["resourceVersion"],
+            "Expected exactly one Ready rehearsal job generation update")
+    require(observed["executionCount"] == expected["executionCount"]
+            and observed["executionSummarySha256"] == expected["executionSummarySha256"],
+            "Rehearsal execution history changed during the update")
+    require_matching_job_spec(after, manifest)
+    return {**expected, "status": "REHEARSAL_READINESS_UPDATE_VERIFIED", "jobGeneration": observed["baselineGeneration"],
+            "updatedResourceVersion": observed["resourceVersion"]}
+
+
+def verify_readiness_execution(manifest, reviewed_sha, job, execution, logs, controller_index=None):
+    planned_task, planned, neon_binding = reviewed_readiness_workload(manifest, reviewed_sha)
+    meta, status, generation = observed_ready_job(job)
+    require_matching_job_spec(job, manifest)
     execution_meta = execution["metadata"]
     execution_name = execution_meta["name"]
     resource = f"projects/{PROJECT}/locations/{REGION}/jobs/{REHEARSAL_JOB}/executions/{execution_name}"
@@ -218,25 +280,39 @@ def collect_readiness_execution(manifest, reviewed_sha, resource, controller_ind
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Verify one completed read-only rehearsal from local exports or live staging reads")
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True, help="Readiness Job JSON or the complete renderer output")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--job-export", type=Path)
     source.add_argument("--live-execution", help="Full staging rehearsal execution resource to read")
+    source.add_argument("--before-job-export", type=Path, help="Existing staging Job export before a bindings-only update")
+    parser.add_argument("--after-job-export", type=Path, help="Verify the updated job before execution")
     parser.add_argument("--execution-export", type=Path)
     parser.add_argument("--stdout-export", type=Path)
     parser.add_argument("--reviewed-manifest-sha", required=True)
     parser.add_argument("--controller-index", type=Path)
     args = parser.parse_args()
     live = args.live_execution is not None
+    update = args.before_job_export is not None
+    if update and any((args.execution_export, args.stdout_export, args.controller_index)):
+        parser.error("Job update review uses only Job exports and the reviewed manifest")
+    if args.after_job_export and not update:
+        parser.error("--after-job-export requires --before-job-export")
     if live and (args.execution_export is not None or args.stdout_export is not None):
         parser.error("--live-execution cannot be combined with local provider exports")
-    if not live and (args.execution_export is None or args.stdout_export is None):
+    if not (live or update) and (args.execution_export is None or args.stdout_export is None):
         parser.error("--job-export requires --execution-export and --stdout-export")
     try:
         index = read_evidence_export(args.controller_index, 1024 * 1024) if args.controller_index else None
         manifest = read_readiness_job(args.manifest)
-        if live:
+        if update:
+            before = read_review_export(args.before_job_export)
+            if args.after_job_export:
+                report = verify_readiness_update(manifest, args.reviewed_manifest_sha, before,
+                                                 read_review_export(args.after_job_export))
+            else:
+                report = prepare_readiness_update(manifest, args.reviewed_manifest_sha, before)
+        elif live:
             report = collect_readiness_execution(manifest, args.reviewed_manifest_sha, args.live_execution, index)
         else:
             report = verify_readiness_execution(manifest, args.reviewed_manifest_sha, read_review_export(args.job_export),

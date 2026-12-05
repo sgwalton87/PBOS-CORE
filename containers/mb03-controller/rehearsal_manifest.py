@@ -86,6 +86,16 @@ def job_template(job, expected_name):
     return job["spec"]["template"]["spec"]
 
 
+def readiness_job_template(job):
+    require(set(job) == {"apiVersion", "kind", "metadata", "spec"}
+            and set(job["metadata"]) <= {"name", "namespace", "labels"}
+            and set(job["metadata"].get("labels", {})) <= {"cloud.googleapis.com/location"},
+            "Expected a review manifest with only staging resource metadata")
+    # Cloud Run v1 can start an execution from a token carried in the Job spec.
+    require(set(job["spec"]) == {"template"}, "Readiness Job spec must contain only its task template")
+    return job_template(job, REHEARSAL_JOB)
+
+
 def read_readiness_job(path):
     """Read a bare Job or select the Job from the offline renderer's output."""
     document = read_review_export(path)
@@ -242,11 +252,7 @@ def reviewed_signed_args(args):
 
 def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state, *, operator_key_review=None):
     """Validate a local manifest without accessing credentials or preparing an execution."""
-    signed_template, rehearsal_template = job_template(signed, JOB), job_template(proposed, REHEARSAL_JOB)
-    require(set(proposed) == {"apiVersion", "kind", "metadata", "spec"}
-            and set(proposed["metadata"]) <= {"name", "namespace", "labels"}
-            and set(proposed["metadata"].get("labels", {})) <= {"cloud.googleapis.com/location"},
-            "Expected a review manifest with only staging resource metadata")
+    signed_template, rehearsal_template = job_template(signed, JOB), readiness_job_template(proposed)
     production, rehearsal = (template["template"]["spec"] for template in (signed_template, rehearsal_template))
     controller_runtime_policy_sha(signed["spec"]["template"].get("metadata"), production)
     signed_container, = production["containers"]
@@ -400,7 +406,7 @@ def render_rehearsal_job_manifest(signed, seed_receipt, seed_state, inputs, *, o
         "name": REHEARSAL_JOB, "namespace": STAGING_PROJECT_NUMBER,
         "labels": {"cloud.googleapis.com/location": REGION},
     }, "spec": copy.deepcopy(signed["spec"])}
-    template = job_template(proposed, REHEARSAL_JOB)
+    template = readiness_job_template(proposed)
     template.update(taskCount=1, parallelism=1)
     task = template["template"]["spec"]
     task["maxRetries"] = 0

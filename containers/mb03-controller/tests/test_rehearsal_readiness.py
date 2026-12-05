@@ -93,6 +93,119 @@ class RehearsalReadinessTest(unittest.TestCase):
         return gate.verify_readiness_execution(self.manifest, self.sha, self.job, self.execution,
             [self.entry] if logs is None else logs, self.index if index is None else index)
 
+    def readiness_update_fixture(self):
+        manifest = copy.deepcopy(self.manifest)
+        manifest["metadata"].update(namespace=gate.STAGING_PROJECT_NUMBER, labels={"cloud.googleapis.com/location": gate.REGION})
+        before = copy.deepcopy(self.job)
+        before["metadata"].update(uid="485557e6-0c7a-4bfa-9a7c-178a996e7b38", resourceVersion="opaque/base+1=")
+        before["status"]["executionCount"] = 1
+        previous_container, = before["spec"]["template"]["spec"]["template"]["spec"]["containers"]
+        previous_container["image"] = previous_container["image"].split("@", 1)[0] + "@sha256:" + "a" * 64
+        after = copy.deepcopy(before)
+        after["metadata"].update(generation=4, resourceVersion="opaque/changed+2=")
+        after["status"]["observedGeneration"] = 4
+        after["spec"] = copy.deepcopy(manifest["spec"])
+        return manifest, gate.digest(manifest), before, after
+
+    def test_prepares_reviewed_readiness_replacement_with_opaque_baseline_version(self):
+        manifest, sha, before, _ = self.readiness_update_fixture()
+        original_manifest, original_job = copy.deepcopy(manifest), copy.deepcopy(before)
+        result = gate.prepare_readiness_update(manifest, sha, before)
+        replacement = result["replacement"]
+        expected = copy.deepcopy(manifest)
+        expected["metadata"]["resourceVersion"] = before["metadata"]["resourceVersion"]
+        self.assertEqual(replacement, expected)
+        verification = result["verification"]
+        self.assertEqual(verification["status"], "REHEARSAL_READINESS_UPDATE_PREPARED")
+        self.assertEqual(verification["jobUid"], before["metadata"]["uid"])
+        self.assertEqual(verification["baselineGeneration"], 3)
+        self.assertEqual(verification["executionCount"], 1)
+        self.assertEqual(verification["manifestSha256"], sha)
+        self.assertEqual(verification["replacementSha256"], gate.digest(expected))
+        self.assertEqual(verification["baselineBindingSha256"], gate.readiness_job_binding(before))
+        self.assertIs(verification["rehearsalExecutionAuthorized"], False)
+        self.assertIs(verification["missionExecutionAuthorized"], False)
+        self.assertEqual((manifest, before), (original_manifest, original_job))
+
+    def test_preparation_holds_unready_or_unrelated_baselines_and_invalid_review(self):
+        manifest, sha, before, _ = self.readiness_update_fixture()
+        for target, fields in ((before["metadata"], {"name": "pbos-mb03-playbook-codex"}),
+                               (before["metadata"], {"namespace": "another-project"}),
+                               (before["metadata"], {"resourceVersion": ""}),
+                               (before["metadata"]["labels"], {"cloud.googleapis.com/location": "us-east1"}),
+                               (before["status"], {"observedGeneration": 2}),
+                               (before["status"], {"executionCount": True}),
+                               (before["status"]["conditions"][0], {"status": "False"}),
+                               (before["status"]["latestCreatedExecution"], {"completionStatus": "EXECUTION_RUNNING"})):
+            with self.subTest(fields=fields), patch.dict(target, fields), self.assertRaises(gate.HandoffError):
+                gate.prepare_readiness_update(manifest, sha, before)
+        with self.assertRaisesRegex(gate.HandoffError, "reviewed digest"):
+            gate.prepare_readiness_update(manifest, "0" * 64, before)
+
+    def test_preparation_holds_if_top_level_metadata_would_be_discarded(self):
+        manifest, sha, before, _ = self.readiness_update_fixture()
+        with patch.dict(before["metadata"]["labels"], custom="must-preserve"), \
+                self.assertRaisesRegex(gate.HandoffError, "discard existing metadata"):
+            gate.prepare_readiness_update(manifest, sha, before)
+        annotations = {"run.googleapis.com/secrets": "custom:projects/211508256780/secrets/fixture"}
+        with patch.dict(before["metadata"], annotations=annotations), \
+                self.assertRaisesRegex(gate.HandoffError, "discard existing metadata"):
+            gate.prepare_readiness_update(manifest, sha, before)
+
+    def test_update_preparation_rejects_provider_execution_tokens_even_with_a_matching_digest(self):
+        manifest, _, before, _ = self.readiness_update_fixture()
+        for field in ("startExecutionToken", "runExecutionToken"):
+            with self.subTest(field=field), patch.dict(manifest["spec"], {field: "unexpected-run"}), \
+                    self.assertRaises(gate.HandoffError):
+                gate.prepare_readiness_update(manifest, gate.digest(manifest), before)
+
+    def test_verifies_replacement_and_unchanged_execution_history_before_submission(self):
+        manifest, sha, before, after = self.readiness_update_fixture()
+        annotations = after["spec"]["template"]["metadata"]["annotations"]
+        annotations.update({"run.googleapis.com/client-name": "gcloud",
+                            "run.googleapis.com/client-version": "1.2.3"})
+        verification = gate.verify_readiness_update(manifest, sha, before, after)
+        self.assertEqual(verification["status"], "REHEARSAL_READINESS_UPDATE_VERIFIED")
+        self.assertEqual(verification["jobGeneration"], 4)
+        self.assertEqual(verification["executionCount"], 1)
+        self.assertIs(verification["rehearsalExecutionAuthorized"], False)
+        self.assertIs(verification["missionExecutionAuthorized"], False)
+
+    def test_readback_rejects_stale_replaced_or_changed_job_and_execution_history(self):
+        manifest, sha, before, after = self.readiness_update_fixture()
+        after_container, = after["spec"]["template"]["spec"]["template"]["spec"]["containers"]
+        for target, fields in ((after["metadata"], {"uid": "4bfc20f9-6cd1-463b-8db4-168f344ae1ff"}),
+                               (after["metadata"], {"resourceVersion": before["metadata"]["resourceVersion"]}),
+                               (after["metadata"], {"generation": 3}),
+                               (after["status"], {"observedGeneration": 3}),
+                               (after["status"], {"executionCount": 2}),
+                               (after["status"]["conditions"][0], {"status": "False"}),
+                               (after["status"]["latestCreatedExecution"], {"name": gate.REHEARSAL_JOB + "-other"}),
+                               (after["status"]["latestCreatedExecution"], {"completionTimestamp": "2026-12-03T23:40:09Z"}),
+                               (after_container, {"args": [*gate.ARGS, "--disposable-rehearsal"]})):
+            with self.subTest(fields=fields), patch.dict(target, fields), self.assertRaises(gate.HandoffError):
+                gate.verify_readiness_update(manifest, sha, before, after)
+        with patch.dict(after["metadata"], generation=5), patch.dict(after["status"], observedGeneration=5), \
+                self.assertRaises(gate.HandoffError):
+            gate.verify_readiness_update(manifest, sha, before, after)
+
+    def test_readiness_update_cli_prepares_and_verifies_only_local_job_exports(self):
+        manifest, sha, before, after = self.readiness_update_fixture()
+        with tempfile.TemporaryDirectory() as directory:
+            paths = {name: Path(directory) / f"{name}.json" for name in ("manifest", "before", "after")}
+            for name, value in (("manifest", manifest), ("before", before), ("after", after)):
+                paths[name].write_text(json.dumps(value), encoding="utf-8")
+            command = [sys.executable, "-B", str(CONTROLLER / "rehearsal_readiness.py"),
+                       "--manifest", str(paths["manifest"]), "--reviewed-manifest-sha", sha,
+                       "--before-job-export", str(paths["before"])]
+            for args, expected in (([], gate.prepare_readiness_update(manifest, sha, before)),
+                                   (["--after-job-export", str(paths["after"])],
+                                    gate.verify_readiness_update(manifest, sha, before, after))):
+                with self.subTest(args=args):
+                    result = subprocess.run([*command, *args], env={"PATH": directory}, check=True,
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual(json.loads(result.stdout), expected)
+
     def test_verifies_resolved_image_and_structured_or_text_stdout(self):
         result = self.verify()
         self.assertEqual(result["receiptSha256"], gate.digest(self.receipt))
