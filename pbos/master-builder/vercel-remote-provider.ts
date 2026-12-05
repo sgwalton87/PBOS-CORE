@@ -177,6 +177,31 @@ async function bootstrap(vm: Vm, sha: string, codexBinaryDigest: string, signal:
     }
 }
 
+// Command logs become unavailable after disposal. Keep only the pinned CLI's
+// event categories and statuses; arguments, output and paths can be sensitive.
+async function rehearsalToolOutcomes(command: Awaited<ReturnType<Vm["runCommand"]>>, signal: AbortSignal) {
+    let stdout = "";
+    try {
+        for await (const entry of command.logs({ signal })) {
+            if (entry.stream !== "stdout") continue;
+            if (stdout.length + entry.data.length > 128 * 1024) return "unavailable";
+            stdout += entry.data;
+        }
+        const events: string[] = [];
+        for (const line of stdout.trim().split("\n")) {
+            if (!line) continue;
+            const event = JSON.parse(line);
+            if (event?.type !== "item.completed") continue;
+            const item = event.item;
+            if (!["command_execution", "file_change"].includes(item?.type)) continue;
+            const status = ["completed", "failed", "declined"].includes(item.status) ? item.status : "unknown";
+            events.push((item.type === "file_change" ? "patch" : "command") + "-" + status);
+            if (events.length === 5) return events.join(",") + ",bounded";
+        }
+        return events.join(",") || "none-recorded";
+    } catch { return "unavailable"; }
+}
+
 async function editAndCollect(vm: Vm, target: RemoteSandboxTarget, missionId: string, sourceSha: string,
     model: string, modelOrigin: string, playbook: boolean, time: () => number, signal: AbortSignal,
     options: Readonly<{ diagnostic?: boolean; rehearsal?: boolean }> = {}) {
@@ -192,11 +217,24 @@ async function editAndCollect(vm: Vm, target: RemoteSandboxTarget, missionId: st
         // An empty broker 403 is retryable to Codex 0.171.0. A bounded worker
         // must surface the refusal to its controller on the first denied turn.
         "--config", "model_providers.pbos_broker.stream_max_retries=0");
+    const collectArgs = ["-I", "-c", playbook ? PLAYBOOK_COLLECT : COLLECT, WORKTREE, target.path, sourceSha, target.after];
     const agent = new CodexCanonPhaseImplementationAgent({
         run: async (args) => {
             const result = await vm.runCommand({ cmd: "runuser", args: [...workerCommand, args[0], ...providerConfig, ...args.slice(1)], cwd: WORKTREE, sudo: true, timeoutMs: Math.max(1, time()), signal });
-            if (result.exitCode !== 0) throw new Error("The Vercel Codex canary exited unsuccessfully." +
-                (options.diagnostic ? await probeDiagnostic(result) : ""));
+            if (result.exitCode !== 0) {
+                const failure = "The Vercel Codex canary exited unsuccessfully.";
+                if (options.rehearsal && !options.diagnostic) {
+                    const bounded = AbortSignal.any([signal, AbortSignal.timeout(2500)]);
+                    const [tools, edit] = await Promise.all([
+                        rehearsalToolOutcomes(result, bounded),
+                        vm.runCommand({ cmd: "python3", sudo: true, args: collectArgs, signal: bounded, timeoutMs: 2000 })
+                            .then(check => check.exitCode === 0 ? "exact" : "unverified").catch(() => "unverified")
+                    ]);
+                    const id = /^cmd_[a-zA-Z0-9]{1,64}$/.test(result.cmdId) ? result.cmdId : "unavailable";
+                    throw Error(failure + ` exit=${result.exitCode} command=${id} tools=${tools} finalEdit=${edit}`);
+                }
+                throw Error(failure + (options.diagnostic ? await probeDiagnostic(result) : ""));
+            }
             return { stdout: "", stderr: "" };
         },
     });
@@ -206,8 +244,7 @@ async function editAndCollect(vm: Vm, target: RemoteSandboxTarget, missionId: st
         disposableCore: { allowedPaths: [target.path], home: HOME, codexHome: CODEX_HOME, temporaryDirectory: SCRATCH,
             ...(options.rehearsal ? { rehearsalEdit: { before: target.before, after: target.after } } : {}) }, signal });
     signal.throwIfAborted();
-    const collected = await vm.runCommand({ cmd: "python3", sudo: true, signal, args: ["-I", "-c", playbook ? PLAYBOOK_COLLECT : COLLECT,
-        WORKTREE, target.path, sourceSha, target.after] });
+    const collected = await vm.runCommand({ cmd: "python3", sudo: true, signal, args: collectArgs });
     if (collected.exitCode !== 0) throw new Error("The independent sandbox collector rejected the canary result.");
     const contentBase64 = (await collected.stdout()).trim();
     if (contentBase64 !== Buffer.from(target.after).toString("base64") || time() <= 0) {

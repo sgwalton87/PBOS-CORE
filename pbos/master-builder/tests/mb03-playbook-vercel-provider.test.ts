@@ -192,6 +192,29 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
         ].join("\n"));
     });
 
+    it.each([true, false])("keeps a failed rehearsal closed and records only safe tool and collection outcomes (%s)", async exact => {
+        const f = setup("MB03-MISSION-001", undefined, true);
+        await f.provider.provision(f.binding, f.signal);
+        f.vm.runCommand.mockImplementation(async command => {
+            const stdout = async () => "private value";
+            if (command.cmd === "runuser" && command.args?.includes("exec")) {
+                return { exitCode: 1, cmdId: "cmd_123abc", stdout, logs: async function* () {
+                    const item = { type: "command_execution", status: "failed", command: "private value",
+                        aggregated_output: "private value" };
+                    yield { stream: "stdout", data: JSON.stringify({ type: "item.completed", item }) + "\n" };
+                    yield { stream: "stderr", data: "private value" };
+                } };
+            }
+            return { exitCode: exact ? 0 : 1, stdout };
+        });
+        await expect(f.provider.execute(f.binding, { title: "fixture", rationale: "" }, f.signal)).rejects
+            .toThrow(new Error("The Vercel Codex canary exited unsuccessfully. exit=1 command=cmd_123abc " +
+                "tools=command-failed finalEdit=" + (exact ? "exact" : "unverified")));
+        await f.provider.dispose(f.binding);
+        expect(f.vm.stop).toHaveBeenCalledTimes(1);
+        expect(f.policy.modelLeases.revoke).toHaveBeenCalledTimes(1);
+    });
+
     it("rejects a different Sandbox before provisioning or stopping it", async () => {
         const f = setup();
         f.vm.name = "other-sandbox";
@@ -717,6 +740,7 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
         expect((await respond(toolOutput)).status).toBe(200);
         expect((await respond(toolOutput)).status).toBe(403);
         expect(upstream).toHaveBeenCalledTimes(2);
+        expect(JSON.parse(String(upstream.mock.calls[1][1]?.body)).tool_choice).toBe("none");
         for (const [, init] of upstream.mock.calls) {
             const forwarded = JSON.parse(String(init?.body));
             expect(forwarded).toMatchObject({model: "gpt-4.1-mini", stream: true, store: false});
