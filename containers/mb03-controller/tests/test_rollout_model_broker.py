@@ -1,7 +1,9 @@
 import copy
 import importlib.util
 import json
+import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -71,6 +73,33 @@ class BrokerRolloutTests(unittest.TestCase):
         self.assertEqual(result["servingImage"], self.serving_digest)
         self.assertEqual(self.writes, 1)
 
+    def test_generation_three_worker_fix_uses_reviewed_linux_image_only(self):
+        self.use_generation_two()
+        broker.rollout(self.api, apply=True, transition=self.transition)
+        self.live["status"].update(latestReadyRevisionName=broker.NAME + "-00003-x6r",
+                                   latestCreatedRevisionName=broker.NAME + "-00003-x6r")
+        self.live["status"]["traffic"][0]["revisionName"] = broker.NAME + "-00003-x6r"
+        with tempfile.TemporaryDirectory() as folder, patch.object(broker, "WORKER_FIX_INDEX", Path(folder) / "index.json"):
+            with self.assertRaisesRegex(ValueError, "Missing reviewed"):
+                broker.worker_fix_transition()
+            original = broker.STREAM_REFRESH.index.read_bytes()
+            broker.WORKER_FIX_INDEX.write_bytes(original + b" ")
+            with self.assertRaisesRegex(ValueError, "runnable broker image"):
+                broker.worker_fix_transition()
+            index = json.loads(original)
+            linux, = [item for item in index["manifests"] if item["platform"]["architecture"] == "amd64"]
+            linux["digest"] = "sha256:" + "a" * 64
+            broker.WORKER_FIX_INDEX.write_text(json.dumps(index))
+            self.transition = broker.worker_fix_transition()
+            expected = copy.deepcopy(self.live["spec"])
+            expected["template"]["spec"]["containers"][0]["image"] = self.transition.candidate_image
+            self.assertEqual(broker.manifest(self.live, self.transition)["spec"], expected)
+            self.serving_digest = broker.PACKAGE + "@" + linux["digest"]
+            self.writes = 0
+            self.lost_response = True
+            receipt = broker.rollout(self.api, apply=True, transition=self.transition)
+            self.assertEqual((receipt["generation"], receipt["servingImage"], self.writes), (4, self.serving_digest, 1))
+
     def test_refresh_rejects_wrong_baseline_and_secret_version(self):
         with self.assertRaisesRegex(ValueError, "generation"):
             broker.rollout(self.api, apply=True, transition=broker.STREAM_REFRESH)
@@ -94,6 +123,33 @@ class BrokerRolloutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "specification drift"):
             broker.rollout(self.api, True)
         self.assertEqual(self.writes, 0)
+
+    def test_preview_rejects_extra_configuration_annotation_before_apply(self):
+        def preview(method, path, body=None):
+            result = self.api(method, path, body)
+            if path.endswith("?dryRun=all"):
+                result["metadata"]["annotations"]["example.com/unreviewed-setting"] = "fixture"
+            return result
+        with self.assertRaisesRegex(ValueError, "configuration annotations"):
+            broker.rollout(preview, apply=True)
+        self.assertEqual(self.writes, 0)
+
+    def test_readback_checks_configuration_and_allows_new_provider_operation_id(self):
+        def readback(method, path, body=None):
+            result = self.api(method, path, body)
+            if self.writes and path == broker.SERVICE and method == "GET":
+                result["metadata"]["annotations"].update(extra)
+            return result
+        for extra, acceptable in [({"run.googleapis.com/operation-id": "provider-operation"}, True),
+                                  ({"example.com/unreviewed-setting": "fixture"}, False)]:
+            with self.subTest(extra=extra):
+                self.setUp()
+                if acceptable:
+                    self.assertEqual(broker.rollout(readback, apply=True)["generation"], 2)
+                else:
+                    with self.assertRaisesRegex(ValueError, "configuration annotations"):
+                        broker.rollout(readback, apply=True)
+                self.assertEqual(self.writes, 1)
 
     def test_changed_resource_version_after_preview_stops_write(self):
         def concurrent(method, path, body=None):
