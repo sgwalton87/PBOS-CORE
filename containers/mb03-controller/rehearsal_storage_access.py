@@ -5,9 +5,12 @@ from datetime import datetime, timezone
 from functools import partial
 import http.client
 import json
+import os
 from pathlib import Path
 import re
+import ssl
 import subprocess
+import sys
 from urllib.parse import quote
 
 from rehearsal_gate import (ATTEMPT_ID, JOB, PROJECT, REHEARSAL_JOB, STAGING_PROJECT_NUMBER,
@@ -322,6 +325,12 @@ def main():
             before_signing = args.inspect_before_signing is not None
             generation = args.inspect_before_signing if before_signing else args.inspect_objects
             require(valid_generation(generation), "Expected the reviewed state generation")
+            # Some macOS Python installations have no default CA file. Use the
+            # system bundle in that case, preserving explicit custodian trust settings.
+            if (sys.platform == "darwin" and not ssl.get_default_verify_paths().cafile
+                    and "SSL_CERT_FILE" not in os.environ and "SSL_CERT_DIR" not in os.environ
+                    and Path("/etc/ssl/cert.pem").is_file()):
+                os.environ["SSL_CERT_FILE"] = "/etc/ssl/cert.pem"
             read_object = partial(read_object_metadata, token=preflight_access_token())
             result = inspect_object_state(result, generation, read_object=read_object, before_signing=before_signing)
             passed = result["objectsMatchReview"]
