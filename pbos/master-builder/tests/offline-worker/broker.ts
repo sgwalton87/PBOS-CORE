@@ -5,6 +5,7 @@ import { appendFileSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import assert from "node:assert/strict";
 import { CodexModelLeaseBroker } from "../../codex-model-lease-broker";
+import { isPlaybookRehearsalScope } from "../../playbook-remote-mission";
 import { HttpsModelLeaseIssuer } from "../../remote-model-credential";
 import { createStagingModelBrokerHandler } from "../../../tools/mb03-staging-model-broker-http";
 
@@ -22,8 +23,9 @@ async function main() {
             headers: { "content-type": "application/json" },
         });
     });
-    const issuer = new HttpsModelLeaseIssuer(adminOrigin, modelOrigin, async () => admin,
-        async (url, init) => broker.administer(new Request(url, init))).forRehearsal();
+    const baseIssuer = new HttpsModelLeaseIssuer(adminOrigin, modelOrigin, async () => admin,
+        async (url, init) => broker.administer(new Request(url, init)));
+    const issuer = isPlaybookRehearsalScope(binding.mission) ? baseIssuer.forRehearsal() : baseIssuer;
     const signal = AbortSignal.timeout(10_000);
     const lease = await issuer.issue(binding, signal);
     const handle = createStagingModelBrokerHandler(broker, adminOrigin, modelOrigin, evidence => {

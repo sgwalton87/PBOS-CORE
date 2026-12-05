@@ -67,6 +67,12 @@ jobs:
       - name: Rehearse bootstrap, unprivileged Codex transport and exact-file collection offline
         timeout-minutes: 5
         run: bash pbos/master-builder/tests/offline-worker/rehearse.sh
+      - name: Verify the Mission 001 worker prompt and canonical output in a fresh offline guest
+        if: matrix.source == 'b2c2259d67f30ca068f32cd1889542991f294e42'
+        timeout-minutes: 5
+        env:
+          MB03_OFFLINE_EDIT_PROFILE: mission
+        run: bash pbos/master-builder/tests/offline-worker/rehearse.sh
       - name: Assert no publication or execution
         run: |
           echo "Image was built only on the ephemeral GitHub runner."
