@@ -14,6 +14,10 @@ cleanup() {
 trap cleanup EXIT
 image=pbos-mb03-playbook:ci
 container=$(docker create "$image")
+# Test instrumentation is root-only and exists solely in the ephemeral guest copy.
+./node_modules/.bin/esbuild "$fixture/broker.ts" --bundle --platform=node --format=cjs --outfile="$work/broker.cjs"
+docker cp "$work/broker.cjs" "$container:/root/mb03-broker.cjs"
+docker cp -L "$(command -v node)" "$container:/root/mb03-node"
 docker cp "$fixture/guest.py" "$container:/ci-init.py"
 docker cp pbos/master-builder/tests/fixture-codex-tool-turn.py "$container:/tmp/mb03-tool-fixture.py"
 # Build the guest disk inside a networkless container. Only the disposable
