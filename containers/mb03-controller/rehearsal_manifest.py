@@ -12,7 +12,8 @@ from pathlib import Path
 from rehearsal_gate import (ATTEMPT_ID, CLEAN_REHEARSAL_DATABASE, CONTROLLER_ENV_PINS, HASH, JOB, MISSION_NEON_BRANCH, NEON_BRANCH_ENV,
                             NEON_DATABASE_ENV, PROJECT, REGION, REHEARSAL_JOB, REHEARSAL_ROLE, STAGING_PROJECT_NUMBER,
                             controller_runtime_policy_sha, cloud_run_secret_aliases, cloud_run_secret_version, controller_storage_routes, digest, literal_env,
-                            parse_evidence_json, public_key_fingerprint, read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source, storage_bindings,
+                            parse_evidence_json, public_key_fingerprint, read_evidence_export, read_review_export, rehearsal_neon_binding,
+                            require_separate_rehearsal_secrets, reviewed_playbook_source, storage_bindings,
                             staging_secret_version, verify_isolated_storage, verify_write_routes)
 from successor_handoff import REHEARSAL_WORKER_IMAGE, h, reviewed_transition
 from writer_handoff import HandoffError, require
@@ -215,6 +216,7 @@ def preview_operator_key_review(signed, pem, metadata):
     require(isinstance(metadata, dict) and set(metadata) == {"name", "state"} and metadata["state"] == "ENABLED",
             "Expected metadata only for one enabled rehearsal public-key secret version")
     resource = staging_secret_version(metadata["name"])
+    require_separate_rehearsal_secrets((resource,), "operator key references")
     fingerprint = inspect_operator_key(signed, pem)["operatorPublicKeySha256"]
     task = job_template(signed, JOB)["template"]["spec"]
     container, = task["containers"]
@@ -333,14 +335,17 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state, *,
                     "Expected the read-only sealed canonical and PPS storage routes")
         else:
             name, version = secret_volume(volume, SHARED_SECRET_MOUNTS[path])
-            require(cloud_run_secret_version(name, version, aliases, path)
-                    == cloud_run_secret_version(name, version, signed_aliases, path),
+            resource = cloud_run_secret_version(name, version, aliases, path)
+            require(resource == cloud_run_secret_version(name, version, signed_aliases, path),
                     "Shared readiness secret differs from the signed candidate")
+            require_separate_rehearsal_secrets((resource,), "mounted credentials")
     operator_secret, operator_version = secret_volume(volumes[mounts[OPERATOR_MOUNT]["name"]], "public.pem")
     signed_names = task_secret_names(production, signed_container)
-    require_distinct_secret_version(database_secret, db_ref["key"], aliases, signed_aliases, signed_names, "rehearsal Neon")
+    database_resource = require_distinct_secret_version(database_secret, db_ref["key"], aliases, signed_aliases, signed_names,
+                                                        "rehearsal Neon")
     operator_resource = require_distinct_secret_version(operator_secret, operator_version, aliases, signed_aliases, signed_names,
                                                        "rehearsal operator")
+    require_separate_rehearsal_secrets((database_resource, operator_resource), "readiness credentials")
     require(database_secret != operator_secret, "Readiness must use separate database and operator secret references")
     key_review = verify_operator_key_review(operator_key_review, operator_resource, operator) if operator_key_review is not None else {}
 

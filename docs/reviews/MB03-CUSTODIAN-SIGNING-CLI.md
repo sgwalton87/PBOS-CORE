@@ -357,13 +357,13 @@ signed controller export. Use the verified fixture bot user ID `365019426` for
 both `writerBotId` and `WRITER_BOT_ID` in the commands below. The App ID and
 installation ID identify different records. [Fixture writer setup](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7426735129)
 
-Set `REVIEWED_SIGNED_CONFIG_SHA` to `signedConfigSha256` from the independently
-reviewed readiness report. This pins the signed workload and effective secret
-aliases. The existing rollout comparison excludes the provider’s client-name
-and client-version annotations. For the reviewed generation-42 candidate,
-`signedSpecSha256` from the earlier report is also the configuration pin. Use the recorded review value when
-checking a fresh provider export. If the configuration differs, reconcile it
-before issuing credentials or signing.
+Set `REVIEWED_SIGNED_CONFIG_SHA` to `.verification.signedConfigSha256` from the
+saved, independently reviewed `READINESS_RENDER_OUTPUT`. The bindings-only
+execution receipt identifies that same render by `manifestSha256`. The
+configuration digest pins the signed workload and effective secret aliases.
+The rollout comparison excludes the provider's client-name and client-version
+annotations. If a fresh signed-job export differs from the reviewed
+configuration, reconcile it before issuing credentials or signing.
 
 Set `writerSecret` and `vercelSecret` to objects with `name` and numbered
 `version` strings for their dedicated rehearsal credentials. The broker's admin
@@ -382,6 +382,26 @@ python3 -B containers/mb03-controller/rehearsal_execution_manifest.py \
 Run the same command with the final rehearsal's own readiness manifest and
 credential references, omitting `--ack-drill`. Review the complete output and
 use the inner `manifest` object for a separately approved staging update.
+
+After the approved executable configuration and numbered credentials are in
+place, verify them from the authenticated staging session before starting the
+signing window. Set `EXECUTION_RENDER_OUTPUT` to the saved execution render
+and `REVIEWED_EXECUTION_MANIFEST_SHA` to its independently reviewed
+`.verification.manifestSha256`.
+
+```sh
+python3 -B containers/mb03-controller/rehearsal_execution_preflight.py \
+  --manifest "$EXECUTION_RENDER_OUTPUT" --reviewed-manifest-sha "$REVIEWED_EXECUTION_MANIFEST_SHA" --live
+```
+
+The preflight checks the Ready job against the reviewed configuration, checks
+the isolated rehearsal bindings and provider signing mount, and reads the exact
+writer and Vercel versions' names and states. Both versions must be `ENABLED`.
+To review provider exports locally, replace `--live` with
+`--job-export "$EXECUTION_JOB_EXPORT" --secret-version-exports "$EXECUTION_SECRET_VERSION_METADATA"`.
+The latter input is a JSON array with a `name` and `state` for each version.
+Keep the check close to signing and submission. Credential authentication and
+the approved execution have their own evidence. [Cloud Run secret checks](https://docs.cloud.google.com/run/docs/configuring/jobs/secrets#how-secrets-are-checked-at-deployment-and-runtime)
 
 Once the drill is ready for your signature, work in the custodian's interactive
 terminal on the Mac. Use canonical paths for the dedicated rehearsal key files

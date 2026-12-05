@@ -709,15 +709,19 @@ def cloud_run_env_secret_version(container, name, aliases):
     return cloud_run_secret_version(ref["name"], ref["key"], aliases, name)
 
 
+def require_separate_rehearsal_secrets(resources, purpose):
+    secret_names = {resource.split("/")[-3] for resource in resources}
+    require(secret_names.isdisjoint({BROKER_ADMIN_SECRET, BROKER_UPSTREAM_SECRET}),
+            f"Rehearsal {purpose} must be separate from protected broker secrets")
+    # The signed controller receives these secrets as per-execution overrides.
+    require(secret_names.isdisjoint({"mb03-staging-writer-grant", "mb03-mission-001-recovery-approval"}),
+            f"Rehearsal {purpose} must be separate from protected Mission 001 custody secrets")
+
+
 def execution_credential_versions(obj, container):
     aliases = cloud_run_secret_aliases(obj)
     versions = {name: cloud_run_env_secret_version(container, name, aliases) for name in EPHEMERAL_CREDENTIAL_ENV}
-    secret_names = {resource.split("/")[-3] for resource in versions.values()}
-    require(secret_names.isdisjoint({BROKER_ADMIN_SECRET, BROKER_UPSTREAM_SECRET}),
-            "Rehearsal execution credentials must be separate from protected broker secrets")
-    # The signed controller receives these secrets as per-execution overrides.
-    require(secret_names.isdisjoint({"mb03-staging-writer-grant", "mb03-mission-001-recovery-approval"}),
-            "Rehearsal execution credentials must be separate from protected Mission 001 custody secrets")
+    require_separate_rehearsal_secrets(versions.values(), "execution credentials")
     require(len(set(versions.values())) == len(versions), "Rehearsal credentials share a Secret Manager version")
     return versions
 
@@ -768,6 +772,21 @@ def check_secret_version_retirement(receipt):
         resources.add(version["resource"])
 
 
+def read_credential_version_metadata(resource):
+    """Read only the provider name and state of an exact numbered staging secret."""
+    resource = staging_secret_version(resource)
+    secret, _, version = resource.split("/")[-3:]
+    try:
+        metadata = parse_evidence_json(subprocess.check_output(
+            ["gcloud", "secrets", "versions", "describe", version, "--secret=" + secret,
+             "--project=" + PROJECT, "--format=json(name,state)"], timeout=20, stderr=subprocess.DEVNULL))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise HandoffError(f"Credential control metadata unavailable for {resource}") from None
+    require(isinstance(metadata, dict) and metadata.get("name") == resource,
+            f"Credential control identity mismatch for {resource}")
+    return {"name": resource, "state": metadata.get("state")}
+
+
 def check_credential_controls(pins, retired=(), *, drill_versions=()):
     """Read version metadata only. Provider authentication requires its own rehearsal evidence."""
     expected = {staging_secret_version(f"projects/{STAGING_PROJECT_NUMBER}/secrets/{secret}/versions/{pins[field]}"): ("ENABLED",)
@@ -784,19 +803,10 @@ def check_credential_controls(pins, retired=(), *, drill_versions=()):
         expected[resource] = ("DISABLED", "DESTROYED")
 
     def observe(resource):
-        secret, _, version = resource.split("/")[-3:]
-        try:
-            metadata = parse_evidence_json(subprocess.check_output(
-                ["gcloud", "secrets", "versions", "describe", version, "--secret=" + secret,
-                 "--project=" + PROJECT, "--format=json(name,state)"], timeout=20, stderr=subprocess.DEVNULL))
-        except (OSError, ValueError, subprocess.SubprocessError):
-            raise HandoffError(f"Credential control metadata unavailable for {resource}") from None
-        require(isinstance(metadata, dict) and metadata.get("name") == resource,
-                f"Credential control identity mismatch for {resource}")
-        state = metadata.get("state")
-        require(state in expected[resource],
+        metadata = read_credential_version_metadata(resource)
+        require(metadata["state"] in expected[resource],
                 f"Credential control changed for {resource}: expected {' or '.join(expected[resource])}")
-        return {"name": resource, "state": state}
+        return metadata
 
     # Independent reads share a time budget in the protected handoff.
     with ThreadPoolExecutor(max_workers=len(expected)) as pool:

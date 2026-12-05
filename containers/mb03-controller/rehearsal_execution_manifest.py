@@ -7,7 +7,8 @@ from pathlib import Path
 from rehearsal_gate import (EPHEMERAL_CREDENTIAL_ENV, JOB, REHEARSAL_CONTROLLER_MODE, cloud_run_env_secret_version,
                             cloud_run_secret_aliases, cloud_run_secret_version, controller_runtime_policy_sha, digest,
                             execution_credential_versions, literal_env, read_review_export, require_rehearsal_execution_mode,
-                            require_broker_admin_reference, reviewed_playbook_source, storage_bindings, verify_isolated_storage)
+                            require_broker_admin_reference, require_separate_rehearsal_secrets, reviewed_playbook_source,
+                            storage_bindings, verify_isolated_storage)
 from rehearsal_manifest import (ARGS, COMMAND, SECRET_ANNOTATION, SERVICE_ACCOUNT, indexed, job_template, numbered_secret,
                                 read_readiness_job, require_distinct_secret_version, require_separate_operator_key,
                                 reviewed_signed_args, secret_volume, signed_config_sha256, task_secret_names)
@@ -70,8 +71,9 @@ def prepare_execution_manifest(readiness, reviewed_sha, signed, inputs, *, revie
     for name in ("PBOS_PROVIDER_SIGNING_KEY_FILE", "PBOS_PROVIDER_ID", "PBOS_PROVIDER_AUTHORITY_ID"):
         env[name] = {"name": name, "value": literal_env(signed_container, name)}
     shared_secret_names = set()
-    for name in ("PBOS_CHECKPOINT_KEY_BASE64", "PBOS_MODEL_ADMIN_CREDENTIAL"):
-        cloud_run_env_secret_version(signed_container, name, signed_aliases)
+    shared_credentials = {name: cloud_run_env_secret_version(signed_container, name, signed_aliases)
+                          for name in ("PBOS_CHECKPOINT_KEY_BASE64", "PBOS_MODEL_ADMIN_CREDENTIAL")}
+    for name in shared_credentials:
         env[name] = copy.deepcopy(signed_env[name])
         shared_secret_names.add(env[name]["valueFrom"]["secretKeyRef"]["name"])
     require_broker_admin_reference(signed_container,
@@ -92,7 +94,9 @@ def prepare_execution_manifest(readiness, reviewed_sha, signed, inputs, *, revie
             "Signed provider signing key mount must be read-only and exact")
     provider_volume = indexed(signed_task["volumes"], "name", "signed volume")[provider_mount["name"]]
     provider_name, version = secret_volume(provider_volume, "private.pem")
-    cloud_run_secret_version(provider_name, version, signed_aliases, PROVIDER_MOUNT)
+    provider = cloud_run_secret_version(provider_name, version, signed_aliases, PROVIDER_MOUNT)
+    require_separate_rehearsal_secrets((shared_credentials["PBOS_CHECKPOINT_KEY_BASE64"], provider),
+                                      "checkpoint and provider credentials")
     require(provider_volume["name"] not in {v["name"] for v in task["volumes"]}, "Provider signing volume name collides")
     shared_secret_names.add(provider_name)
     for name in shared_secret_names:
