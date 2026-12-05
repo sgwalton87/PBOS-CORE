@@ -93,6 +93,94 @@ class RehearsalManifestTests(unittest.TestCase):
         records = [{"name": name, "state": "ENABLED"} for name in output["verification"]["credentialVersions"].values()]
         return output, job, records
 
+    def execution_replacement_fixture(self):
+        fixture = readiness_fixture.RehearsalReadinessTest()
+        fixture.setUp()
+        fixture_image = task(fixture.manifest)["containers"][0]["image"]
+        signed = copy.deepcopy(self.signed)
+        task(signed)["containers"][0]["image"] = fixture_image
+        rendered = manifest.render_rehearsal_job_manifest(signed, self.seed_receipt, self.seed_state, self.render_inputs)
+        readiness, review = rendered["manifest"], rendered["verification"]
+        readiness_sha, signed_sha = review["manifestSha256"], review["signedConfigSha256"]
+        credentials = self.execution_inputs()
+        output = execution_manifest.prepare_execution_manifest(readiness, readiness_sha, signed, credentials,
+            reviewed_signed_sha=signed_sha, ack_drill=True)
+
+        before = fixture.job
+        before["metadata"].update(generation=2, resourceVersion="opaque/accepted+revision=")
+        before["status"].update(observedGeneration=2, executionCount=2)
+        before["spec"] = copy.deepcopy(readiness["spec"])
+        execution = fixture.execution
+        execution["metadata"]["labels"]["run.googleapis.com/jobGeneration"] = "2"
+        readiness_template = readiness["spec"]["template"]
+        execution["metadata"]["annotations"] = copy.deepcopy(readiness_template["metadata"]["annotations"])
+        execution["spec"] = copy.deepcopy(readiness_template["spec"])
+        executed, = execution["spec"]["template"]["spec"]["containers"]
+        executed["image"] = fixture.child
+        readiness_container, = task(readiness)["containers"]
+        fixture.receipt.update(attemptNonce=ATTEMPT, stateNamespace=self.seed_receipt["namespace"],
+                               seedStateSha256=self.seed_receipt["stateSha256"],
+                               **readiness_fixture.gate.rehearsal_neon_binding(readiness_container))
+        logs = [fixture.entry]
+        receipt = readiness_fixture.gate.verify_readiness_execution(readiness, readiness_sha, before, execution, logs, fixture.index)
+        acceptance = {"jobUid": receipt["jobUid"], "jobGeneration": 2, "executionCount": 2,
+                      "execution": receipt["receipt"]["execution"], "executionUid": receipt["executionUid"],
+                      "receiptSha256": receipt["receiptSha256"]}
+        return output, {"readiness": readiness, "reviewed_readiness_sha": readiness_sha, "signed": signed,
+                        "inputs": credentials, "reviewed_signed_sha": signed_sha, "ack_drill": True,
+                        "reviewed_manifest_sha": output["verification"]["manifestSha256"], "before_job": before,
+                        "execution": execution, "logs": logs, "controller_index": fixture.index, "acceptance": acceptance}
+
+    def test_execution_replacement_binds_the_accepted_readiness_run_and_current_revision(self):
+        output, inputs = self.execution_replacement_fixture()
+        originals = copy.deepcopy((output, inputs))
+        result = execution_manifest.prepare_execution_replacement(**inputs)
+        expected = copy.deepcopy(output["manifest"])
+        version = inputs["before_job"]["metadata"]["resourceVersion"]
+        expected["metadata"]["resourceVersion"] = version
+        self.assertEqual(result["replacement"], expected)
+        report = result["verification"]
+        self.assertEqual(report["status"], "REHEARSAL_EXECUTION_UPDATE_PREPARED")
+        self.assertEqual(report["resourceVersion"], version)
+        self.assertEqual(report["baselineGeneration"], 2)
+        self.assertEqual(report["jobGenerationExpected"], 3)
+        self.assertEqual(report["executionCount"], 2)
+        self.assertEqual(report["reviewedBindings"], inputs["acceptance"])
+        self.assertEqual(report["manifestSha256"], inputs["reviewed_manifest_sha"])
+        self.assertEqual(report["replacementSha256"], manifest.digest(expected))
+        self.assertIs(report["jobUpdateAuthorized"], False)
+        self.assertIs(report["rehearsalExecutionAuthorized"], False)
+        self.assertIs(report["missionExecutionAuthorized"], False)
+        self.assertEqual((output, inputs), originals)
+
+    def test_execution_replacement_holds_candidate_or_readiness_acceptance_drift(self):
+        _, inputs = self.execution_replacement_fixture()
+        changed = copy.deepcopy(inputs["inputs"])
+        changed["writerSecret"]["version"] = "6"
+        for drift in ({"reviewed_manifest_sha": "0" * 64}, {"inputs": changed}, {"ack_drill": False}):
+            with self.subTest(drift=drift), self.assertRaises(manifest.HandoffError):
+                execution_manifest.prepare_execution_replacement(**{**inputs, **drift})
+
+        acceptance = inputs["acceptance"]
+        for key, value in (("jobUid", "unrelated-job-uid"), ("jobGeneration", 3), ("executionCount", 3),
+                           ("jobGeneration", "2"), ("executionCount", "2"),
+                           ("execution", acceptance["execution"].rsplit("/", 1)[0] + "/" + manifest.REHEARSAL_JOB + "-other"),
+                           ("executionUid", "unrelated-execution-uid"), ("receiptSha256", "0" * 64),
+                           ("missionExecutionAuthorized", True)):
+            with self.subTest(key=key, value=value), self.assertRaises(manifest.HandoffError):
+                execution_manifest.prepare_execution_replacement(**{**inputs, "acceptance": {**acceptance, key: value}})
+        incomplete = {key: value for key, value in acceptance.items() if key != "receiptSha256"}
+        with self.assertRaises(manifest.HandoffError):
+            execution_manifest.prepare_execution_replacement(**{**inputs, "acceptance": incomplete})
+
+    def test_execution_replacement_holds_an_unreviewable_job_baseline(self):
+        _, inputs = self.execution_replacement_fixture()
+        before = inputs["before_job"]
+        for metadata in ({"resourceVersion": ""}, {"resourceVersion": " stale "},
+                         {"annotations": {"run.googleapis.com/binary-authorization-breakglass": "unexpected"}}):
+            with self.subTest(metadata=metadata), patch.dict(before["metadata"], metadata), self.assertRaises(manifest.HandoffError):
+                execution_manifest.prepare_execution_replacement(**inputs)
+
     def test_execution_preflight_cli_accepts_bare_and_wrapped_renderer_output(self):
         output, job, records = self.execution_preflight_fixture(ack_drill=True)
         # Secret Manager metadata can use either spelling for the same staging project.

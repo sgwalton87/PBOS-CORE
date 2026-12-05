@@ -2,18 +2,20 @@
 import argparse
 import copy
 import json
+import re
 from pathlib import Path
 
-from rehearsal_gate import (EPHEMERAL_CREDENTIAL_ENV, JOB, REHEARSAL_CONTROLLER_MODE, REHEARSAL_WRITER_BOT_ID,
-                            cloud_run_env_secret_version,
-                            cloud_run_secret_aliases, cloud_run_secret_version, controller_runtime_policy_sha, digest,
-                            execution_credential_versions, literal_env, read_review_export, require_rehearsal_execution_mode,
-                            require_broker_admin_reference, require_separate_rehearsal_secrets, reviewed_playbook_source,
+from rehearsal_gate import (EPHEMERAL_CREDENTIAL_ENV, HASH, JOB, REHEARSAL_CONTROLLER_MODE, REHEARSAL_WRITER_BOT_ID,
+                            cloud_run_env_secret_version, cloud_run_secret_aliases, cloud_run_secret_version,
+                            controller_runtime_policy_sha, digest, execution_credential_versions, literal_env,
+                            read_evidence_export, read_review_export, require_broker_admin_reference,
+                            require_rehearsal_execution_mode, require_separate_rehearsal_secrets, reviewed_playbook_source,
                             storage_bindings, verify_isolated_storage)
 from rehearsal_manifest import (ARGS, COMMAND, SECRET_ANNOTATION, SERVICE_ACCOUNT, indexed, job_template, numbered_secret,
                                 read_readiness_job, require_distinct_secret_version, require_separate_operator_key,
                                 reviewed_signed_args, secret_volume, signed_config_sha256, task_secret_names)
-from rehearsal_readiness import reviewed_readiness_workload
+from rehearsal_readiness import (require_reviewable_job_metadata, reviewed_readiness_workload, update_baseline,
+                                 verify_readiness_execution)
 from writer_handoff import HandoffError, require
 
 PROVIDER_MOUNT = "/var/run/secrets/mb03/provider"
@@ -120,6 +122,35 @@ def prepare_execution_manifest(readiness, reviewed_sha, signed, inputs, *, revie
     }}
 
 
+def prepare_execution_replacement(readiness, reviewed_readiness_sha, signed, inputs, *, reviewed_signed_sha,
+                                  ack_drill=False, reviewed_manifest_sha, before_job, execution, logs, controller_index,
+                                  acceptance):
+    """Bind a reproduced executable render to the current job and the accepted bindings run."""
+    output = prepare_execution_manifest(readiness, reviewed_readiness_sha, signed, inputs,
+                                        reviewed_signed_sha=reviewed_signed_sha, ack_drill=ack_drill)
+    manifest, render = output["manifest"], output["verification"]
+    require(isinstance(reviewed_manifest_sha, str) and re.fullmatch(HASH, reviewed_manifest_sha)
+            and render["manifestSha256"] == reviewed_manifest_sha,
+            "Executable rehearsal candidate differs from the independently reviewed manifest")
+    baseline = update_baseline(before_job)
+    require_reviewable_job_metadata(before_job["metadata"], readiness)
+    bindings = verify_readiness_execution(readiness, reviewed_readiness_sha, before_job, execution, logs, controller_index)
+    expected = {"jobUid": baseline["jobUid"], "jobGeneration": baseline["baselineGeneration"],
+                "executionCount": baseline["executionCount"], "execution": baseline["latestExecution"],
+                "executionUid": bindings["executionUid"], "receiptSha256": bindings["receiptSha256"]}
+    require(isinstance(acceptance, dict) and acceptance.keys() == expected.keys()
+            and all(type(acceptance[key]) is type(value) and acceptance[key] == value for key, value in expected.items()),
+            "Fresh staging evidence differs from the independently accepted bindings execution")
+
+    replacement = copy.deepcopy(manifest)
+    replacement["metadata"].update(namespace=before_job["metadata"]["namespace"], resourceVersion=baseline["resourceVersion"])
+    return {"replacement": replacement, "verification": {**render, **baseline,
+        "status": "REHEARSAL_EXECUTION_UPDATE_PREPARED", "reviewedBindings": expected,
+        "jobGenerationExpected": baseline["baselineGeneration"] + 1, "replacementSha256": digest(replacement),
+        "jobUpdateAuthorized": False, "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False,
+    }}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--readiness-job", type=Path, required=True)
@@ -130,11 +161,32 @@ def main():
                         help=f"JSON with writerBotId {REHEARSAL_WRITER_BOT_ID}, writerSecret, and vercelSecret. "
                              "Each secret has name and version.")
     parser.add_argument("--ack-drill", action="store_true")
+    parser.add_argument("--reviewed-execution-manifest-sha", help="Independently reviewed executable manifest digest")
+    parser.add_argument("--before-job-export", type=Path, help="Fresh staging Job export after the accepted bindings execution")
+    parser.add_argument("--bindings-execution-export", type=Path)
+    parser.add_argument("--bindings-stdout-export", type=Path)
+    parser.add_argument("--reviewed-bindings", type=Path, help="Local JSON with the independently accepted bindings receipt and identities")
+    parser.add_argument("--controller-index", type=Path, help="Reviewed OCI index when the bindings execution used its child image")
     args = parser.parse_args()
+    replacement_args = (args.reviewed_execution_manifest_sha, args.before_job_export, args.bindings_execution_export,
+                        args.bindings_stdout_export, args.reviewed_bindings)
+    prepare_replacement = any(value is not None for value in (*replacement_args, args.controller_index))
+    if prepare_replacement and not all(value is not None for value in replacement_args):
+        parser.error("Replacement review requires the executable digest, before-job, bindings execution and stdout exports, and reviewed bindings")
     try:
-        output = prepare_execution_manifest(read_readiness_job(args.readiness_job), args.reviewed_readiness_sha,
-            read_review_export(args.signed_job), read_review_export(args.inputs), reviewed_signed_sha=args.reviewed_signed_config_sha,
-            ack_drill=args.ack_drill)
+        readiness = read_readiness_job(args.readiness_job)
+        signed, inputs = read_review_export(args.signed_job), read_review_export(args.inputs)
+        if prepare_replacement:
+            index = read_evidence_export(args.controller_index, 1024 * 1024) if args.controller_index else None
+            output = prepare_execution_replacement(readiness, args.reviewed_readiness_sha, signed, inputs,
+                reviewed_signed_sha=args.reviewed_signed_config_sha, ack_drill=args.ack_drill,
+                reviewed_manifest_sha=args.reviewed_execution_manifest_sha,
+                before_job=read_review_export(args.before_job_export), execution=read_review_export(args.bindings_execution_export),
+                logs=read_review_export(args.bindings_stdout_export), controller_index=index,
+                acceptance=read_review_export(args.reviewed_bindings))
+        else:
+            output = prepare_execution_manifest(readiness, args.reviewed_readiness_sha, signed, inputs,
+                reviewed_signed_sha=args.reviewed_signed_config_sha, ack_drill=args.ack_drill)
         print(json.dumps(output, sort_keys=True))
     except HandoffError as error:
         parser.exit(1, f"Execution manifest held: {error}\n")
