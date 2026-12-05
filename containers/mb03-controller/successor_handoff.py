@@ -49,6 +49,10 @@ def checksum(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def approval_comment(plan_sha, generation=41):
+    return f"I approve the MB-03 staging generation-{generation} controller-only rollout for plan {plan_sha}."
+
+
 def checked_image(digest):
     require(isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest), "Exact controller digest required")
     return h.CONTROLLER.split("@")[0] + "@" + digest
@@ -231,18 +235,29 @@ def preview_rehearsal_image_transition(job, execution, candidate_core, candidate
 
 
 def reviewed_transition(preview, reviewed_sha, before, execution, index_bytes):
-    plan = preview["plan"]
+    require(isinstance(preview, dict), "Expected a reviewed transition preview")
+    preview_fields = {"status", "plan", "planSha256", "missionAuthorized"}
+    protected_fields = preview_fields | {"controllerAmd64Image", "requiredApprovalComment"}
+    fields = set(preview)
+    require(fields == preview_fields or fields == protected_fields, "Unexpected transition preview fields")
+    bare_preview = {key: preview[key] for key in preview_fields}
+    plan = bare_preview["plan"]
     schema = plan["schema"]
     require(schema in (TRANSITION_SCHEMA, TWO_IMAGE_TRANSITION_SCHEMA, REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA), "Unrecognized image transition plan")
     update_worker = schema == TWO_IMAGE_TRANSITION_SCHEMA
     image_digest = plan["candidateImage"].rsplit("@", 1)[-1]
     expected = preview_rehearsal_image_transition(before, execution, plan["candidateCore"], image_digest,
                                                   update_worker=update_worker)
-    require(reviewed_sha == expected["planSha256"] and checksum(preview) == checksum(expected),
+    require(reviewed_sha == expected["planSha256"] and checksum(bare_preview) == checksum(expected),
             "Image transition differs from the independently reviewed plan SHA-256")
     require(0 < len(index_bytes) <= 1024 * 1024, "Expected the local published controller OCI index")
     image = expected["plan"]["candidateImage"]
     amd64 = h.readiness["common"]["execution_image_from_index"](image, index_bytes)
+    if fields == protected_fields:
+        require(schema in (REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA)
+                and preview["controllerAmd64Image"] == amd64
+                and preview["requiredApprovalComment"] == approval_comment(reviewed_sha, plan["generation"]),
+                "Protected transition summary differs from the verified image or approval comment")
     return candidate_spec(before["spec"], image, update_worker), amd64
 
 

@@ -9,15 +9,12 @@ from pathlib import Path
 
 import successor_handoff as transition
 from rehearsal_gate import read_evidence_export
+from successor_handoff import approval_comment
 from writer_handoff import HandoffError, OWNER_ID, REPO, gh_json, require
 
 WORKFLOW = ".github/workflows/mb03-rollout-rehearsal-controller.yml"
 ENVIRONMENT = "pbos-genesis-staging"
 REVIEWER = 359396399
-
-
-def approval_comment(plan_sha, generation=41):
-    return f"I approve the MB-03 staging generation-{generation} controller-only rollout for plan {plan_sha}."
 
 
 def check_run_scope(run_id, core, reviewed_plan_sha=None, api=gh_json, generation=41):
