@@ -291,10 +291,35 @@ python3 -B containers/mb03-controller/successor_handoff.py \
    must both resolve to that UUID's GCS prefixes. Changing the UUID in the
    execution environment leaves the mounted paths on the previous attempt. The
    renderer produces a read-only configuration for `--verify-rehearsal-bindings`.
-   Keep the complete render output with its `verification.manifestSha256` for
-   review. Cloud Run needs the inner `manifest` Job object. When preparing the
-   provider input for an approved job update, extract that object into its own
-   file with `jq -e '.manifest' "$READINESS_RENDER_OUTPUT" > "$READINESS_JOB"`.
+   Keep the complete render output and set `REVIEWED_MANIFEST_SHA` to its
+   independently reviewed `verification.manifestSha256`. For the existing job,
+   set `BEFORE_REHEARSAL_JOB` to its current Cloud Run v1 export. Prepare the
+   replacement and its digest locally.
+
+   ```sh
+   python3 -B containers/mb03-controller/rehearsal_readiness.py \
+     --manifest "$READINESS_RENDER_OUTPUT" --reviewed-manifest-sha "$REVIEWED_MANIFEST_SHA" \
+     --before-job-export "$BEFORE_REHEARSAL_JOB" > "$READINESS_UPDATE_REVIEW"
+   jq -e '.replacement' "$READINESS_UPDATE_REVIEW" > "$READINESS_REPLACEMENT_JOB"
+   ```
+
+   Use that exact replacement body for a separately approved regional Cloud
+   Run v1 `replaceJob` request. The body carries the reviewed `resourceVersion`.
+   `gcloud run jobs replace` refreshes that value from the provider before
+   writing. If the reviewed version changes, produce and review a fresh update.
+   [Cloud Run v1 replaceJob](https://docs.cloud.google.com/run/docs/reference/rest/v1/namespaces.jobs/replaceJob) · [Google Cloud CLI implementation](https://github.com/google-cloud-sdk-unofficial/google-cloud-sdk/blob/master/lib/googlecloudsdk/command_lib/run/config_changes.py#L219-L241)
+
+   Before running the bindings check, verify the updated job export from the
+   provider. This checks the same job UID, one Ready generation advance, the
+   reviewed configuration, and unchanged execution history.
+   Compare `baselineBindingSha256` and `replacementSha256` in the result with
+   the values in `READINESS_UPDATE_REVIEW`.
+
+   ```sh
+   python3 -B containers/mb03-controller/rehearsal_readiness.py \
+     --manifest "$READINESS_RENDER_OUTPUT" --reviewed-manifest-sha "$REVIEWED_MANIFEST_SHA" \
+     --before-job-export "$BEFORE_REHEARSAL_JOB" --after-job-export "$AFTER_REHEARSAL_JOB"
+   ```
 
    After the readiness execution completes, set `READINESS_EXECUTION` to its full
    Cloud Run execution resource and verify it before seeking authorization for
@@ -342,9 +367,9 @@ before issuing credentials or signing.
 
 Set `writerSecret` and `vercelSecret` to objects with `name` and numbered
 `version` strings for their dedicated rehearsal credentials. The broker's admin
-and upstream secret versions are reserved for the broker configuration. The
-renderer takes only references and emits a manifest
-digest for review. It preserves the existing read-only mounts, fixture UUID,
+and upstream keys and Mission 001's writer and recovery approval are reserved
+for their respective workloads. The renderer takes only references and emits a
+manifest digest for review. It preserves the existing read-only mounts, fixture UUID,
 controller identity, and task policy, and fills in the execution-only bindings.
 
 ```sh

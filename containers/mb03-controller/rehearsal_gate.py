@@ -712,9 +712,12 @@ def cloud_run_env_secret_version(container, name, aliases):
 def execution_credential_versions(obj, container):
     aliases = cloud_run_secret_aliases(obj)
     versions = {name: cloud_run_env_secret_version(container, name, aliases) for name in EPHEMERAL_CREDENTIAL_ENV}
-    protected = {BROKER_ADMIN_SECRET, BROKER_UPSTREAM_SECRET}
-    require(all(resource.split("/")[-3] not in protected for resource in versions.values()),
+    secret_names = {resource.split("/")[-3] for resource in versions.values()}
+    require(secret_names.isdisjoint({BROKER_ADMIN_SECRET, BROKER_UPSTREAM_SECRET}),
             "Rehearsal execution credentials must be separate from protected broker secrets")
+    # The signed controller receives these secrets as per-execution overrides.
+    require(secret_names.isdisjoint({"mb03-staging-writer-grant", "mb03-mission-001-recovery-approval"}),
+            "Rehearsal execution credentials must be separate from protected Mission 001 custody secrets")
     require(len(set(versions.values())) == len(versions), "Rehearsal credentials share a Secret Manager version")
     return versions
 

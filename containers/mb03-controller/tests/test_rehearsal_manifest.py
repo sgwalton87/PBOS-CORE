@@ -180,7 +180,7 @@ class RehearsalManifestTests(unittest.TestCase):
             "run.googleapis.com/client-name": "gcloud", "run.googleapis.com/client-version": "bookkeeping"})
         self.assertEqual(prepare(signed)["verification"]["signedConfigSha256"], report["signedConfigSha256"])
 
-    def test_execution_candidate_refuses_broker_credentials_in_either_role(self):
+    def test_execution_candidate_refuses_protected_credentials_in_either_role(self):
         readiness = self.render()
         report = readiness["verification"]
         inputs = self.execution_inputs()
@@ -190,11 +190,19 @@ class RehearsalManifestTests(unittest.TestCase):
                 self.signed, values, reviewed_signed_sha=report["signedConfigSha256"])
 
         candidate = prepare(inputs)["manifest"]
+        protected_refs = (
+            ("mb03-model-upstream-api-key", "3", "broker"),
+            ("mb03-model-upstream-api-key", "14", "broker"),
+            ("mb03-model-broker-admin-credential", "1", "broker"),
+            ("mb03-model-broker-admin-credential", "14", "broker"),
+            ("mb03-staging-writer-grant", "11", "Mission 001 custody"),
+            ("mb03-staging-writer-grant", "14", "Mission 001 custody"),
+            ("mb03-mission-001-recovery-approval", "4", "Mission 001 custody"),
+            ("mb03-mission-001-recovery-approval", "14", "Mission 001 custody"),
+        )
         for field, env_name in (("writerSecret", "PBOS_REHEARSAL_WRITER_GRANT_JSON"),
                                 ("vercelSecret", "PBOS_VERCEL_SANDBOX_TOKEN")):
-            for secret, version in (("mb03-model-upstream-api-key", "3"), ("mb03-model-upstream-api-key", "14"),
-                                    ("mb03-model-broker-admin-credential", "1"),
-                                    ("mb03-model-broker-admin-credential", "14")):
+            for secret, version, family in protected_refs:
                 with self.subTest(field=field, secret=secret, version=version):
                     with self.assertRaises(manifest.HandoffError):
                         prepare({**inputs, field: {"name": secret, "version": version}})
@@ -205,7 +213,7 @@ class RehearsalManifestTests(unittest.TestCase):
                     ref["key"] = version
                     exported["metadata"]["annotations"] = {
                         manifest.SECRET_ANNOTATION: f"{ref['name']}:{manifest.STAGING_SECRETS}{secret}"}
-                    with self.assertRaisesRegex(manifest.HandoffError, "protected broker secrets"):
+                    with self.assertRaisesRegex(manifest.HandoffError, f"protected {family} secrets"):
                         execution_credential_versions(exported, container)
 
     def test_only_reviewed_signed_entrypoints_can_supply_a_rehearsal(self):
