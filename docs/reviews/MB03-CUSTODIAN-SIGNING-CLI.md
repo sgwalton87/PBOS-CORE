@@ -420,7 +420,7 @@ denials for creating and deleting the neighboring attempt's lock. The command
 exits nonzero for mismatches or inconclusive evidence.
 [Policy Troubleshooter](https://docs.cloud.google.com/policy-intelligence/docs/troubleshoot-access)
 
-Also inspect the live seed generation, state lock, and journal reservation
+Also inspect the live seed generation, state lock, journal reservation, and package destination
 from the custodian's authenticated staging session before issuing credentials
 or signing. Supply the exact generation from the reviewed seed record. For
 the lost-acknowledgment drill, use this command.
@@ -428,10 +428,14 @@ the lost-acknowledgment drill, use this command.
 ```sh
 python3 -B containers/mb03-controller/rehearsal_storage_access.py \
   --attempt-nonce d9ca1596-d6ec-4c70-b1be-de6f0861bdd6 \
-  --inspect-objects 1796413006994507
+  --inspect-before-signing 1796413006994507
 ```
 
-The command reads metadata for those three exact objects. It reports a present
+The command reads metadata for those four exact objects. If a package already exists,
+record its generation and reconcile custody before signing. A passing check is a
+point-in-time observation. Any separately authorized upload must use a create-only
+precondition (`ifGenerationMatch=0`). After packaging, `--inspect-objects` remains
+available for checking the seed, lock, and reservation. Both checks report a present
 lock or reservation, a missing or changed seed generation, and retention or
 holds that could stop replacement or lock removal. A denial or ambiguous
 response leaves absence unverified. Use the final rehearsal's own UUID and

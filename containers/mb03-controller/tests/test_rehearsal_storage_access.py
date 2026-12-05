@@ -407,6 +407,40 @@ class RehearsalObjectStateTest(unittest.TestCase):
         self.assertEqual(inspect.call_args.kwargs["read_object"].keywords, {"token": "test-token"})
         self.assertEqual(json.loads(display.call_args.args[0]), {"objectsMatchReview": False})
 
+    def test_before_signing_requires_an_empty_package_destination(self):
+        def inspect():
+            return access.inspect_object_state(self.plan, REVIEWED_GENERATION, before_signing=True,
+                                               read=self.bucket_reader, read_object=self.object_reader)
+        for package in (None, self.object_metadata(DATA, PACKAGE)):
+            with self.subTest(package=package), patch.dict(self.objects, {(DATA, PACKAGE): package}):
+                result = inspect()
+                self.assertEqual(result["packagePresent"], package is not None)
+                self.assertEqual(result["packageGeneration"], REVIEWED_GENERATION if package else None)
+                if package:
+                    self.assertBlocked(result, "package already exists")
+                else:
+                    self.assertTrue(result["objectsMatchReview"])
+                self.assertFalse(result["missionExecutionAuthorized"])
+                self.assertFalse(result["rehearsalExecutionAuthorized"])
+        with patch.dict(self.objects, {(DATA, PACKAGE): access.HandoffError("HTTP 403")}), self.assertRaisesRegex(access.HandoffError, "HTTP 403"):
+            inspect()
+
+    def test_cli_before_signing_checks_package_and_exits_nonzero_if_occupied(self):
+        args = ["tool", "--attempt-nonce", ATTEMPT, "--inspect-before-signing", REVIEWED_GENERATION]
+        with patch.object(sys, "argv", args), patch("builtins.print"), patch.object(access, "preflight_access_token", return_value="fixture"), \
+                patch.object(access, "inspect_object_state", return_value={"objectsMatchReview": False}) as inspect:
+            self.assertEqual(access.main(), 1)
+        self.assertTrue(inspect.call_args.kwargs["before_signing"])
+
+    def test_successful_http_response_requires_a_metadata_object(self):
+        for body in (b"null", b"[]", b"false"):
+            with self.subTest(body=body), patch.object(access.http.client, "HTTPSConnection") as connect, \
+                    self.assertRaisesRegex(access.HandoffError, "Expected Cloud Storage metadata object"):
+                response = connect.return_value.getresponse.return_value
+                response.status = 200
+                response.read.return_value = body
+                access.read_object_metadata(DATA, LOCK, token="fixture-token")
+
     def test_http_reads_only_exact_object_metadata_and_confirms_specific_absence(self):
         not_found = {"error": {"code": 404, "message": f"No such object: {DATA}/{LOCK}"}}
         for key, code, body, expected in ((STATE, 200, self.seed, self.seed), (LOCK, 404, not_found, None)):
