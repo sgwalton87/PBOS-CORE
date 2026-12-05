@@ -100,7 +100,7 @@ class RehearsalManifestTests(unittest.TestCase):
         for ack in (False, True):
             with self.subTest(ack=ack):
                 output = execution_manifest.prepare_execution_manifest(readiness, reviewed_sha, self.signed,
-                    self.execution_inputs(), ack_drill=ack)
+                    self.execution_inputs(), reviewed_signed_sha=baseline["verification"]["signedConfigSha256"], ack_drill=ack)
                 proposed, report = output["manifest"], output["verification"]
                 candidate = task(proposed)
                 container, = candidate["containers"]
@@ -130,24 +130,62 @@ class RehearsalManifestTests(unittest.TestCase):
         for id_type, identifier in (("GitHub App", 6065703), ("installation", 189184418)):
             with self.subTest(id_type=id_type), self.assertRaisesRegex(manifest.HandoffError, "GitHub bot user ID"):
                 execution_manifest.prepare_execution_manifest(readiness, reviewed_sha, self.signed,
-                    {**self.execution_inputs(), "writerBotId": identifier})
+                    {**self.execution_inputs(), "writerBotId": identifier}, reviewed_signed_sha=baseline["verification"]["signedConfigSha256"])
 
     def test_execution_candidate_holds_on_drift_or_reused_credentials(self):
         baseline = manifest.render_rehearsal_job_manifest(self.signed, self.seed_receipt, self.seed_state, self.render_inputs)
         readiness, reviewed_sha = baseline["manifest"], baseline["verification"]["manifestSha256"]
         inputs = self.execution_inputs()
+        config_sha = baseline["verification"]["signedConfigSha256"]
         with self.assertRaisesRegex(manifest.HandoffError, "independently reviewed digest"):
-            execution_manifest.prepare_execution_manifest(readiness, "0" * 64, self.signed, inputs)
+            execution_manifest.prepare_execution_manifest(readiness, "0" * 64, self.signed, inputs, reviewed_signed_sha=config_sha)
         changed_signed = copy.deepcopy(self.signed)
         task(changed_signed)["timeoutSeconds"] = "1"
         with self.assertRaisesRegex(manifest.HandoffError, "workload policy differ"):
-            execution_manifest.prepare_execution_manifest(readiness, reviewed_sha, changed_signed, inputs)
+            execution_manifest.prepare_execution_manifest(readiness, reviewed_sha, changed_signed, inputs, reviewed_signed_sha=config_sha)
         for changes in ({"writerBotId": True}, {"vercelSecret": inputs["writerSecret"]},
                         {"writerSecret": {"name": "mb03-checkpoint-key", "version": "5"}},
                         {"writerSecret": {"name": "mb03-rehearsal-neon", "version": "5"}},
                         {"vercelSecret": {"name": "fixture-rehearsal-vercel", "version": "latest"}}):
             with self.subTest(changes=changes), self.assertRaises(manifest.HandoffError):
-                execution_manifest.prepare_execution_manifest(readiness, reviewed_sha, self.signed, {**inputs, **changes})
+                execution_manifest.prepare_execution_manifest(readiness, reviewed_sha, self.signed, {**inputs, **changes}, reviewed_signed_sha=config_sha)
+
+    def test_execution_refuses_changed_signed_configuration_after_readiness_review(self):
+        readiness = self.render()
+        report = readiness["verification"]
+
+        def prepare(signed):
+            return execution_manifest.prepare_execution_manifest(readiness["manifest"], report["manifestSha256"],
+                signed, self.execution_inputs(), reviewed_signed_sha=report["signedConfigSha256"])
+
+        for field in ("PBOS_WORKER_MODEL", "PBOS_VERCEL_SANDBOX_PROJECT_ID", "PBOS_PPS_MANIFEST_SHA256"):
+            signed = copy.deepcopy(self.signed)
+            set_env(task(signed)["containers"][0], field, "changed-after-review")
+            with self.subTest(field=field), self.assertRaisesRegex(manifest.HandoffError, "since readiness review"):
+                prepare(signed)
+        signed = copy.deepcopy(self.signed)
+        task(signed)["containers"][0]["args"].append("--extra")
+        with self.assertRaisesRegex(manifest.HandoffError, "controller arguments"):
+            prepare(signed)
+        signed = copy.deepcopy(self.signed)
+        signed["metadata"].setdefault("annotations", {})[manifest.SECRET_ANNOTATION] = (
+            "mb03-checkpoint-key:" + manifest.STAGING_SECRETS + "different-secret")
+        self.assertEqual(manifest.digest(signed["spec"]), report["signedSpecSha256"])
+        with self.assertRaisesRegex(manifest.HandoffError, "since readiness review"):
+            prepare(signed)
+        signed = copy.deepcopy(self.signed)
+        signed["metadata"]["resourceVersion"] = "new-provider-metadata"
+        self.assertEqual(prepare(signed)["verification"]["signedConfigSha256"], report["signedConfigSha256"])
+
+    def test_only_reviewed_signed_entrypoints_can_supply_a_rehearsal(self):
+        container = task(self.signed)["containers"][0]
+        for args in (manifest.ARGS, [*manifest.ARGS, "--recover-plan-ready"]):
+            container["args"] = args
+            self.assertEqual(self.verify()["signedConfigSha256"], manifest.digest(self.signed["spec"]))
+        for args in ([*manifest.ARGS, "--verify-bindings"], [*manifest.ARGS, "--extra", "--recover-plan-ready"]):
+            container["args"] = args
+            with self.subTest(args=args), self.assertRaisesRegex(manifest.HandoffError, "entrypoint"):
+                self.verify()
 
     def operator_version_metadata(self):
         ref = self.render_inputs["operatorSecret"]
@@ -408,6 +446,7 @@ class RehearsalManifestTests(unittest.TestCase):
             "status": "REHEARSAL_READINESS_MANIFEST_VERIFIED", "job": manifest.REHEARSAL_JOB,
             "attemptNonce": ATTEMPT, "controllerImage": manifest.h.CONTROLLER + "e" * 64,
             "workerImage": manifest.REHEARSAL_WORKER_IMAGE, "signedSpecSha256": manifest.digest(self.signed["spec"]),
+            "signedConfigSha256": manifest.digest(self.signed["spec"]),
             "manifestSha256": manifest.digest(original), "seedStateSha256": self.seed_receipt["stateSha256"],
             "neonDatabase": "pbos_runner", "neonRole": manifest.REHEARSAL_ROLE,
             "rehearsalExecutionAuthorized": False,

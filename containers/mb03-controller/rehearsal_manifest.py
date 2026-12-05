@@ -227,6 +227,19 @@ def verify_operator_key_review(evidence, resource, fingerprint):
     return {"operatorKeyReviewSha256": reviewed_sha, "operatorSecretVersion": resource, "operatorPublicKeySha256": fingerprint}
 
 
+def signed_config_sha256(job):
+    # Cloud Run also resolves aliases from job metadata, outside the hashed spec.
+    aliases = cloud_run_secret_aliases(job)
+    if aliases:
+        return digest({"spec": job["spec"], "secretAliases": aliases})
+    return digest(job["spec"])
+
+
+def reviewed_signed_args(args):
+    # The source template omits the mode. The deployed recovery job sets it explicitly.
+    return args in (ARGS, [*ARGS, "--recover-plan-ready"])
+
+
 def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state, *, operator_key_review=None):
     """Validate a local manifest without accessing credentials or preparing an execution."""
     signed_template, rehearsal_template = job_template(signed, JOB), job_template(proposed, REHEARSAL_JOB)
@@ -244,7 +257,7 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state, *,
             "Rehearsal readiness requires one task, parallelism one, and zero retries")
     require(production["serviceAccountName"] == rehearsal["serviceAccountName"] == SERVICE_ACCOUNT
             and signed_container["command"] == container["command"] == COMMAND
-            and signed_container["args"][:2] == ARGS and container["args"] == [*ARGS, "--verify-rehearsal-bindings"],
+            and reviewed_signed_args(signed_container["args"]) and container["args"] == [*ARGS, "--verify-rehearsal-bindings"],
             "Rehearsal readiness must use the signed controller identity and the read-only entrypoint")
     image = signed_container["image"]
     require(re.fullmatch(re.escape(h.CONTROLLER) + HASH, image) and image == container["image"]
@@ -360,7 +373,8 @@ def verify_rehearsal_job_manifest(signed, proposed, seed_receipt, seed_state, *,
     inspect_seed_admission(seed_state, attempt, authority, state_sha)
     return {"status": MANIFEST_VERIFIED_STATUS, "job": REHEARSAL_JOB, "attemptNonce": attempt,
             "controllerImage": image, "workerImage": REHEARSAL_WORKER_IMAGE, "bindings": observed_storage,
-            "signedSpecSha256": digest(signed["spec"]), "manifestSha256": digest(proposed), "seedStateSha256": state_sha,
+            "signedSpecSha256": digest(signed["spec"]), "signedConfigSha256": signed_config_sha256(signed),
+            "manifestSha256": digest(proposed), "seedStateSha256": state_sha,
             **neon_binding, **key_review, "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False}
 
 
