@@ -30,7 +30,7 @@ class RehearsalGateTest(unittest.TestCase):
             "seedStateSha256": "a" * 64,
             "expiresAt": "2026-12-04T00:00:00Z", "checks": {
                 name: {"execution": run, "evidenceSha256": "b" * 64} for name in gate.CHECKS},
-            "draftNumber": 1, "writerBotId": 123, "draftHead": "a" * 40, "checkoutSha": "a" * 40, "draftCount": 1, "changedFileCount": 1,
+            "draftNumber": 1, "writerBotId": gate.REHEARSAL_WRITER_BOT_ID, "draftHead": "a" * 40, "checkoutSha": "a" * 40, "draftCount": 1, "changedFileCount": 1,
             "lostAcknowledgmentEvidenceSha256": "b" * 64, "differences": [], "plannedDeployment": self.pins}
         contract = dict.fromkeys(gate.PATH_PINS, "fixture")
         contract.update(self.worker["pins"])
@@ -90,7 +90,7 @@ class RehearsalGateTest(unittest.TestCase):
         worker_id = "vercel-pbos-canary-01"
         binding = self.worker["archive"]["value"]["binding"]
         archive = json.dumps(self.worker["archive"], sort_keys=True, separators=(",", ":")).encode()
-        result.update(writerBotId=123, draft={"url": f"https://github.com/{gate.FIXTURE_REPO}/pull/1", "number": 1,
+        result.update(writerBotId=gate.REHEARSAL_WRITER_BOT_ID, draft={"url": f"https://github.com/{gate.FIXTURE_REPO}/pull/1", "number": 1,
                       "headSha": receipt["draftHead"], "baseSha": gate.FIXTURE_BASE, "branch": gate.FIXTURE_BRANCH, "fileOperation": "modified"},
                       schema="pbos.mb03.disposable-rehearsal-result.v1", status="REHEARSAL_DRAFT_PUBLISHED",
                       stopReason="INDEPENDENT_VERIFICATION_REQUIRED", missionExecutionAuthorized=False, certificationGranted=False,
@@ -100,7 +100,7 @@ class RehearsalGateTest(unittest.TestCase):
             ("PBOS_MISSION_EXECUTION_APPROVED", "false"), ("PBOS_REHEARSAL_EXECUTION_APPROVED", "true"),
             ("PBOS_REHEARSAL_STORAGE_ID", result["attemptNonce"]), ("PBOS_PLAYBOOK_SOURCE_SHA", source),
             ("PBOS_REHEARSAL_STATE_SHA256", receipt["seedStateSha256"]),
-            ("PBOS_WORKER_ID", worker_id), ("PBOS_PROVIDER_AUTHORITY_ID", binding["authorityId"]), ("PBOS_REHEARSAL_WRITER_BOT_ID", "123"))]
+            ("PBOS_WORKER_ID", worker_id), ("PBOS_PROVIDER_AUTHORITY_ID", binding["authorityId"]), ("PBOS_REHEARSAL_WRITER_BOT_ID", str(gate.REHEARSAL_WRITER_BOT_ID)))]
         env.extend({"name": gate.CONTROLLER_ENV_PINS[k], "value": v} for k, v in self.worker["pins"].items())
         env.append({"name": "PBOS_PROVIDER_PUBLIC_KEY_SHA256", "value": self.worker["providerPublicKeySha256"]})
         env.append({"name": "PBOS_PROVIDER_ID", "value": self.worker["providerId"]})
@@ -236,6 +236,18 @@ class RehearsalGateTest(unittest.TestCase):
         with self.assertRaisesRegex(gate.HandoffError, "acknowledgment"):
             self.verify(self.receipt)
 
+    def test_consistent_unreviewed_writer_cannot_attest_publication(self):
+        result, execution, archive, logs, revision = self.broker_exports()
+        container, = execution["spec"]["template"]["spec"]["containers"]
+        writer_env, = [entry for entry in container["env"] if entry["name"] == "PBOS_REHEARSAL_WRITER_BOT_ID"]
+        for wrong_id in (6065703, 189184418, gate.REHEARSAL_WRITER_BOT_ID + 1):
+            with self.subTest(wrong_id=wrong_id), patch.dict(result, writerBotId=wrong_id), patch.dict(writer_env, value=str(wrong_id)):
+                with self.assertRaisesRegex(gate.HandoffError, "writer"):
+                    gate.prepare_broker_stream_proof(result, execution, archive, logs, revision)
+                with self.assertRaisesRegex(gate.HandoffError, "publication identity"):
+                    gate.read_fixture_draft(self.receipt["execution"], "b" * 64, wrong_id,
+                                            lambda *_: self.fail("Unexpected GitHub request"))
+
     def test_controller_publication_and_executed_bot_must_match_the_reviewed_draft(self):
         result, execution, archive, logs, revision = self.broker_exports()
         for changes in ({"url": "https://github.com/sgwalton87/playbook-platform/pull/1"}, {"number": True},
@@ -256,7 +268,7 @@ class RehearsalGateTest(unittest.TestCase):
                 self.verify(self.receipt)
         with patch.dict(result["draft"], creationAcknowledgment="RECOVERED_BY_READ_BACK"):
             proof = gate.prepare_broker_stream_proof(result, execution, archive, logs, revision)
-            self.assertEqual(proof["publication"], {"writerBotId": 123, "draftNumber": 1, "draftHead": self.receipt["draftHead"]})
+            self.assertEqual(proof["publication"], {"writerBotId": gate.REHEARSAL_WRITER_BOT_ID, "draftNumber": 1, "draftHead": self.receipt["draftHead"]})
 
     def test_derive_actual_dispatch_arguments_for_each_custodian(self):
         args = ["./node_modules/.bin/tsx", "pbos/tools/mb03-protected-playbook-codex.ts", "--recover-plan-ready"]
@@ -787,11 +799,11 @@ class RehearsalGateTest(unittest.TestCase):
         receipt = copy.deepcopy(self.receipt)
         receipt["observedContract"]["repositoryId"] = str(gate.FIXTURE_ID)
         receipt["missionContract"]["repositoryId"] = "1273877600"
-        receipt.update(ciRunId=10, draftNumber=1, writerBotId=123, ciRunAttempt=1,
+        receipt.update(ciRunId=10, draftNumber=1, writerBotId=gate.REHEARSAL_WRITER_BOT_ID, ciRunAttempt=1,
                        executionStartedAt="2026-12-02T23:55:00Z")
         repo = {"id": gate.FIXTURE_ID, "full_name": gate.FIXTURE_REPO, "private": True, "default_branch": "main"}
         head, branch = receipt["draftHead"], "pbos/mission-MB03-MISSION-001"
-        pr = {"number": 1, "user": {"id": 123, "type": "Bot"},
+        pr = {"number": 1, "user": {"id": gate.REHEARSAL_WRITER_BOT_ID, "type": "Bot"},
               "body": f"Disposable rehearsal execution {receipt['execution']}\nWorker evidence SHA-256 " +
                       receipt["checks"]["workerEdit"]["evidenceSha256"],
               "draft": True, "state": "open", "head": {"repo": repo, "sha": head, "ref": branch},
@@ -833,7 +845,7 @@ class RehearsalGateTest(unittest.TestCase):
         github[drill_query] = [drill_pr]
         github[f"{root}/git/ref/heads/{gate.DRILL_BRANCH}"] = dict(head_ref, ref="refs/heads/" + gate.DRILL_BRANCH)
         def read_drill():
-            return gate.read_fixture_draft(drill["execution"], drill["workerEvidenceSha256"], 123,
+            return gate.read_fixture_draft(drill["execution"], drill["workerEvidenceSha256"], gate.REHEARSAL_WRITER_BOT_ID,
                                            github.__getitem__, ack_drill=True)
         self.assertEqual(read_drill(), (2, head))
         with patch.dict(github, {drill_query: [drill_pr, drill_pr]}), self.assertRaisesRegex(gate.HandoffError, "exactly one"):
@@ -871,7 +883,7 @@ class RehearsalGateTest(unittest.TestCase):
             with self.subTest(chronology=key), self.assertRaisesRegex(gate.HandoffError, "rehearsal receipt window"):
                 gate.verify_github(receipt, (github | {key: value}).__getitem__)
 
-        identity = (receipt["execution"], receipt["checks"]["workerEdit"]["evidenceSha256"], 123)
+        identity = (receipt["execution"], receipt["checks"]["workerEdit"]["evidenceSha256"], gate.REHEARSAL_WRITER_BOT_ID)
         located = gate.inspect_fixture_ci(*identity, github.__getitem__)
         self.assertEqual((located["status"], located["draftHead"], located["ciRunId"]), ("CI_RUN_LOCATED", head, 10))
         numeric_resource = receipt["execution"].replace(
@@ -929,17 +941,17 @@ class RehearsalGateTest(unittest.TestCase):
         api = Mock(side_effect=[{"id": gate.FIXTURE_ID, "full_name": gate.FIXTURE_REPO, "private": True, "default_branch": "main"}, []])
         signed = "projects/pbos-genesis-staging/locations/us-west1/jobs/" + gate.JOB + "/executions/" + gate.JOB + "-abc"
         with self.assertRaisesRegex(gate.HandoffError, "execution mismatch"):
-            gate.inspect_fixture_ci(signed, "b" * 64, 123, api)
+            gate.inspect_fixture_ci(signed, "b" * 64, gate.REHEARSAL_WRITER_BOT_ID, api)
         api.assert_not_called()
         with self.assertRaisesRegex(gate.HandoffError, "exactly one"):
-            gate.inspect_fixture_ci(self.receipt["execution"], "b" * 64, 123, api)
+            gate.inspect_fixture_ci(self.receipt["execution"], "b" * 64, gate.REHEARSAL_WRITER_BOT_ID, api)
         self.assertEqual(api.call_count, 2)
 
     def test_readiness_execution_is_rejected_before_github_discovery(self):
         resource = self.receipt["execution"].replace("playbook-rehearsal", "playbook-readiness")
         api = Mock()
         with self.assertRaisesRegex(gate.HandoffError, "execution mismatch"):
-            gate.inspect_fixture_ci(resource, "b" * 64, 123, api)
+            gate.inspect_fixture_ci(resource, "b" * 64, gate.REHEARSAL_WRITER_BOT_ID, api)
         api.assert_not_called()
 
     def test_withdrawn_review_after_provider_readback_blocks_signature(self):
@@ -1098,7 +1110,7 @@ class RehearsalGateTest(unittest.TestCase):
         source = "b2c2259d67f30ca068f32cd1889542991f294e42"
         receipt["plannedDeployment"]["playbookSource"] = source
         source_env = {"name": "PBOS_PLAYBOOK_SOURCE_SHA", "value": source}
-        container["env"].append({"name": "PBOS_REHEARSAL_WRITER_BOT_ID", "value": "123"})
+        container["env"].append({"name": "PBOS_REHEARSAL_WRITER_BOT_ID", "value": str(gate.REHEARSAL_WRITER_BOT_ID)})
         container["env"].append({"name": "PBOS_PROVIDER_AUTHORITY_ID", "value": "reviewed-authority"})
         container["env"].extend([{"name": "PBOS_PROVIDER_PUBLIC_KEY_SHA256", "value": self.worker["providerPublicKeySha256"]},
                                  {"name": "PBOS_PROVIDER_ID", "value": self.worker["providerId"]},
