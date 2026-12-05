@@ -5,9 +5,12 @@ from datetime import datetime, timezone
 from functools import partial
 import http.client
 import json
+import os
 from pathlib import Path
 import re
+import ssl
 import subprocess
+import sys
 from urllib.parse import quote
 
 from rehearsal_gate import (ATTEMPT_ID, JOB, PROJECT, REHEARSAL_JOB, STAGING_PROJECT_NUMBER,
@@ -35,6 +38,10 @@ def state_object_name(routes):
     return routes["statePrefix"] + "/genesis-state.json"
 
 
+def package_object_name(routes):
+    return routes["statePrefix"] + "/mission.json"
+
+
 def journal_object_name(attempt):
     return "pbos-dispatch/rehearsals/" + attempt
 
@@ -56,7 +63,7 @@ def storage_access_plan(attempt, sibling=None):
             "Expected separate mission, rehearsal, and journal buckets")
     state = state_object_name(routes)
     lock = state + ".lock"
-    package = routes["statePrefix"] + "/mission.json"
+    package = package_object_name(routes)
     evidence_prefix = routes["evidencePrefix"] + "/"
     evidence = evidence_prefix + "0" * 64
     reservation = journal_object_name(attempt)
@@ -206,6 +213,7 @@ def read_object_metadata(bucket, key, *, token):
         data = response.read(65537)
         require(len(data) <= 65536, "Cloud Storage metadata response is too large")
         record = parse_evidence_json(data)
+        require(isinstance(record, dict), f"Expected Cloud Storage metadata object for {key}")
         if response.status == 200:
             return record
         error = record.get("error", {})
@@ -234,7 +242,7 @@ def metadata_flag(record, field):
     return value
 
 
-def inspect_object_state(plan, expected_generation, *, read=read_gcloud, read_object):
+def inspect_object_state(plan, expected_generation, *, read=read_gcloud, read_object, before_signing=False):
     """Check observed storage state separately from the runtime service account's IAM."""
     require(valid_generation(expected_generation), "Expected the reviewed state generation")
     expected_generation = str(expected_generation)
@@ -268,6 +276,13 @@ def inspect_object_state(plan, expected_generation, *, read=read_gcloud, read_ob
         blockers.append("The rehearsal state lock already exists")
     if reservation is not None:
         blockers.append("The rehearsal journal reservation already exists")
+    package_evidence = {}
+    if before_signing:
+        package = checked_object_metadata(data, package_object_name(routes), read_object)
+        package_evidence = {"packagePresent": package is not None,
+                            "packageGeneration": str(package["generation"]) if package is not None else None}
+        if package is not None:
+            blockers.append("The rehearsal package already exists. Reconcile its generation before signing")
     checked_at = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
     if state is not None:
         if metadata_flag(state, "eventBasedHold") or metadata_flag(state, "temporaryHold"):
@@ -281,7 +296,7 @@ def inspect_object_state(plan, expected_generation, *, read=read_gcloud, read_ob
             "dataBucket": data, "journalBucket": journal, "stateGeneration": generation,
             "expectedStateGeneration": expected_generation, "lockPresent": lock is not None,
             "journalReservationPresent": reservation is not None, "dataVersioningEnabled": versioning,
-            "objectsMatchReview": not blockers, "blockers": blockers,
+            **package_evidence, "objectsMatchReview": not blockers, "blockers": blockers,
             "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False}
 
 
@@ -293,6 +308,8 @@ def main():
     mode.add_argument("--inspect", action="store_true", help="Read bucket metadata and IAM Troubleshooter with gcloud")
     mode.add_argument("--inspect-objects", metavar="STATE_GENERATION",
                       help="Check the reviewed live state generation, lock and reservation with the local staging account")
+    mode.add_argument("--inspect-before-signing", metavar="STATE_GENERATION",
+                      help="Check the seed, lock, reservation and empty rehearsal package destination")
     mode.add_argument("--data-policy", type=Path, help="Version-3 API policy snapshot for the rehearsal data bucket")
     parser.add_argument("--journal-policy", type=Path, help="Version-3 API policy snapshot for the rehearsal journal bucket")
     args = parser.parse_args()
@@ -304,10 +321,18 @@ def main():
         if args.inspect:
             result = inspect_storage_access(result)
             passed = result["matchesExpected"]
-        elif args.inspect_objects is not None:
-            require(valid_generation(args.inspect_objects), "Expected the reviewed state generation")
+        elif args.inspect_objects is not None or args.inspect_before_signing is not None:
+            before_signing = args.inspect_before_signing is not None
+            generation = args.inspect_before_signing if before_signing else args.inspect_objects
+            require(valid_generation(generation), "Expected the reviewed state generation")
+            # Some macOS Python installations have no default CA file. Use the
+            # system bundle in that case, preserving explicit custodian trust settings.
+            if (sys.platform == "darwin" and not ssl.get_default_verify_paths().cafile
+                    and "SSL_CERT_FILE" not in os.environ and "SSL_CERT_DIR" not in os.environ
+                    and Path("/etc/ssl/cert.pem").is_file()):
+                os.environ["SSL_CERT_FILE"] = "/etc/ssl/cert.pem"
             read_object = partial(read_object_metadata, token=preflight_access_token())
-            result = inspect_object_state(result, args.inspect_objects, read_object=read_object)
+            result = inspect_object_state(result, generation, read_object=read_object, before_signing=before_signing)
             passed = result["objectsMatchReview"]
         elif args.data_policy:
             result = prepare_bucket_policies(result, read_review_export(args.data_policy), read_review_export(args.journal_policy))
