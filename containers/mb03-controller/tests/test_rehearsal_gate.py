@@ -533,11 +533,25 @@ class RehearsalGateTest(unittest.TestCase):
         with self.assertRaisesRegex(gate.HandoffError, "retirement proof"):
             self.verify(altered)
 
+    def test_secret_version_retirement_normalizes_only_the_preparation_input(self):
+        result, execution, _, _, _ = self.broker_exports()
+        resource = result["execution"]
+        numeric = resource.replace(f"projects/{gate.PROJECT}/", f"projects/{gate.STAGING_PROJECT_NUMBER}/", 1)
+        proof = gate.prepare_secret_version_retirement(numeric, result["attemptNonce"], execution, self.secret_exports())
+        self.assertEqual(proof, self.receipt["secretVersionRetirementProof"])
+        self.verify(dict(self.receipt, secretVersionRetirementProof=proof,
+                         secretVersionRetirementProofSha256=gate.digest(proof)))
+        noncanonical = dict(proof, execution=numeric)
+        with self.assertRaisesRegex(gate.HandoffError, "retirement proof"):
+            self.verify(dict(self.receipt, secretVersionRetirementProof=noncanonical,
+                             secretVersionRetirementProofSha256=gate.digest(noncanonical)))
+
     def test_secret_version_retirement_cli_prepares_proof_without_claiming_token_revocation(self):
         result, execution, _, _, _ = self.broker_exports()
+        resource = result["execution"].replace(f"projects/{gate.PROJECT}/", f"projects/{gate.STAGING_PROJECT_NUMBER}/", 1)
         with tempfile.TemporaryDirectory() as temp:
             args = [sys.executable, str(Path(gate.__file__)), "verify-secret-version-retirement",
-                    "--execution", result["execution"], "--attempt-nonce", result["attemptNonce"]]
+                    "--execution", resource, "--attempt-nonce", result["attemptNonce"]]
             for name, content in (("execution-export", execution), ("secret-version-exports", self.secret_exports())):
                 path = Path(temp) / (name + ".json")
                 path.write_text(json.dumps(content), encoding="utf-8")

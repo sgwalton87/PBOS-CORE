@@ -332,22 +332,44 @@ Run the same command with the final rehearsal's own readiness manifest and
 credential references, omitting `--ack-drill`. Review the complete output and
 use the inner `manifest` object for a separately approved staging update.
 
-For the drill, both the preview and the package builder take `--ack-drill`:
+Once the drill is ready for your signature, work in the custodian's interactive
+terminal on the Mac. Use canonical paths for the dedicated rehearsal key files
+and local approval files. Keep the preview and key files owned by the custodian
+with no group or other access. Set `REHEARSAL_APPROVAL_PREVIEW` and
+`SIGNED_DRILL_APPROVAL` to fresh paths and set `REHEARSAL_PRIVATE_PEM` to the
+private PEM on the unlocked encrypted custody volume.
+
+```sh
+umask 077
+./node_modules/.bin/tsx pbos/tools/mb03-mission-package.ts \
+  --preview-disposable-rehearsal "$REHEARSAL_PUBLIC_PEM" "$DRILL_UUID" \
+  "$WRITER_BOT_ID" "$TEST_OPERATOR_ID" --ack-drill > "$REHEARSAL_APPROVAL_PREVIEW"
+
+./node_modules/.bin/tsx pbos/tools/mb03-sign-rehearsal.ts \
+  "$REHEARSAL_APPROVAL_PREVIEW" "$REHEARSAL_PUBLIC_PEM" "$REHEARSAL_PRIVATE_PEM" \
+  "$SIGNED_DRILL_APPROVAL" --ack-drill
+```
+
+The signer displays the reviewed scope and fingerprint. Compare the fingerprint
+with the staged rehearsal public key review, check the mode and UUID, then enter
+the displayed phrase. At the hidden prompt, enter the PEM's passphrase if the
+PEM is encrypted, or press Return if the custody volume protects the PEM.
+The signer verifies the envelope and creates the new approval file with mode `0600`.
+Use that file and the checked-in reviewed preimage to build the package within
+the same approval window. The packager checks the preimage against its pinned
+SHA-256.
 
 ```sh
 ./node_modules/.bin/tsx pbos/tools/mb03-mission-package.ts \
-  --preview-disposable-rehearsal "$REHEARSAL_PUBLIC_PEM" "$DRILL_UUID" \
-  "$WRITER_BOT_ID" "$TEST_OPERATOR_ID" --ack-drill
-
-./node_modules/.bin/tsx pbos/tools/mb03-mission-package.ts \
-  --disposable-rehearsal "$SIGNED_DRILL_APPROVAL" "$REVIEWED_PREIMAGE" \
+  --disposable-rehearsal "$SIGNED_DRILL_APPROVAL" \
+  pbos/production-runtime/tests/fixtures/mission-001-reviewed-input.md \
   "$DRILL_PACKAGE" "$REHEARSAL_PUBLIC_PEM" "$DRILL_UUID" "$WRITER_BOT_ID" --ack-drill
 ```
 
 Set `PBOS_REHEARSAL_DRAFT_ACK_DRILL=withhold-one-create-response` only in that
 drill's approved live configuration. For the final rehearsal, use its own UUID,
-signed approval, and package. Omit `--ack-drill` from both commands and leave the
-drill environment field unset.
+preview, signed approval, and package. Omit `--ack-drill` from all three commands
+and leave the drill environment field unset.
 
 ### Review access to the drill's storage
 
