@@ -14,8 +14,7 @@ from rehearsal_gate import (ATTEMPT_ID, CLEAN_REHEARSAL_DATABASE, CONTROLLER_ENV
                             controller_runtime_policy_sha, cloud_run_secret_aliases, cloud_run_secret_version, controller_storage_routes, digest, literal_env,
                             parse_evidence_json, public_key_fingerprint, read_evidence_export, read_review_export, rehearsal_neon_binding, reviewed_playbook_source, storage_bindings,
                             staging_secret_version, verify_isolated_storage, verify_write_routes)
-from rehearsal_controller_rollout import approval_comment
-from successor_handoff import DRILL_REFRESH_SCHEMA, REHEARSAL_WORKER_IMAGE, REFRESH_SCHEMA, h, reviewed_transition
+from successor_handoff import REHEARSAL_WORKER_IMAGE, h, reviewed_transition
 from writer_handoff import HandoffError, require
 
 COMMAND = ["/usr/local/bin/mb03-stage-secrets"]
@@ -441,18 +440,7 @@ def render_rehearsal_job_manifest(signed, seed_receipt, seed_state, inputs, *, o
 
 
 def transition_candidate(preview, reviewed_sha, before, execution, index_bytes):
-    require(isinstance(preview, dict), "Expected a reviewed transition preview")
-    preview_fields = {"status", "plan", "planSha256", "missionAuthorized"}
-    protected_fields = preview_fields | {"controllerAmd64Image", "requiredApprovalComment"}
-    fields = set(preview)
-    require(fields == preview_fields or fields == protected_fields, "Unexpected transition preview fields")
-    bare_preview = {key: preview[key] for key in preview_fields}
-    candidate_spec, amd64_image = reviewed_transition(bare_preview, reviewed_sha, before, execution, index_bytes)
-    if fields == protected_fields:
-        require(bare_preview["plan"]["schema"] in (REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA)
-                and preview["controllerAmd64Image"] == amd64_image
-                and preview["requiredApprovalComment"] == approval_comment(reviewed_sha, bare_preview["plan"]["generation"]),
-                "Protected transition summary differs from the verified image or approval comment")
+    candidate_spec, amd64_image = reviewed_transition(preview, reviewed_sha, before, execution, index_bytes)
     return {**before, "spec": candidate_spec}, {"planSha256": reviewed_sha, "controllerAmd64Image": amd64_image}
 
 

@@ -63,6 +63,7 @@ CONTROLLER_ENV_PINS = {"workerImage": "PBOS_PLAYBOOK_IMAGE", "codexBinary": "PBO
 BROKER_ORIGINS = {"modelOrigin": "https://mb03-model-ingress.playbookseriesinc.org",
                   "modelAdminOrigin": "https://mb03-model-admin.playbookseriesinc.org"}
 BROKER_ADMIN_SECRET = "mb03-model-broker-admin-credential"
+BROKER_UPSTREAM_SECRET = "mb03-model-upstream-api-key"
 
 
 def parse_evidence_json(data):
@@ -324,7 +325,7 @@ def deployment(controller_mode, read=describe):
     broker_container, = broker["containers"]
     broker_aliases = cloud_run_secret_aliases(revision)
     upstream_version = broker_mounted_secret_version(broker, broker_container, "PBOS_MODEL_UPSTREAM_KEY_FILE",
-                                                     "mb03-model-upstream-api-key", broker_aliases)
+                                                     BROKER_UPSTREAM_SECRET, broker_aliases)
     admin_version = broker_mounted_secret_version(broker, broker_container, "PBOS_MODEL_BROKER_ADMIN_FILE",
                                                   BROKER_ADMIN_SECRET, broker_aliases)
     require_broker_admin_reference(container, admin_version, cloud_run_secret_aliases(job))
@@ -711,6 +712,9 @@ def cloud_run_env_secret_version(container, name, aliases):
 def execution_credential_versions(obj, container):
     aliases = cloud_run_secret_aliases(obj)
     versions = {name: cloud_run_env_secret_version(container, name, aliases) for name in EPHEMERAL_CREDENTIAL_ENV}
+    protected = {BROKER_ADMIN_SECRET, BROKER_UPSTREAM_SECRET}
+    require(all(resource.split("/")[-3] not in protected for resource in versions.values()),
+            "Rehearsal execution credentials must be separate from protected broker secrets")
     require(len(set(versions.values())) == len(versions), "Rehearsal credentials share a Secret Manager version")
     return versions
 
@@ -764,7 +768,7 @@ def check_secret_version_retirement(receipt):
 def check_credential_controls(pins, retired=(), *, drill_versions=()):
     """Read version metadata only. Provider authentication requires its own rehearsal evidence."""
     expected = {staging_secret_version(f"projects/{STAGING_PROJECT_NUMBER}/secrets/{secret}/versions/{pins[field]}"): ("ENABLED",)
-                for secret, field in (("mb03-model-upstream-api-key", "upstreamVersion"),
+                for secret, field in ((BROKER_UPSTREAM_SECRET, "upstreamVersion"),
                                       (BROKER_ADMIN_SECRET, "brokerAdminVersion"))}
     for item in retired:
         resource = staging_secret_version(item["resource"])

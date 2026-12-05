@@ -270,6 +270,17 @@ The record covers fixture setup. [Staging read-back](https://github.com/sgwalton
 | Lost-acknowledgment drill | `d9ca1596-d6ec-4c70-b1be-de6f0861bdd6` | `1796413006994507` | 664 / `438c1f2083b294701bfa26b1b7815779c5be1a7512be6f0ff6cd7dd165b8d236` | `842c89d7-3f5f-476b-a364-a83da5e7ed2d` |
 | Final full-chain rehearsal | `fe459ed7-a16f-408f-b870-64db012dd8f0` | `1796336135773266` | 677 / `4f5883b268e6408d9e9070427400b6f88faddd147b27ade2203b624b36d0ddf4` | `e33dc788-dc62-4b86-a26a-21e54ac20d58` |
 
+After an image-only rollout, verify the updated signed job export before
+refreshing the dedicated rehearsal job. Use the reviewed preview JSON and its
+original signed job and execution exports. The verifier accepts the protected
+workflow's full preview JSON and checks its image digest and approval comment.
+
+```sh
+python3 -B containers/mb03-controller/successor_handoff.py \
+  --verify-rehearsal-image-transition "$ROLLOUT_PREVIEW_JSON" "$REVIEWED_PLAN_SHA" \
+  "$BEFORE_JOB_EXPORT" "$LATEST_SIGNED_EXECUTION_EXPORT" "$SIGNED_JOB_EXPORT" "$CONTROLLER_INDEX"
+```
+
 1. Obtain independent review of the dedicated rehearsal custodian's public
    key fingerprint and its exact numbered staging secret version. Use the
    public-key procedure above before preparing either signed package. Keep the
@@ -330,7 +341,9 @@ checking a fresh provider export. If the configuration differs, reconcile it
 before issuing credentials or signing.
 
 Set `writerSecret` and `vercelSecret` to objects with `name` and numbered
-`version` strings. The renderer takes only references and emits a manifest
+`version` strings for their dedicated rehearsal credentials. The broker's admin
+and upstream secret versions are reserved for the broker configuration. The
+renderer takes only references and emits a manifest
 digest for review. It preserves the existing read-only mounts, fixture UUID,
 controller identity, and task policy, and fills in the execution-only bindings.
 

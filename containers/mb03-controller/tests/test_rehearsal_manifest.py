@@ -14,6 +14,7 @@ CONTROLLER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CONTROLLER))
 import rehearsal_controller_rollout as protected_rollout
 import rehearsal_execution_manifest as execution_manifest
+from rehearsal_gate import execution_credential_versions
 import rehearsal_manifest as manifest
 import successor_handoff as transition
 import test_rehearsal_readiness as readiness_fixture
@@ -178,6 +179,34 @@ class RehearsalManifestTests(unittest.TestCase):
         signed["spec"]["template"]["metadata"]["annotations"].update({
             "run.googleapis.com/client-name": "gcloud", "run.googleapis.com/client-version": "bookkeeping"})
         self.assertEqual(prepare(signed)["verification"]["signedConfigSha256"], report["signedConfigSha256"])
+
+    def test_execution_candidate_refuses_broker_credentials_in_either_role(self):
+        readiness = self.render()
+        report = readiness["verification"]
+        inputs = self.execution_inputs()
+
+        def prepare(values):
+            return execution_manifest.prepare_execution_manifest(readiness["manifest"], report["manifestSha256"],
+                self.signed, values, reviewed_signed_sha=report["signedConfigSha256"])
+
+        candidate = prepare(inputs)["manifest"]
+        for field, env_name in (("writerSecret", "PBOS_REHEARSAL_WRITER_GRANT_JSON"),
+                                ("vercelSecret", "PBOS_VERCEL_SANDBOX_TOKEN")):
+            for secret, version in (("mb03-model-upstream-api-key", "3"), ("mb03-model-upstream-api-key", "14"),
+                                    ("mb03-model-broker-admin-credential", "1"),
+                                    ("mb03-model-broker-admin-credential", "14")):
+                with self.subTest(field=field, secret=secret, version=version):
+                    with self.assertRaises(manifest.HandoffError):
+                        prepare({**inputs, field: {"name": secret, "version": version}})
+                    exported = copy.deepcopy(candidate)
+                    container, = task(exported)["containers"]
+                    entry = next(item for item in container["env"] if item["name"] == env_name)
+                    ref = entry["valueFrom"]["secretKeyRef"]
+                    ref["key"] = version
+                    exported["metadata"]["annotations"] = {
+                        manifest.SECRET_ANNOTATION: f"{ref['name']}:{manifest.STAGING_SECRETS}{secret}"}
+                    with self.assertRaisesRegex(manifest.HandoffError, "protected broker secrets"):
+                        execution_credential_versions(exported, container)
 
     def test_only_reviewed_signed_entrypoints_can_supply_a_rehearsal(self):
         container = task(self.signed)["containers"][0]

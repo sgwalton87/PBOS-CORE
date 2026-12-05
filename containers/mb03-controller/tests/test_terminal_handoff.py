@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import rehearsal_controller_rollout as rollout
 import recovery_custodian as custodian
 import writer_handoff as gate
 import successor_handoff as s
@@ -374,30 +375,62 @@ class SuccessorHandoff(unittest.TestCase):
         with self.assertRaises(ValueError):
             s.preview_rehearsal_image_transition(after, execution, "a" * 40, digest)
 
-    def test_generation_42_refresh_accepts_only_published_image_and_historical_execution(self):
+    def generation_42_transition_fixture(self):
         job, execution, index, digest = self.generation_41_fixture()
         job["metadata"]["generation"] = job["status"]["observedGeneration"] = 42
-        container = s.h.promotion["container"](job["spec"])
-        container["image"] = s.checked_image(s.DRILL_BASELINE_DIGEST)
+        s.h.promotion["container"](job["spec"])["image"] = s.checked_image(s.DRILL_BASELINE_DIGEST)
         self.enterContext(patch.object(s, "DRILL_SPEC_SHA", s.checksum(job["spec"])))
         self.enterContext(patch.object(s, "DRILL_PUBLICATION_DIGEST", digest))
-        source = s.DRILL_PUBLICATION_CORE
-        preview = s.preview_rehearsal_image_transition(job, execution, source, digest)
-        self.assertEqual(preview["plan"]["schema"], s.DRILL_REFRESH_SCHEMA)
         after = copy.deepcopy(job)
         after["metadata"].update(generation=43, resourceVersion="new-revision")
         after["status"]["observedGeneration"] = 43
         s.h.promotion["container"](after["spec"])["image"] = s.checked_image(digest)
+        return job, execution, after, index, digest
+
+    def test_generation_42_refresh_accepts_only_published_image_and_historical_execution(self):
+        job, execution, after, index, digest = self.generation_42_transition_fixture()
+        source = s.DRILL_PUBLICATION_CORE
+        preview = s.preview_rehearsal_image_transition(job, execution, source, digest)
+        self.assertEqual(preview["plan"]["schema"], s.DRILL_REFRESH_SCHEMA)
         verified = s.verify_rehearsal_image_transition(preview, preview["planSha256"], job, execution, after, index)
         self.assertEqual((verified["generation"], verified["executionCount"], verified["missionAuthorized"]), (43, 34, False))
         for core, candidate, worker in [(source, "sha256:" + "c" * 64, False), ("b" * 40, digest, False),
                                         (source, digest, True)]:
             with self.subTest(core=core, candidate=candidate, worker=worker), self.assertRaises(ValueError):
                 s.preview_rehearsal_image_transition(job, execution, core, candidate, update_worker=worker)
+        container = s.h.promotion["container"](job["spec"])
         for target, changes in [(job["status"], {"executionCount": 35}), (container, {"args": ["changed"]}),
                                 (execution["metadata"], {"uid": "changed"})]:
             with self.subTest(changes=changes), patch.dict(target, changes), self.assertRaises(ValueError):
                 s.preview_rehearsal_image_transition(job, execution, source, digest)
+
+    def test_direct_verifiers_accept_exact_protected_generation_42_summary(self):
+        before, execution, after, index, digest = self.generation_42_transition_fixture()
+        source = s.DRILL_PUBLICATION_CORE
+        provider = Mock(side_effect=[before, execution])
+        with patch.object(rollout, "check_run_scope"):
+            protected = rollout.run("plan", "1", "a" * 40, digest, "", index, image_source=source, request=provider)
+        self.assertEqual([call.args[0] for call in provider.call_args_list], ["GET", "GET"])
+
+        bare = s.preview_rehearsal_image_transition(before, execution, source, digest)
+        sha = bare["planSha256"]
+        self.assertEqual(protected["planSha256"], sha)
+        self.assertEqual(protected["requiredApprovalComment"], rollout.approval_comment(sha, 42))
+        changed = [dict(protected, controllerAmd64Image=bare["plan"]["candidateImage"]),
+                   dict(protected, requiredApprovalComment=rollout.approval_comment(sha, 41))]
+        partial = [{key: value for key, value in protected.items() if key != missing}
+                   for missing in ("controllerAmd64Image", "requiredApprovalComment")]
+        verifiers = [(s.prospective_rehearsal_image_parity, (before, execution, index)),
+                     (s.verify_rehearsal_image_transition, (before, execution, after, index))]
+        for verify, args in verifiers:
+            with self.subTest(verifier=verify.__name__):
+                self.assertEqual(verify(protected, sha, *args), verify(bare, sha, *args))
+                for invalid in changed:
+                    with self.assertRaisesRegex(s.HandoffError, "differs from the verified image or approval comment"):
+                        verify(invalid, sha, *args)
+                for invalid in (*partial, dict(protected, unknown=True)):
+                    with self.assertRaisesRegex(s.HandoffError, "Unexpected transition preview fields"):
+                        verify(invalid, sha, *args)
 
     def test_generation_41_refresh_rejects_changed_baseline_execution_or_candidate(self):
         job, execution, _, digest = self.generation_41_fixture()
