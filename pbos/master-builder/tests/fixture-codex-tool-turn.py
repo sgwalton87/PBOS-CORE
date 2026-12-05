@@ -27,7 +27,12 @@ class Fixture(BaseHTTPRequestHandler):
         body = json.loads(request_bytes)
         capture = Path("/tmp/mb03-request-body")
         denial_trace = Path("/tmp/mb03-denial-trace")
-        if denial_trace.exists():
+        if Path("/tmp/mb03-text-only-fixture").exists():
+            # A successful text-only turn cannot establish that Codex edited the file.
+            turn = 1
+            item = {"type": "message", "id": "msg_text_only", "role": "assistant", "status": "completed",
+                    "content": [{"type": "output_text", "text": "Done.", "annotations": []}]}
+        elif denial_trace.exists():
             # The host enables this separate scenario only after the exact edit and
             # independent collection. Two harmless tool calls force a third turn.
             requests = len(denial_trace.read_text().splitlines())
