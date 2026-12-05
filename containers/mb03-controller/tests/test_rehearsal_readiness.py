@@ -159,6 +159,47 @@ class RehearsalReadinessTest(unittest.TestCase):
                     self.assertRaises(gate.HandoffError):
                 gate.prepare_readiness_update(manifest, gate.digest(manifest), before)
 
+    def test_rejects_reserved_secret_versions_in_both_dedicated_readiness_slots(self):
+        reserved = (("mb03-model-broker-admin-credential", "broker"),
+                    ("mb03-model-upstream-api-key", "broker"),
+                    ("mb03-staging-writer-grant", "Mission 001 custody"),
+                    ("mb03-mission-001-recovery-approval", "Mission 001 custody"))
+        for secret, purpose in reserved:
+            for slot in ("Neon environment", "operator mount"):
+                for project in (None, gate.PROJECT, gate.STAGING_PROJECT_NUMBER):
+                    with self.subTest(secret=secret, slot=slot, alias_project=project):
+                        manifest, _, before, _ = self.readiness_update_fixture()
+                        template = manifest["spec"]["template"]
+                        task = template["spec"]["template"]["spec"]
+                        name = secret if project is None else "rehearsal-secret-alias"
+                        if project is not None:
+                            template["metadata"]["annotations"]["run.googleapis.com/secrets"] = (
+                                f"{name}:projects/{project}/secrets/{secret}")
+                        if slot == "Neon environment":
+                            database = next(entry for entry in task["containers"][0]["env"] if entry["name"] == "PBOS_DATABASE_URL")
+                            database["valueFrom"]["secretKeyRef"]["name"] = name
+                        else:
+                            operator = next(volume for volume in task["volumes"] if volume["name"] == "operator-public-key")
+                            operator["secret"]["secretName"] = name
+                        sha = gate.digest(manifest)
+                        message = f"Rehearsal readiness credentials must be separate from protected {purpose} secrets"
+                        with self.assertRaisesRegex(gate.HandoffError, message):
+                            gate.prepare_readiness_update(manifest, sha, before)
+                        with self.assertRaisesRegex(gate.HandoffError, message):
+                            gate.verify_readiness_execution(manifest, sha, self.job, self.execution, [self.entry], self.index)
+
+    def test_preparation_preserves_an_approved_shared_secret_alias(self):
+        manifest, _, before, _ = self.readiness_update_fixture()
+        template = manifest["spec"]["template"]
+        task = template["spec"]["template"]["spec"]
+        observation = next(volume for volume in task["volumes"] if volume["name"] == "observation-key")
+        name = observation["secret"]["secretName"]
+        observation["secret"]["secretName"] = "reviewed-shared-observation"
+        template["metadata"]["annotations"]["run.googleapis.com/secrets"] = (
+            f"reviewed-shared-observation:projects/{gate.PROJECT}/secrets/{name}")
+        result = gate.prepare_readiness_update(manifest, gate.digest(manifest), before)
+        self.assertEqual(result["replacement"]["spec"], manifest["spec"])
+
     def test_verifies_replacement_and_unchanged_execution_history_before_submission(self):
         manifest, sha, before, after = self.readiness_update_fixture()
         annotations = after["spec"]["template"]["metadata"]["annotations"]

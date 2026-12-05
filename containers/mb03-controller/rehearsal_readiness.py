@@ -11,7 +11,7 @@ from rehearsal_gate import (ATTEMPT_ID, HASH, PROJECT, REGION, REHEARSAL_JOB, ST
                             controller_runtime_policy_sha, describe, describe_execution, digest, drill_stdout,
                             evidence_time, exact_count, literal_env, read_evidence_export, read_review_export,
                             rehearsal_neon_binding, rehearsal_stdout_marker, require_disposable_execution,
-                            reviewed_playbook_source, storage_bindings, valid_generation)
+                            require_separate_rehearsal_secrets, reviewed_playbook_source, storage_bindings, valid_generation)
 from rehearsal_manifest import (ARGS, COMMAND, OPERATOR_MOUNT, REHEARSAL_PINS, REHEARSAL_ROLE, SERVICE_ACCOUNT,
                                 SHARED_MOUNTS, SHARED_SECRET_MOUNTS, STATE_MOUNTS, STAGING_SECRETS, indexed, job_template,
                                 read_readiness_job, readiness_env, readiness_job_template, secret_volume)
@@ -47,6 +47,7 @@ def verify_readiness_mounts(manifest, task, container, nonce, db_ref):
             name, version = secret_volume(volume, SHARED_SECRET_MOUNTS.get(path, "public.pem"))
             resource = cloud_run_secret_version(name, version, aliases, path)
             if path == OPERATOR_MOUNT:
+                require_separate_rehearsal_secrets((resource,), "readiness credentials")
                 require(resource == f"{STAGING_SECRETS}{name}/versions/{version}" and name != db_ref["name"],
                         "Readiness operator and Neon references must use separate staging secrets without redirection")
         else:
@@ -56,6 +57,7 @@ def verify_readiness_mounts(manifest, task, container, nonce, db_ref):
                     and set(csi["volumeAttributes"]) == {"bucketName", "mountOptions"},
                     "Readiness storage volumes must use read-only GCS mounts")
     db_version = cloud_run_secret_version(db_ref["name"], db_ref["key"], aliases, "readiness Neon")
+    require_separate_rehearsal_secrets((db_version,), "readiness credentials")
     require(db_version == f"{STAGING_SECRETS}{db_ref['name']}/versions/{db_ref['key']}",
             "Readiness Neon reference must identify its staging secret without redirection")
 

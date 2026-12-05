@@ -8,12 +8,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 CONTROLLER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CONTROLLER))
 import rehearsal_controller_rollout as protected_rollout
 import rehearsal_execution_manifest as execution_manifest
+import rehearsal_execution_preflight as execution_preflight
 from rehearsal_gate import execution_credential_versions
 import rehearsal_manifest as manifest
 import successor_handoff as transition
@@ -79,6 +80,124 @@ class RehearsalManifestTests(unittest.TestCase):
     def execution_inputs(self):
         return {"writerBotId": 365019426, "writerSecret": {"name": "fixture-rehearsal-writer", "version": "4"},
                 "vercelSecret": {"name": "fixture-rehearsal-vercel", "version": "5"}}
+
+    def execution_preflight_fixture(self, *, ack_drill=False):
+        readiness = self.render()
+        report = readiness["verification"]
+        output = execution_manifest.prepare_execution_manifest(readiness["manifest"], report["manifestSha256"],
+            self.signed, self.execution_inputs(), reviewed_signed_sha=report["signedConfigSha256"], ack_drill=ack_drill)
+        fixture = readiness_fixture.RehearsalReadinessTest()
+        fixture.setUp()
+        _, _, _, job = fixture.readiness_update_fixture()
+        job["spec"] = copy.deepcopy(output["manifest"]["spec"])
+        records = [{"name": name, "state": "ENABLED"} for name in output["verification"]["credentialVersions"].values()]
+        return output, job, records
+
+    def test_execution_preflight_cli_accepts_bare_and_wrapped_renderer_output(self):
+        output, job, records = self.execution_preflight_fixture(ack_drill=True)
+        # Secret Manager metadata can use either spelling for the same staging project.
+        records[0]["name"] = records[0]["name"].replace("211508256780", "pbos-genesis-staging")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            job_export, version_exports = root / "job.json", root / "versions.json"
+            job_export.write_text(json.dumps(job), encoding="utf-8")
+            version_exports.write_text(json.dumps(records), encoding="utf-8")
+            for index, document in enumerate((output, output["manifest"])):
+                candidate = root / f"manifest-{index}.json"
+                candidate.write_text(json.dumps(document), encoding="utf-8")
+                command = [sys.executable, str(CONTROLLER / "rehearsal_execution_preflight.py"), "--manifest", str(candidate),
+                           "--reviewed-manifest-sha", output["verification"]["manifestSha256"],
+                           "--job-export", str(job_export), "--secret-version-exports", str(version_exports)]
+                result = subprocess.run(command, env={"PATH": directory, "PYTHONDONTWRITEBYTECODE": "1"},
+                                        check=True, capture_output=True, text=True, timeout=10)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["status"], "REHEARSAL_EXECUTION_PREFLIGHT_VERIFIED")
+                self.assertEqual(report["jobGeneration"], str(job["metadata"]["generation"]))
+                self.assertEqual(report["credentialVersions"], output["verification"]["credentialVersions"])
+                self.assertEqual(report["attemptNonce"], ATTEMPT)
+                self.assertIs(report["ackDrill"], True)
+                self.assertIs(report["rehearsalExecutionAuthorized"], False)
+                self.assertIs(report["missionExecutionAuthorized"], False)
+
+    def test_execution_preflight_requires_ready_reviewed_job_and_enabled_exact_versions(self):
+        output, job, records = self.execution_preflight_fixture()
+        sha = output["verification"]["manifestSha256"]
+        for entry, diagnostic in (
+                ({**records[0], "state": "DISABLED"}, "must be ENABLED"),
+                ({**records[0], "name": records[0]["name"].rsplit("/", 1)[0] + "/19"}, "exact rehearsal credential"),
+                (records[1], "duplicated"),
+                ({**records[0], "payload": "synthetic payload"}, "only name and state")):
+            with self.subTest(diagnostic=diagnostic), self.assertRaisesRegex(manifest.HandoffError, diagnostic):
+                execution_preflight.verify_execution_preflight(output, sha, job, [entry, records[1]])
+        drifted = copy.deepcopy(job)
+        container, = task(drifted)["containers"]
+        entries = manifest.indexed(container["env"], "name", "test environment entry")
+        entries["PBOS_REHEARSAL_WRITER_GRANT_JSON"]["valueFrom"]["secretKeyRef"]["key"] = "19"
+        with self.assertRaisesRegex(manifest.HandoffError, "differs from the reviewed manifest"):
+            execution_preflight.verify_execution_preflight(output, sha, drifted, records)
+        drifted = copy.deepcopy(job)
+        drifted["status"]["conditions"][0]["status"] = "False"
+        with self.assertRaisesRegex(manifest.HandoffError, "unready"):
+            execution_preflight.verify_execution_preflight(output, sha, drifted, records)
+        drifted = copy.deepcopy(job)
+        drifted["spec"]["template"]["metadata"]["annotations"][manifest.SECRET_ANNOTATION] = (
+            "fixture-rehearsal-writer:" + manifest.STAGING_SECRETS + "drifted-writer")
+        with self.assertRaisesRegex(manifest.HandoffError, "differs from the reviewed manifest"):
+            execution_preflight.verify_execution_preflight(output, sha, drifted, records)
+
+    def test_execution_preflight_rechecks_job_after_live_metadata_reads(self):
+        output, job, records = self.execution_preflight_fixture()
+        sha = output["verification"]["manifestSha256"]
+        read_job = Mock(side_effect=[job, copy.deepcopy(job)])
+        read_version = Mock(side_effect=records)
+        result = execution_preflight.collect_execution_preflight(output, sha, read_job=read_job, read_version=read_version)
+        self.assertEqual(result["status"], "REHEARSAL_EXECUTION_PREFLIGHT_VERIFIED")
+        self.assertEqual(read_job.call_args_list, [call("jobs", manifest.REHEARSAL_JOB)] * 2)
+        self.assertEqual(read_version.call_args_list, [call(record["name"]) for record in records])
+        changed = copy.deepcopy(job)
+        changed["metadata"]["resourceVersion"] = "changed-after-metadata"
+        with self.assertRaisesRegex(manifest.HandoffError, "changed during credential metadata inspection"):
+            execution_preflight.collect_execution_preflight(output, sha,
+                read_job=Mock(side_effect=[job, changed]), read_version=Mock(side_effect=records))
+        del changed["metadata"]["resourceVersion"]
+        read_version = Mock()
+        with self.assertRaisesRegex(manifest.HandoffError, "current rehearsal Job resourceVersion"):
+            execution_preflight.collect_execution_preflight(output, sha,
+                read_job=Mock(return_value=changed), read_version=read_version)
+        read_version.assert_not_called()
+
+    def test_execution_preflight_requires_exact_one_shot_workload_and_matching_review(self):
+        output, job, records = self.execution_preflight_fixture()
+        sha = output["verification"]["manifestSha256"]
+        with self.assertRaisesRegex(manifest.HandoffError, "independently reviewed digest"):
+            execution_preflight.verify_execution_preflight(output, "0" * 64, job, records)
+        with self.assertRaisesRegex(manifest.HandoffError, "renderer verification differs"):
+            execution_preflight.verify_execution_preflight(
+                {**output, "verification": {**output["verification"], "ackDrill": True}}, sha, job, records)
+        for key, value, diagnostic in (
+                ("PBOS_REHEARSAL_WRITER_BOT_ID", "189184418", "fixture writer bot"),
+                ("PBOS_GITHUB_APP_WRITER_GRANT_JSON", "fixture", "Mission 001 execution authority")):
+            candidate = copy.deepcopy(output["manifest"])
+            container, = task(candidate)["containers"]
+            set_env(container, key, value)
+            with self.subTest(key=key), self.assertRaisesRegex(manifest.HandoffError, diagnostic):
+                execution_preflight.verify_execution_preflight(candidate, manifest.digest(candidate), job, records)
+        candidate = copy.deepcopy(output["manifest"])
+        task(candidate)["maxRetries"] = 1
+        with self.assertRaisesRegex(manifest.HandoffError, "one-task executable rehearsal"):
+            execution_preflight.verify_execution_preflight(candidate, manifest.digest(candidate), job, records)
+        candidate = copy.deepcopy(output["manifest"])
+        candidate["spec"]["template"]["metadata"]["annotations"][manifest.SECRET_ANNOTATION] = (
+            "fixture-rehearsal-vercel:" + manifest.STAGING_SECRETS + "fixture-rehearsal-writer")
+        with self.assertRaisesRegex(manifest.HandoffError, "separate Secret Manager names"):
+            execution_preflight.verify_execution_preflight(candidate, manifest.digest(candidate), job, records)
+
+    def test_readiness_candidate_refuses_protected_mission_custody_secrets(self):
+        for field, secret, version in (("neonSecret", "mb03-staging-writer-grant", "11"),
+                                       ("operatorSecret", "mb03-mission-001-recovery-approval", "4")):
+            inputs = {**self.render_inputs, field: {"name": secret, "version": version}}
+            with self.subTest(field=field), self.assertRaisesRegex(manifest.HandoffError, "protected Mission 001 custody secrets"):
+                manifest.render_rehearsal_job_manifest(self.signed, self.seed_receipt, self.seed_state, inputs)
 
     def test_execution_candidate_passes_the_actual_runtime_configuration_check(self):
         baseline = manifest.render_rehearsal_job_manifest(self.signed, self.seed_receipt, self.seed_state, self.render_inputs)
