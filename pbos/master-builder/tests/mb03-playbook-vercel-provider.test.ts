@@ -22,9 +22,9 @@ const before = "# MB-03 placeholder — not completed\n";
 const after = "# MB-03 output verified by Codex\n";
 
 function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001", imageTest?: {
-    sourceSha: string; before: string; codexBinaryDigest: string; modelOrigin: string;
+    sourceSha: string; before: string; after?: string; codexBinaryDigest: string; modelOrigin: string;
 }, rehearsal = imageTest !== undefined) {
-    const target: PlaybookRemoteTarget = { missionId, before: imageTest?.before ?? before, after };
+    const target: PlaybookRemoteTarget = { missionId, before: imageTest?.before ?? before, after: imageTest?.after ?? after };
     const attemptId = rehearsal ? randomUUID() : "attempt-fixture";
     const stateNamespace = rehearsal ? "mb03-rehearsal-" + attemptId : "staging-fixture";
     const mission = createRemotePlaybookMission(imageTest?.sourceSha ?? sourceSha, "playbook-worker", stateNamespace, attemptId, target);
@@ -149,12 +149,19 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
                     expect(result.status).toBe(reason ? 1 : 0);
                     expect(result.stderr.trim()).toBe(reason);
                     collected = true;
-                    return { exitCode: result.status!, stdout: async () => result.stdout };
+                    return { exitCode: result.status!, stdout: async () => result.stdout, logs: async function* () {
+                        yield { stream: "stderr", data: result.stderr };
+                    } };
                 }
                 return { exitCode: cmd === "curl" ? 6 : 0, stdout: async () => "" };
             });
             const result = f.provider.execute(f.binding, { title: "Fixture", rationale: "Collect scoped edit" }, f.signal);
-            if (reason) await expect(result).rejects.toThrow("independent sandbox collector rejected");
+            if (reason) {
+                const check = reason === "source revision changed" ? "revision"
+                    : reason === "unexpected canary output" ? "content" : "change-set";
+                await expect(result).rejects.toThrow(new Error(
+                    `The independent sandbox collector rejected the canary result. exit=1 check=${check} tools=unavailable`));
+            }
             else {
                 const output = await result;
                 expect(output.files).toEqual([{ path, contentBase64: Buffer.from(after).toString("base64") }]);
@@ -213,6 +220,34 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
         await f.provider.dispose(f.binding);
         expect(f.vm.stop).toHaveBeenCalledTimes(1);
         expect(f.policy.modelLeases.revoke).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ["unexpected canary output\n", "content"],
+        ["unexpected canary output: private value\n", "unavailable"],
+        ["x".repeat(513), "unavailable"],
+    ])("retains only allowlisted evidence when the edit exits zero and collection fails", async (message, check) => {
+        const f = setup("MB03-MISSION-001", undefined, true);
+        await f.provider.provision(f.binding, f.signal);
+        f.vm.runCommand.mockImplementation(async command => {
+            const stdout = async () => "private value";
+            if (command.cmd === "runuser" && command.args?.includes("exec")) {
+                return { exitCode: 0, stdout, logs: async function* () {
+                    yield { stream: "stdout", data: JSON.stringify({ type: "item.completed",
+                        item: { type: "file_change", status: "failed", changes: ["private value"] } }) };
+                } };
+            }
+            return { exitCode: 1, stdout, logs: async function* () {
+                yield { stream: "stdout", data: "private value" };
+                yield { stream: "stderr", data: message.slice(0, 5) };
+                yield { stream: "stderr", data: message.slice(5) };
+            } };
+        });
+        await expect(f.provider.execute(f.binding, { title: "fixture", rationale: "" }, f.signal)).rejects.toThrow(new Error(
+            `The independent sandbox collector rejected the canary result. exit=1 check=${check} tools=patch-failed`));
+        await f.provider.dispose(f.binding);
+        expect(f.vm.stop).toHaveBeenCalledOnce();
+        expect(f.policy.modelLeases.revoke).toHaveBeenCalledOnce();
     });
 
     it("rejects a different Sandbox before provisioning or stopping it", async () => {
@@ -687,7 +722,9 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
     };
     const blob = run("git", "-C", "/opt/pbos-source", "rev-parse", sha + ":" + path).trim();
     expect(blob).toBe("7e046b0a3b1526a8a683eef2e3a9991c40325094");
+    const after = "# Disposable MB-03 worker edit verified\n";
     const f = setup("MB03-MISSION-001", {
+        after,
         sourceSha: sha, before: run("git", "-C", "/opt/pbos-source", "cat-file", "blob", blob),
         codexBinaryDigest: "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
         modelOrigin: "http://127.0.0.1:18883"
@@ -696,12 +733,18 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
     run("python3", "-I", "-c",
         "import subprocess,sys; subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)",
         "python3", "-I", "/tmp/mb03-tool-fixture.py", path, Buffer.from(after).toString("base64"), Buffer.from(f.target.before).toString("base64"));
+    let collectorInvocation: string[] = [];
+    let collectorCwd = "";
     let workerInvocation: string[] = [];
     let workerCwd = "";
     f.vm.runCommand.mockImplementation(async command => {
         const prefix = command.sudo ? ["sudo", "-n", "--"] : [];
         const cwd = command.cwd ?? "/";
         const args = command.args ?? [];
+        if (command.cmd === "python3" && args.length === 7 && args[4] === path) {
+            collectorInvocation = [...prefix, command.cmd, ...args];
+            collectorCwd = cwd;
+        }
         const result = guest(cwd, ...prefix, command.cmd, ...args);
         if (command.cmd !== "runuser" || args.includes("sandbox")) {
             if (result.status !== 0) throw Error("Offline container command failed: " + result.stderr);
@@ -787,4 +830,16 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
         }
         expect(run("cat", join(workerCwd, path))).toBe(after);
     }
+    // Reset only the test preimage after proving the positive path. A text-only model reply
+    // must produce a successful CLI exit and a real collector rejection under the same isolation.
+    run("python3", "-I", "-c", "import base64,pathlib,sys;pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(sys.argv[2]))",
+        join(workerCwd, path), Buffer.from(f.target.before).toString("base64"));
+    run("touch", "/tmp/mb03-text-only-fixture");
+    const textOnly = guest(workerCwd, ...workerInvocation);
+    expect(textOnly.status, textOnly.stderr).toBe(0);
+    expect(run("cat", join(workerCwd, path))).toBe(f.target.before);
+    expect(collectorInvocation.length).toBeGreaterThan(0);
+    const unchanged = guest(collectorCwd, ...collectorInvocation);
+    expect(unchanged.status).toBe(1);
+    expect(unchanged.stderr.trim()).toBe("only the approved regular file may change");
 }, 120_000);

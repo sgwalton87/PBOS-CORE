@@ -202,6 +202,24 @@ async function rehearsalToolOutcomes(command: Awaited<ReturnType<Vm["runCommand"
     } catch { return "unavailable"; }
 }
 
+// Map only the collector's own fixed messages. Never publish paths, file bytes or arbitrary stderr.
+async function rehearsalCollectorReason(command: Awaited<ReturnType<Vm["runCommand"]>>, signal: AbortSignal) {
+    const reasons = new Map([
+        ["source revision changed", "revision"], ["only the approved regular file may change", "change-set"],
+        ["noncanonical file path", "path"], ["invalid output file", "file-type-or-size"],
+        ["unexpected canary output", "content"],
+    ]);
+    let stderr = "";
+    try {
+        for await (const entry of command.logs({ signal })) {
+            if (entry.stream !== "stderr") continue;
+            if (entry.data.length + stderr.length > 512) return "unavailable";
+            stderr += entry.data;
+        }
+        return reasons.get(stderr.trim()) ?? "unavailable";
+    } catch { return "unavailable"; }
+}
+
 async function editAndCollect(vm: Vm, target: RemoteSandboxTarget, missionId: string, sourceSha: string,
     model: string, modelOrigin: string, playbook: boolean, time: () => number, signal: AbortSignal,
     options: Readonly<{ diagnostic?: boolean; rehearsal?: boolean }> = {}) {
@@ -218,6 +236,7 @@ async function editAndCollect(vm: Vm, target: RemoteSandboxTarget, missionId: st
         // must surface the refusal to its controller on the first denied turn.
         "--config", "model_providers.pbos_broker.stream_max_retries=0");
     const collectArgs = ["-I", "-c", playbook ? PLAYBOOK_COLLECT : COLLECT, WORKTREE, target.path, sourceSha, target.after];
+    let editCommand: Awaited<ReturnType<Vm["runCommand"]>> | undefined;
     const agent = new CodexCanonPhaseImplementationAgent({
         run: async (args) => {
             const result = await vm.runCommand({ cmd: "runuser", args: [...workerCommand, args[0], ...providerConfig, ...args.slice(1)], cwd: WORKTREE, sudo: true, timeoutMs: Math.max(1, time()), signal });
@@ -235,6 +254,7 @@ async function editAndCollect(vm: Vm, target: RemoteSandboxTarget, missionId: st
                 }
                 throw Error(failure + (options.diagnostic ? await probeDiagnostic(result) : ""));
             }
+            editCommand = result;
             return { stdout: "", stderr: "" };
         },
     });
@@ -245,7 +265,16 @@ async function editAndCollect(vm: Vm, target: RemoteSandboxTarget, missionId: st
             ...(options.rehearsal ? { rehearsalEdit: { before: target.before, after: target.after } } : {}) }, signal });
     signal.throwIfAborted();
     const collected = await vm.runCommand({ cmd: "python3", sudo: true, signal, args: collectArgs });
-    if (collected.exitCode !== 0) throw new Error("The independent sandbox collector rejected the canary result.");
+    if (collected.exitCode !== 0) {
+        const failure = "The independent sandbox collector rejected the canary result.";
+        if (!options.rehearsal) throw new Error(failure);
+        const bounded = AbortSignal.any([signal, AbortSignal.timeout(2500)]);
+        const [reason, tools] = await Promise.all([
+            rehearsalCollectorReason(collected, bounded),
+            editCommand ? rehearsalToolOutcomes(editCommand, bounded) : "unavailable",
+        ]);
+        throw new Error(failure + ` exit=${collected.exitCode} check=${reason} tools=${tools}`);
+    }
     const contentBase64 = (await collected.stdout()).trim();
     if (contentBase64 !== Buffer.from(target.after).toString("base64") || time() <= 0) {
         throw new Error("The canary result was unexpected or arrived after the deadline.");
