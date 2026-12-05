@@ -301,8 +301,12 @@ The record covers fixture setup. [Staging read-back](https://github.com/sgwalton
 
    With local copies of the same provider records, use `--job-export`,
    `--execution-export`, and `--stdout-export` in place of `--live-execution`.
-3. Verify that the fixture branch is available and has no prior PRs in any
-   state. Review the one-shot execution configuration and planned credential
+3. Before creating credentials or starting the signing clock, run
+   `python3 -B containers/mb03-controller/rehearsal_fixture_slot.py ack-drill`
+   as the authenticated repository reader. Use `full` for the full rehearsal.
+   The check inspects the pinned base, input document, checkout workflow,
+   conflicting branch names and all-state PR history. The controller checks
+   publication readiness again with its own scoped grant during execution. Review the one-shot execution configuration and planned credential
    references before custody issues short-lived test credentials and signs the
    package. Match the actual numbered references to the approved configuration
    before submission. Use one task, parallelism one, and zero retries. The
@@ -411,9 +415,9 @@ staging custom roles, and skip entries with an empty `addedBindings`. If an
 etag changes, get fresh snapshots and review the new proposals. [Cloud Storage policy update API](https://docs.cloud.google.com/storage/docs/json_api/v1/buckets/setIamPolicy)
 
 For read-back from an authenticated staging session, run the plan command
-with `--inspect` in place of the policy files. This tests effective access for
-the runtime service account using both buckets' metadata and IAM allow and deny
-policies. Each object check supplies its name and type as condition context.
+with `--inspect` in place of the policy files. This reports Policy Troubleshooter decisions for
+the runtime identity against both buckets. A modeled decision does not exercise
+a Cloud Storage write. Keep any mismatch open until its cause is reconciled. Each object check supplies its name and type as condition context.
 A bucket-level create denial alone cannot answer an object-name condition.
 The report includes expected allows and denials for the two attempts, including
 denials for creating and deleting the neighboring attempt's lock. The command
