@@ -148,6 +148,22 @@ def prepare_bucket_policies(plan, data_policy, journal_policy):
     policies = [prepare_bucket_policy(bucket, snapshot,
         [entry["binding"] for entry in plan["proposedBucketBindings"] if entry["bucket"] == bucket])
         for bucket, snapshot in ((data, data_policy), (journal, journal_policy))]
+    # An addition-only policy must not preserve the runtime's managed writes to a different attempt.
+    neighbor = plan.get("neighborAttemptNonce")
+    neighbor_entries = storage_access_plan(neighbor)["proposedBucketBindings"] if neighbor else []
+    runtime_members = {f"serviceAccount:{PRINCIPAL}", "allAuthenticatedUsers", "allUsers"}
+    for proposal in policies:
+        neighbor_expressions = {entry["binding"]["condition"]["expression"] for entry in neighbor_entries
+                                if entry["bucket"] == proposal["bucket"]}
+        for binding in proposal["policy"]["bindings"]:
+            if binding["role"] not in plan["proposedRolePermissions"] or not runtime_members.intersection(binding["members"]):
+                continue
+            condition = binding.get("condition", {})
+            managed = re.fullmatch(rf"mb03-rehearsal-(?:state|evidence|journal)-({ATTEMPT_ID})", condition.get("title", ""))
+            require(not (managed and managed[1] != plan["attemptNonce"])
+                    and condition.get("expression") not in neighbor_expressions,
+                    f"Write grant for another rehearsal attempt on {proposal['bucket']}: "
+                    f"{condition.get('title')}. Reconcile it before preparing a new policy")
     return {**plan, "status": "REHEARSAL_STORAGE_POLICIES_PREPARED", "proposedPolicies": policies}
 
 
