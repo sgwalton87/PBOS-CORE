@@ -188,7 +188,10 @@ async function editAndCollect(vm: Vm, target: RemoteSandboxTarget, missionId: st
         "--config", "model_providers.pbos_broker.supports_websockets=false", "--config", 'web_search="disabled"'];
     // The single Playbook worker needs no delegation. The pinned CLI otherwise
     // advertises multi_agent_v1, which the restricted Responses broker rejects.
-    if (playbook) providerConfig.push("--config", "agents.enabled=false");
+    if (playbook) providerConfig.push("--config", "agents.enabled=false",
+        // An empty broker 403 is retryable to Codex 0.171.0. A bounded worker
+        // must surface the refusal to its controller on the first denied turn.
+        "--config", "model_providers.pbos_broker.stream_max_retries=0");
     const agent = new CodexCanonPhaseImplementationAgent({
         run: async (args) => {
             const result = await vm.runCommand({ cmd: "runuser", args: [...workerCommand, args[0], ...providerConfig, ...args.slice(1)], cwd: WORKTREE, sudo: true, timeoutMs: Math.max(1, time()), signal });
