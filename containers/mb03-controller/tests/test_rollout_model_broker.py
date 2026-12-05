@@ -1,7 +1,9 @@
 import copy
 import importlib.util
 import json
+import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -70,6 +72,33 @@ class BrokerRolloutTests(unittest.TestCase):
         self.assertEqual(result["generation"], 3)
         self.assertEqual(result["servingImage"], self.serving_digest)
         self.assertEqual(self.writes, 1)
+
+    def test_generation_three_worker_fix_uses_reviewed_linux_image_only(self):
+        self.use_generation_two()
+        broker.rollout(self.api, apply=True, transition=self.transition)
+        self.live["status"].update(latestReadyRevisionName=broker.NAME + "-00003-x6r",
+                                   latestCreatedRevisionName=broker.NAME + "-00003-x6r")
+        self.live["status"]["traffic"][0]["revisionName"] = broker.NAME + "-00003-x6r"
+        with tempfile.TemporaryDirectory() as folder, patch.object(broker, "WORKER_FIX_INDEX", Path(folder) / "index.json"):
+            with self.assertRaisesRegex(ValueError, "Missing reviewed"):
+                broker.worker_fix_transition()
+            original = broker.STREAM_REFRESH.index.read_bytes()
+            broker.WORKER_FIX_INDEX.write_bytes(original + b" ")
+            with self.assertRaisesRegex(ValueError, "runnable broker image"):
+                broker.worker_fix_transition()
+            index = json.loads(original)
+            linux, = [item for item in index["manifests"] if item["platform"]["architecture"] == "amd64"]
+            linux["digest"] = "sha256:" + "a" * 64
+            broker.WORKER_FIX_INDEX.write_text(json.dumps(index))
+            self.transition = broker.worker_fix_transition()
+            expected = copy.deepcopy(self.live["spec"])
+            expected["template"]["spec"]["containers"][0]["image"] = self.transition.candidate_image
+            self.assertEqual(broker.manifest(self.live, self.transition)["spec"], expected)
+            self.serving_digest = broker.PACKAGE + "@" + linux["digest"]
+            self.writes = 0
+            self.lost_response = True
+            receipt = broker.rollout(self.api, apply=True, transition=self.transition)
+            self.assertEqual((receipt["generation"], receipt["servingImage"], self.writes), (4, self.serving_digest, 1))
 
     def test_refresh_rejects_wrong_baseline_and_secret_version(self):
         with self.assertRaisesRegex(ValueError, "generation"):

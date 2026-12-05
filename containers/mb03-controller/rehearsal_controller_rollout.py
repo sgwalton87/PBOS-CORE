@@ -44,12 +44,14 @@ def run(mode, run_id, core, digest, reviewed_sha, index, *, image_source=None, a
             "Apply requires a reviewed plan SHA-256 and plan mode requires it to be blank")
     approval = reviewed_sha if apply else None
     source = image_source or core
-    generation = 42 if source == transition.DRILL_PUBLICATION_CORE else 41
-    require(source == core or generation == 42, "Unreviewed image source")
+    generation, schema = {
+        transition.DRILL_PUBLICATION_CORE: (42, transition.DRILL_REFRESH_SCHEMA),
+        transition.WORKER_FIX_SOURCE: (43, transition.WORKER_FIX_SCHEMA),
+    }.get(source, (41, transition.REFRESH_SCHEMA))
+    require(source == core or generation in (42, 43), "Unreviewed image source")
     check_run_scope(run_id, core, approval, api, generation)
     before, execution = transition.read_rehearsal_transition_baseline(request)
     preview = transition.preview_rehearsal_image_transition(before, execution, source, digest)
-    schema = transition.DRILL_REFRESH_SCHEMA if generation == 42 else transition.REFRESH_SCHEMA
     require(preview["plan"]["schema"] == schema, f"Expected the generation-{generation} controller-only plan")
     if not apply:
         outcome = transition.prospective_rehearsal_image_parity(preview, preview["planSha256"], before, execution, index)

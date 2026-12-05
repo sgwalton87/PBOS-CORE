@@ -404,6 +404,39 @@ class SuccessorHandoff(unittest.TestCase):
             with self.subTest(changes=changes), patch.dict(target, changes), self.assertRaises(ValueError):
                 s.preview_rehearsal_image_transition(job, execution, source, digest)
 
+    def test_generation_43_uses_reviewed_index_and_preserves_failed_execution(self):
+        job, execution, index, digest = self.generation_41_fixture()
+        job["metadata"]["generation"] = job["status"]["observedGeneration"] = 43
+        container = s.h.promotion["container"](job["spec"])
+        container["image"] = s.checked_image(s.DRILL_PUBLICATION_DIGEST)
+        self.enterContext(patch.object(s, "GEN43_SPEC_SHA", s.checksum(job["spec"])))
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(s, "WORKER_FIX_INDEX", Path(folder) / "index.json"))
+        source = s.WORKER_FIX_SOURCE
+        with self.assertRaisesRegex(ValueError, "Missing reviewed"):
+            s.preview_rehearsal_image_transition(job, execution, source, digest)
+        s.WORKER_FIX_INDEX.write_bytes(index)
+        provider = Mock(side_effect=[job, execution])
+        with patch.object(rollout, "check_run_scope"):
+            plan = rollout.run("plan", "1", "a" * 40, digest, "", index, image_source=source, request=provider)
+        self.assertEqual([call.args[0] for call in provider.call_args_list], ["GET", "GET"])
+        self.assertEqual(plan["plan"]["schema"], s.WORKER_FIX_SCHEMA)
+        self.assertEqual(plan["requiredApprovalComment"], rollout.approval_comment(plan["planSha256"], 43))
+        after = copy.deepcopy(job)
+        after["metadata"].update(generation=44, resourceVersion="new-revision")
+        after["status"]["observedGeneration"] = 44
+        s.h.promotion["container"](after["spec"])["image"] = s.checked_image(digest)
+        receipt = s.verify_rehearsal_image_transition(plan, plan["planSha256"], job, execution, after, index)
+        self.assertEqual((receipt["generation"], receipt["executionCount"], receipt["missionAuthorized"]), (44, 34, False))
+        for core, candidate, worker in [(source, "sha256:" + "c" * 64, False), ("b" * 40, digest, False),
+                                        (source, digest, True)]:
+            with self.subTest(core=core, candidate=candidate, worker=worker), self.assertRaises(ValueError):
+                s.preview_rehearsal_image_transition(job, execution, core, candidate, update_worker=worker)
+        for target, changes in [(job["status"], {"executionCount": 35}), (container, {"args": ["changed"]}),
+                                (execution["metadata"], {"uid": "changed"})]:
+            with self.subTest(changes=changes), patch.dict(target, changes), self.assertRaises(ValueError):
+                s.preview_rehearsal_image_transition(job, execution, source, digest)
+
     def test_direct_verifiers_accept_exact_protected_generation_42_summary(self):
         before, execution, after, index, digest = self.generation_42_transition_fixture()
         source = s.DRILL_PUBLICATION_CORE

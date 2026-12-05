@@ -45,6 +45,23 @@ STREAM_REFRESH = BrokerTransition(
 )
 
 
+WORKER_FIX_INDEX = HERE.parents[1] / "infra/mb03/model-broker-6f0fce1.index.json"
+
+
+def worker_fix_transition():
+    require(WORKER_FIX_INDEX.is_file(), "Missing reviewed worker fix broker publication index")
+    image = PACKAGE + "@sha256:" + hashlib.sha256(WORKER_FIX_INDEX.read_bytes()).hexdigest()
+    require(image != STREAM_REFRESH.candidate_image, "Worker fix must use a new broker image")
+    previous_image = PACKAGE + "@sha256:4ec4c0a68eb21b4a1ce75dd7805bb67e252ff725ff5974174461adfdfd974108"
+    require(readiness["execution_image"](image, WORKER_FIX_INDEX) != previous_image,
+            "Worker fix must change the runnable broker image")
+    return BrokerTransition(
+        generation=3, previous_revision=NAME + "-00003-x6r", previous_runtime_image=previous_image,
+        spec_sha256="6cc6c4bea4f1dfa4bd26f2c95d762b68b292d9ab438a72a1118cb2bbe60aa450",
+        candidate_image=image, index=WORKER_FIX_INDEX, current_upstream_version="3",
+    )
+
+
 def require(ok, message):
     if not ok:
         raise ValueError(message)
@@ -148,7 +165,14 @@ def rollout(request, apply=False, pause=time.sleep, *, transition=INITIAL):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--stream-refresh", action="store_true", help="Use the reviewed generation-2 image-only transition")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--worker-fix", action="store_true", help="Use the reviewed generation-3 image-only transition")
+    modes.add_argument("--stream-refresh", action="store_true", help="Use the reviewed generation-2 image-only transition")
     args = parser.parse_args()
     cloud = readiness["cloud_request"]
-    print(json.dumps(rollout(cloud, args.apply, transition=STREAM_REFRESH if args.stream_refresh else INITIAL), indent=2))
+    transition = INITIAL
+    if args.worker_fix:
+        transition = worker_fix_transition()
+    elif args.stream_refresh:
+        transition = STREAM_REFRESH
+    print(json.dumps(rollout(cloud, args.apply, transition=transition), indent=2))
