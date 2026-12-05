@@ -124,6 +124,33 @@ class BrokerRolloutTests(unittest.TestCase):
             broker.rollout(self.api, True)
         self.assertEqual(self.writes, 0)
 
+    def test_preview_rejects_extra_configuration_annotation_before_apply(self):
+        def preview(method, path, body=None):
+            result = self.api(method, path, body)
+            if path.endswith("?dryRun=all"):
+                result["metadata"]["annotations"]["example.com/unreviewed-setting"] = "fixture"
+            return result
+        with self.assertRaisesRegex(ValueError, "configuration annotations"):
+            broker.rollout(preview, apply=True)
+        self.assertEqual(self.writes, 0)
+
+    def test_readback_checks_configuration_and_allows_new_provider_operation_id(self):
+        def readback(method, path, body=None):
+            result = self.api(method, path, body)
+            if self.writes and path == broker.SERVICE and method == "GET":
+                result["metadata"]["annotations"].update(extra)
+            return result
+        for extra, acceptable in [({"run.googleapis.com/operation-id": "provider-operation"}, True),
+                                  ({"example.com/unreviewed-setting": "fixture"}, False)]:
+            with self.subTest(extra=extra):
+                self.setUp()
+                if acceptable:
+                    self.assertEqual(broker.rollout(readback, apply=True)["generation"], 2)
+                else:
+                    with self.assertRaisesRegex(ValueError, "configuration annotations"):
+                        broker.rollout(readback, apply=True)
+                self.assertEqual(self.writes, 1)
+
     def test_changed_resource_version_after_preview_stops_write(self):
         def concurrent(method, path, body=None):
             result = self.api(method, path, body)

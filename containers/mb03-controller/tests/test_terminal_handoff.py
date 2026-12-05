@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import json
 import subprocess
 import sys
@@ -415,6 +416,13 @@ class SuccessorHandoff(unittest.TestCase):
         source = s.WORKER_FIX_SOURCE
         with self.assertRaisesRegex(ValueError, "Missing reviewed"):
             s.preview_rehearsal_image_transition(job, execution, source, digest)
+        unchanged = json.loads(index)
+        linux, = [m for m in unchanged["manifests"] if m.get("platform", {}).get("architecture") == "amd64"]
+        linux["digest"] = s.GEN43_AMD64_DIGEST
+        repackaged = json.dumps(unchanged).encode()
+        s.WORKER_FIX_INDEX.write_bytes(repackaged)
+        with self.assertRaisesRegex(ValueError, "runnable controller image"):
+            s.preview_rehearsal_image_transition(job, execution, source, "sha256:" + hashlib.sha256(repackaged).hexdigest())
         s.WORKER_FIX_INDEX.write_bytes(index)
         provider = Mock(side_effect=[job, execution])
         with patch.object(rollout, "check_run_scope"):

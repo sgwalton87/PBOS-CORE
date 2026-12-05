@@ -41,6 +41,7 @@ DRILL_SPEC_SHA = "8446da0bfe2ef30c2d77e89d85c5edf37bec20758be497a27b8fd3babb0a7d
 WORKER_FIX_SOURCE = "6f0fce1d924b285be3f3f39ae9e0bd1470c7f1fc"
 WORKER_FIX_INDEX = h.HERE.parents[1] / "infra/mb03/controller-6f0fce1.index.json"
 WORKER_FIX_SCHEMA = "pbos.mb03.generation-43-controller-refresh.v1"
+GEN43_AMD64_DIGEST = "sha256:2d32ec2615162036acc6380d4475b457affd4293c325d3fe04beb2190dd2ad6f"
 GEN43_SPEC_SHA = "14b1e4e1d5973e45c43f0a1dfb4fb4118076e7dc22fd012b7f1dc52c92c60e5e"
 REHEARSAL_GENERATION = 41
 REHEARSAL_SOURCE = "86501dda55ec16f5108de6ab8884cc122f242386"
@@ -198,8 +199,12 @@ def preview_rehearsal_image_transition(job, execution, candidate_core, candidate
         elif generation == 43:
             require(candidate_core == WORKER_FIX_SOURCE, "Expected the reviewed worker fix image source")
             require(WORKER_FIX_INDEX.is_file(), "Missing reviewed worker fix controller publication index")
-            require(candidate_digest == "sha256:" + hashlib.sha256(WORKER_FIX_INDEX.read_bytes()).hexdigest(),
+            reviewed_index = WORKER_FIX_INDEX.read_bytes()
+            require(candidate_digest == "sha256:" + hashlib.sha256(reviewed_index).hexdigest(),
                     "Controller image differs from the reviewed worker fix publication")
+            runtime_image = h.readiness["common"]["execution_image_from_index"](after, reviewed_index)
+            require(runtime_image != checked_image(GEN43_AMD64_DIGEST),
+                    "Worker fix must change the runnable controller image")
             schema = WORKER_FIX_SCHEMA
     meta, status = job["metadata"], job["status"]
     latest, count = status["latestCreatedExecution"], status["executionCount"]

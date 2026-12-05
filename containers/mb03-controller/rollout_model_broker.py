@@ -82,6 +82,13 @@ def check_ready(service, generation):
     return name
 
 
+def configuration_annotations(metadata):
+    # Cloud Run adds status, identity and operation annotations during reconciliation.
+    reported = {"run.googleapis.com/ingress-status", "run.googleapis.com/urls", "run.googleapis.com/operation-id",
+                "serving.knative.dev/creator", "serving.knative.dev/lastModifier"}
+    return {key: value for key, value in metadata.get("annotations", {}).items() if key not in reported}
+
+
 def manifest(service, transition=INITIAL):
     require(check_ready(service, transition.generation) == transition.previous_revision, "Unexpected serving baseline")
     encoded = json.dumps(service["spec"], sort_keys=True, separators=(",", ":")).encode()
@@ -92,10 +99,7 @@ def manifest(service, transition=INITIAL):
     result["metadata"] = {k: copy.deepcopy(meta[k]) for k in ("name", "namespace", "resourceVersion", "labels")}
     require(meta["annotations"].get("run.googleapis.com/ingress") == "all"
             and meta["annotations"].get("run.googleapis.com/maxScale") == "20", "Service ingress or scaling drift")
-    # Preserve configuration annotations. Exclude provider-reported status/identity fields.
-    ignored = {"run.googleapis.com/ingress-status", "run.googleapis.com/urls", "run.googleapis.com/operation-id",
-               "serving.knative.dev/creator", "serving.knative.dev/lastModifier"}
-    result["metadata"]["annotations"] = {k: v for k, v in meta["annotations"].items() if k not in ignored}
+    result["metadata"]["annotations"] = configuration_annotations(meta)
     spec = result["spec"]["template"]["spec"]
     container, = spec["containers"]
     container["image"] = transition.candidate_image
@@ -107,8 +111,8 @@ def manifest(service, transition=INITIAL):
 
 def check_settings(service, expected):
     require(service["spec"] == expected["spec"], "Cloud Run returned different broker settings")
-    for key, value in expected["metadata"]["annotations"].items():
-        require(service["metadata"]["annotations"].get(key) == value, "Changed service annotation " + key)
+    require(configuration_annotations(service["metadata"]) == configuration_annotations(expected["metadata"]),
+            "Cloud Run returned different broker configuration annotations")
     require(service["metadata"]["labels"] == expected["metadata"]["labels"], "Changed service labels")
 
 
