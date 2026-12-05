@@ -148,6 +148,29 @@ class RehearsalStorageAccessTest(unittest.TestCase):
                 self.assertEqual(proposal["baselinePolicySha256"], access.digest(snapshot))
                 self.assertEqual(proposal["proposedPolicySha256"], access.digest(proposal["policy"]))
 
+    def test_policy_plan_holds_while_another_attempt_still_has_runtime_writes(self):
+        previous = access.storage_access_plan(NEIGHBOR)["proposedBucketBindings"]
+        for entry in previous:
+            for member in (f"serviceAccount:{PRINCIPAL}", "allAuthenticatedUsers", "allUsers"):
+                with self.subTest(bucket=entry["bucket"], member=member, role=entry["binding"]["role"]):
+                    grant = {**entry["binding"], "members": [member]}
+                    policies = [self.policy_snapshot(bucket, version=3,
+                                bindings=[grant] if bucket == entry["bucket"] else []) for bucket in (DATA, JOURNAL)]
+                    with self.assertRaisesRegex(access.HandoffError, "another rehearsal attempt"):
+                        access.prepare_bucket_policies(access.storage_access_plan(ATTEMPT), *policies)
+
+    def test_renamed_neighbor_grant_is_detected_and_unrelated_principal_is_preserved(self):
+        entry = access.storage_access_plan(NEIGHBOR)["proposedBucketBindings"][0]["binding"]
+        renamed = {**entry, "condition": {**entry["condition"], "title": "custom-title"}}
+        data = self.policy_snapshot(DATA, version=3, bindings=[renamed])
+        journal = self.policy_snapshot(JOURNAL)
+        with self.assertRaisesRegex(access.HandoffError, "another rehearsal attempt"):
+            access.prepare_bucket_policies(self.plan, data, journal)
+        other = {**entry, "members": ["group:other@example.invalid"]}
+        data = self.policy_snapshot(DATA, version=3, bindings=[other])
+        result = access.prepare_bucket_policies(self.plan, data, journal)
+        self.assertEqual(result["proposedPolicies"][0]["policy"]["bindings"][0], other)
+
     def test_leaves_matching_policy_unchanged_and_preserves_metadata(self):
         additions = [entry["binding"] for entry in self.plan["proposedBucketBindings"] if entry["bucket"] == DATA]
         first = {**additions[0], "condition": {**additions[0]["condition"], "description": "Reviewed earlier"}}
