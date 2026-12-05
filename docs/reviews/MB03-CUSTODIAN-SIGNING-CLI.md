@@ -417,11 +417,27 @@ policies. Each object check supplies its name and type as condition context.
 A bucket-level create denial alone cannot answer an object-name condition.
 The report includes expected allows and denials for the two attempts, including
 denials for creating and deleting the neighboring attempt's lock. The command
-exits nonzero for mismatches or inconclusive evidence. Review data-bucket
-retention and object holds before using the state writer. Journal absence stays
-an independent read on the exact reservation. Save the actual write for the
-separately approved rehearsal.
+exits nonzero for mismatches or inconclusive evidence.
 [Policy Troubleshooter](https://docs.cloud.google.com/policy-intelligence/docs/troubleshoot-access)
+
+Also inspect the live seed generation, state lock, and journal reservation
+from the custodian's authenticated staging session before issuing credentials
+or signing. Supply the exact generation from the reviewed seed record. For
+the lost-acknowledgment drill, use this command.
+
+```sh
+python3 -B containers/mb03-controller/rehearsal_storage_access.py \
+  --attempt-nonce d9ca1596-d6ec-4c70-b1be-de6f0861bdd6 \
+  --inspect-objects 1796413006994507
+```
+
+The command reads metadata for those three exact objects. It reports a present
+lock or reservation, a missing or changed seed generation, and retention or
+holds that could stop replacement or lock removal. A denial or ambiguous
+response leaves absence unverified. Use the final rehearsal's own UUID and
+reviewed generation for its check. Keep this report with the separate runtime
+IAM check and journal protection evidence. Save the actual write for the
+separately approved rehearsal. [Cloud Storage retention](https://docs.cloud.google.com/storage/docs/bucket-lock) · [Object holds](https://docs.cloud.google.com/storage/docs/object-holds)
 
 ## Independent rehearsal draft acknowledgment evidence
 

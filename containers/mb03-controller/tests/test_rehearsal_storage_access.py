@@ -4,6 +4,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from pathlib import Path
+from urllib.parse import quote
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -26,6 +27,7 @@ CREATE = "storage.objects.create"
 DELETE = "storage.objects.delete"
 READ = "storage.objects.get"
 BUCKET_READ = "storage.buckets.get"
+REVIEWED_GENERATION = "1733340004123456"
 
 
 class RehearsalStorageAccessTest(unittest.TestCase):
@@ -256,3 +258,177 @@ class RehearsalStorageAccessTest(unittest.TestCase):
             self.assertEqual(access.read_gcloud(*command), {"name": DATA})
         run.assert_called_once_with(["gcloud", *command, "--project", PROJECT, "--format=json"],
                                     timeout=25, stderr=subprocess.DEVNULL)
+
+
+class RehearsalObjectStateTest(unittest.TestCase):
+    def setUp(self):
+        self.plan = access.storage_access_plan(ATTEMPT, NEIGHBOR)
+        self.buckets = {bucket: {
+            "kind": "storage#bucket", "name": bucket, "projectNumber": "211508256780",
+            "iamConfiguration": {"publicAccessPrevention": "enforced", "uniformBucketLevelAccess": {"enabled": True}},
+            "softDeletePolicy": {"retentionDurationSeconds": "604800"},
+        } for bucket in (DATA, JOURNAL)}
+        self.buckets[JOURNAL]["retentionPolicy"] = {"isLocked": True, "retentionPeriod": "31536000"}
+        self.seed = self.object_metadata(DATA, STATE)
+        self.objects = {(DATA, STATE): self.seed, (DATA, LOCK): None, (JOURNAL, RESERVATION): None}
+        self.bucket_reader = Mock(side_effect=self.read_bucket)
+        self.object_reader = Mock(side_effect=self.read_object)
+
+    def object_metadata(self, bucket, key):
+        return {"kind": "storage#object", "bucket": bucket, "name": key, "generation": REVIEWED_GENERATION}
+
+    def read_bucket(self, *args):
+        command, resource, flags = args[:3], args[3], args[4:]
+        self.assertEqual(command, ("storage", "buckets", "describe"))
+        self.assertIn(resource, (f"gs://{DATA}", f"gs://{JOURNAL}"))
+        self.assertEqual(flags, ("--raw",))
+        return self.buckets[resource.removeprefix("gs://")]
+
+    def read_object(self, bucket, key):
+        record = self.objects[(bucket, key)]
+        if isinstance(record, access.HandoffError):
+            raise record
+        return record
+
+    def inspect(self):
+        return access.inspect_object_state(self.plan, REVIEWED_GENERATION,
+                                           read=self.bucket_reader, read_object=self.object_reader)
+
+    def assertBlocked(self, result, reason):
+        self.assertFalse(result["objectsMatchReview"])
+        self.assertTrue(any(reason in blocker.lower() for blocker in result["blockers"]), result["blockers"])
+        self.assertFalse(result["rehearsalExecutionAuthorized"])
+        self.assertFalse(result["missionExecutionAuthorized"])
+
+    def test_reads_only_both_bucket_metadata_and_three_exact_live_object_names(self):
+        result = self.inspect()
+        self.assertEqual(result["status"], "REHEARSAL_STORAGE_OBJECTS_INSPECTED")
+        self.assertTrue(result["objectsMatchReview"])
+        self.assertEqual(result["blockers"], [])
+        self.assertEqual(result["stateGeneration"], REVIEWED_GENERATION)
+        self.assertFalse(result["lockPresent"])
+        self.assertFalse(result["journalReservationPresent"])
+        self.assertFalse(result["rehearsalExecutionAuthorized"])
+        self.assertFalse(result["missionExecutionAuthorized"])
+        self.assertCountEqual([call.args for call in self.bucket_reader.call_args_list], [
+            ("storage", "buckets", "describe", f"gs://{DATA}", "--raw"),
+            ("storage", "buckets", "describe", f"gs://{JOURNAL}", "--raw"),
+        ])
+        self.assertCountEqual([call.args for call in self.object_reader.call_args_list], [
+            (DATA, STATE), (DATA, LOCK), (JOURNAL, RESERVATION),
+        ])
+
+    def test_rejects_bucket_metadata_for_foreign_project_bucket_and_access_mode(self):
+        for bucket in (DATA, JOURNAL):
+            for fields in ({"name": bucket + "-other"}, {"projectNumber": "204920004925"},
+                           {"iamConfiguration": {"uniformBucketLevelAccess": {"enabled": False}}}):
+                with self.subTest(bucket=bucket, fields=fields), \
+                        patch.dict(self.buckets, {bucket: {**self.buckets[bucket], **fields}}), \
+                        self.assertRaises(access.HandoffError):
+                    self.inspect()
+
+    def test_holds_for_missing_or_different_reviewed_seed_generation(self):
+        with patch.dict(self.objects, {(DATA, STATE): None}):
+            missing = self.inspect()
+        self.assertBlocked(missing, "state")
+        self.assertIsNone(missing["stateGeneration"])
+
+        different = "1733340004123457"
+        with patch.dict(self.objects, {(DATA, STATE): {**self.seed, "generation": different}}):
+            mismatch = self.inspect()
+        self.assertBlocked(mismatch, "generation")
+        self.assertEqual(mismatch["stateGeneration"], different)
+
+    def test_holds_when_a_live_lock_or_journal_reservation_already_exists(self):
+        for slot, bucket, key, reason in (("lockPresent", DATA, LOCK, "lock"),
+                                          ("journalReservationPresent", JOURNAL, RESERVATION, "reservation")):
+            with self.subTest(key=key), patch.dict(self.objects, {(bucket, key): self.object_metadata(bucket, key)}):
+                result = self.inspect()
+                self.assertBlocked(result, reason)
+                self.assertTrue(result[slot])
+                self.assertEqual(result["stateGeneration"], REVIEWED_GENERATION)
+
+    def test_keeps_provider_denials_inconclusive_for_all_three_exact_objects(self):
+        denial = access.HandoffError("Cannot verify exact object (HTTP 403)")
+        for object_id in tuple(self.objects):
+            with self.subTest(object_id=object_id), patch.dict(self.objects, {object_id: denial}), \
+                    self.assertRaisesRegex(access.HandoffError, "HTTP 403"):
+                self.inspect()
+
+    def test_holds_for_data_bucket_default_event_hold_even_with_versioning(self):
+        settings = {**self.buckets[DATA], "versioning": {"enabled": True}, "defaultEventBasedHold": True}
+        with patch.dict(self.buckets, {DATA: settings}):
+            self.assertBlocked(self.inspect(), "hold")
+
+    def test_holds_for_retention_on_new_state_and_locks_without_object_versioning(self):
+        settings = {**self.buckets[DATA], "retentionPolicy": {"retentionPeriod": "3600"}}
+        with patch.dict(self.buckets, {DATA: settings}):
+            self.assertBlocked(self.inspect(), "retention")
+
+    def test_holds_for_requester_pays_on_either_bucket(self):
+        for bucket in (DATA, JOURNAL):
+            settings = {**self.buckets[bucket], "billing": {"requesterPays": True}}
+            with self.subTest(bucket=bucket), patch.dict(self.buckets, {bucket: settings}), \
+                    self.assertRaisesRegex(access.HandoffError, "Requester Pays.*billing access"):
+                self.inspect()
+        self.object_reader.assert_not_called()
+
+    def test_holds_for_existing_seed_holds_even_with_versioning(self):
+        settings = {**self.buckets[DATA], "versioning": {"enabled": True}}
+        for field in ("eventBasedHold", "temporaryHold"):
+            with self.subTest(field=field), patch.dict(self.buckets, {DATA: settings}), \
+                    patch.dict(self.objects, {(DATA, STATE): {**self.seed, field: True}}):
+                self.assertBlocked(self.inspect(), "hold")
+
+    def test_checks_both_seed_retention_timestamps_and_accounts_for_object_versioning(self):
+        future = "2099-01-01T00:00:00.000Z"
+        past = "2000-01-01T00:00:00Z"
+        for fields in ({"retentionExpirationTime": future},
+                       {"retention": {"mode": "Locked", "retainUntilTime": future}}):
+            with self.subTest(fields=fields), patch.dict(self.objects, {(DATA, STATE): {**self.seed, **fields}}):
+                self.assertBlocked(self.inspect(), "retention")
+                settings = {**self.buckets[DATA], "versioning": {"enabled": True},
+                            "retentionPolicy": {"retentionPeriod": "3600"}}
+                with patch.dict(self.buckets, {DATA: settings}):
+                    self.assertTrue(self.inspect()["objectsMatchReview"])
+
+        with patch.dict(self.objects, {(DATA, STATE): {**self.seed, "retentionExpirationTime": past,
+                                                       "retention": {"mode": "Locked", "retainUntilTime": past}}}):
+            self.assertTrue(self.inspect()["objectsMatchReview"])
+
+    def test_cli_object_inspection_uses_local_identity_and_propagates_failed_readiness(self):
+        args = ["rehearsal_storage_access.py", "--attempt-nonce", ATTEMPT, "--inspect-objects", REVIEWED_GENERATION]
+        with patch.object(sys, "argv", args), patch("builtins.print") as display, \
+                patch.object(access, "preflight_access_token", return_value="test-token") as token, \
+                patch.object(access, "inspect_object_state", return_value={"objectsMatchReview": False}) as inspect:
+            self.assertEqual(access.main(), 1)
+        token.assert_called_once_with()
+        self.assertEqual(inspect.call_args.args, (access.storage_access_plan(ATTEMPT), REVIEWED_GENERATION))
+        self.assertEqual(inspect.call_args.kwargs["read_object"].keywords, {"token": "test-token"})
+        self.assertEqual(json.loads(display.call_args.args[0]), {"objectsMatchReview": False})
+
+    def test_http_reads_only_exact_object_metadata_and_confirms_specific_absence(self):
+        not_found = {"error": {"code": 404, "message": f"No such object: {DATA}/{LOCK}"}}
+        for key, code, body, expected in ((STATE, 200, self.seed, self.seed), (LOCK, 404, not_found, None)):
+            with self.subTest(key=key), patch.object(access.http.client, "HTTPSConnection") as connect:
+                connection = connect.return_value
+                response = connection.getresponse.return_value
+                response.status = code
+                response.read.return_value = json.dumps(body).encode()
+                self.assertEqual(access.read_object_metadata(DATA, key, token="fixture-token"), expected)
+                connect.assert_called_once_with("storage.googleapis.com", timeout=20)
+                connection.request.assert_called_once_with("GET",
+                    f"/storage/v1/b/{DATA}/o/{quote(key, safe='')}?fields=bucket,name,generation,eventBasedHold,"
+                    "temporaryHold,retentionExpirationTime,retention", headers={"Authorization": "Bearer fixture-token"})
+                connection.close.assert_called_once_with()
+
+    def test_http_denial_redirect_or_unrelated_not_found_never_establishes_absence(self):
+        not_found = json.dumps({"error": {"code": 404, "message": f"No such object: {DATA}/{LOCK}-other"}}).encode()
+        for code, body, message in ((403, b"denied", "HTTP 403"), (302, b"redirect", "HTTP 302"),
+                                    (404, not_found, "did not confirm absence")):
+            with self.subTest(code=code), patch.object(access.http.client, "HTTPSConnection") as connect, \
+                    self.assertRaisesRegex(access.HandoffError, message):
+                response = connect.return_value.getresponse.return_value
+                response.status = code
+                response.read.return_value = body
+                access.read_object_metadata(DATA, LOCK, token="fixture-token")
