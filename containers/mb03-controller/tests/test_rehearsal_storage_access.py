@@ -425,6 +425,30 @@ class RehearsalObjectStateTest(unittest.TestCase):
         with patch.dict(self.objects, {(DATA, PACKAGE): access.HandoffError("HTTP 403")}), self.assertRaisesRegex(access.HandoffError, "HTTP 403"):
             inspect()
 
+    def test_pre_sign_inspection_applies_live_journal_protection_requirements(self):
+        def check(bucket, changed):
+            with patch.dict(self.buckets, {bucket: {**self.buckets[bucket], **changed}}):
+                return access.inspect_object_state(self.plan, REVIEWED_GENERATION, before_signing=True,
+                                                   read=self.bucket_reader, read_object=self.object_reader)
+
+        with patch.dict(self.objects, {(DATA, PACKAGE): None}):
+            for bucket in (DATA, JOURNAL):
+                policy = {**self.buckets[bucket]["iamConfiguration"], "publicAccessPrevention": "inherited"}
+                self.assertBlocked(check(bucket, {"iamConfiguration": policy}), "public access prevention")
+            for retention in (None, {}, {"isLocked": False, "retentionPeriod": "31536000"},
+                              {"isLocked": True, "retentionPeriod": "31535999"},
+                              {"isLocked": True, "retentionPeriod": "Infinity"}):
+                with self.subTest(retention=retention):
+                    self.assertBlocked(check(JOURNAL, {"retentionPolicy": retention}), "locked retention")
+            for lifecycle in (None, {"rule": None}, {"rule": [{"action": {"type": "Delete"}}]}):
+                with self.subTest(lifecycle=lifecycle):
+                    self.assertBlocked(check(JOURNAL, {"lifecycle": lifecycle}), "lifecycle")
+            for lifecycle in ({}, {"rule": []}):
+                result = check(JOURNAL, {"lifecycle": lifecycle,
+                    "retentionPolicy": {"isLocked": True, "retentionPeriod": "31536001"}})
+                self.assertTrue(result["objectsMatchReview"])
+                self.assertFalse(result["rehearsalExecutionAuthorized"])
+
     def test_cli_before_signing_checks_package_and_exits_nonzero_if_occupied(self):
         args = ["tool", "--attempt-nonce", ATTEMPT, "--inspect-before-signing", REVIEWED_GENERATION]
         with patch.object(sys, "argv", args), patch("builtins.print"), patch.object(access, "preflight_access_token", return_value="fixture"), \

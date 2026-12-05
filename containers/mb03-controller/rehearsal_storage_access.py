@@ -278,6 +278,16 @@ def inspect_object_state(plan, expected_generation, *, read=read_gcloud, read_ob
         blockers.append("The rehearsal journal reservation already exists")
     package_evidence = {}
     if before_signing:
+        for bucket, record in metadata.items():
+            if record["iamConfiguration"].get("publicAccessPrevention") != "enforced":
+                blockers.append(f"Public access prevention is not enforced on {bucket}")
+        protection = metadata[journal].get("retentionPolicy", {})
+        period = protection.get("retentionPeriod") if isinstance(protection, dict) else None
+        if not valid_generation(period) or int(period) < 31_536_000 or protection.get("isLocked") is not True:
+            blockers.append("The dispatch journal requires locked retention of at least 365 days")
+        lifecycle = metadata[journal].get("lifecycle", {})
+        if not isinstance(lifecycle, dict) or lifecycle.get("rule", []) != []:
+            blockers.append("The dispatch journal lifecycle must have no rules")
         package = checked_object_metadata(data, package_object_name(routes), read_object)
         package_evidence = {"packagePresent": package is not None,
                             "packageGeneration": str(package["generation"]) if package is not None else None}

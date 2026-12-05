@@ -502,6 +502,10 @@ python3 -B containers/mb03-controller/rehearsal_storage_access.py \
   --inspect-before-signing 1796413006994507
 ```
 
+Before signing, the inspector also verifies public access prevention on both buckets,
+locked retention of at least 365 days on the journal, and an empty journal lifecycle
+rule list. The runtime rechecks journal protection with its own identity at reservation.
+
 The command reads metadata for those four exact objects. If a package already exists,
 record its generation and reconcile custody before signing. A passing check is a
 point-in-time observation. Any separately authorized upload must use a create-only
