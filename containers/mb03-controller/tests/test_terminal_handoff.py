@@ -445,6 +445,32 @@ class SuccessorHandoff(unittest.TestCase):
             with self.subTest(changes=changes), patch.dict(target, changes), self.assertRaises(ValueError):
                 s.preview_rehearsal_image_transition(job, execution, source, digest)
 
+    def test_generation_44_reuses_published_image_and_preserves_history(self):
+        job, execution, _, _ = self.generation_41_fixture()
+        job["metadata"]["generation"] = job["status"]["observedGeneration"] = 44
+        s.h.promotion["container"](job["spec"])["image"] = s.checked_image(s.GEN44_INDEX_DIGEST)
+        self.enterContext(patch.object(s, "GEN44_SPEC_SHA", s.checksum(job["spec"])))
+        index = s.COLLECTOR_FIX_INDEX.read_bytes()
+        digest = "sha256:" + hashlib.sha256(index).hexdigest()
+        source = s.COLLECTOR_FIX_SOURCE
+        with patch.object(rollout, "check_run_scope"):
+            request = Mock(side_effect=[job, execution])
+            preview = rollout.run("plan", "1", "b" * 40, digest, "", index, image_source=source, request=request)
+        self.assertEqual([call.args[0] for call in request.call_args_list], ["GET", "GET"])
+        self.assertEqual(preview["plan"]["schema"], s.COLLECTOR_FIX_SCHEMA)
+        self.assertEqual(preview["requiredApprovalComment"], s.approval_comment(preview["planSha256"], 44))
+        after = copy.deepcopy(job)
+        after["metadata"].update(generation=45, resourceVersion="after")
+        after["status"]["observedGeneration"] = 45
+        s.h.promotion["container"](after["spec"])["image"] = s.checked_image(digest)
+        verified = s.verify_rehearsal_image_transition(preview, preview["planSha256"], job, execution, after, index)
+        self.assertEqual((verified["generation"], verified["executionCount"], verified["missionAuthorized"]), (45, 34, False))
+        for wrong_source, wrong_digest in [(source, s.DRILL_PUBLICATION_DIGEST), (s.WORKER_FIX_SOURCE, digest)]:
+            with self.subTest(wrong_source=wrong_source, wrong_digest=wrong_digest), self.assertRaises(ValueError):
+                s.preview_rehearsal_image_transition(job, execution, wrong_source, wrong_digest)
+        with patch.dict(job["status"], executionCount=35), self.assertRaisesRegex(ValueError, "execution count"):
+            s.preview_rehearsal_image_transition(job, execution, source, digest)
+
     def test_direct_verifiers_accept_exact_protected_generation_42_summary(self):
         before, execution, after, index, digest = self.generation_42_transition_fixture()
         source = s.DRILL_PUBLICATION_CORE

@@ -47,8 +47,9 @@ def run(mode, run_id, core, digest, reviewed_sha, index, *, image_source=None, a
     generation, schema = {
         transition.DRILL_PUBLICATION_CORE: (42, transition.DRILL_REFRESH_SCHEMA),
         transition.WORKER_FIX_SOURCE: (43, transition.WORKER_FIX_SCHEMA),
+        transition.COLLECTOR_FIX_SOURCE: (44, transition.COLLECTOR_FIX_SCHEMA),
     }.get(source, (41, transition.REFRESH_SCHEMA))
-    require(source == core or generation in (42, 43), "Unreviewed image source")
+    require(source == core or generation in (42, 43, 44), "Unreviewed image source")
     check_run_scope(run_id, core, approval, api, generation)
     before, execution = transition.read_rehearsal_transition_baseline(request)
     preview = transition.preview_rehearsal_image_transition(before, execution, source, digest)

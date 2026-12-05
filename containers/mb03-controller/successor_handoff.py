@@ -43,6 +43,12 @@ WORKER_FIX_INDEX = h.HERE.parents[1] / "infra/mb03/controller-6f0fce1.index.json
 WORKER_FIX_SCHEMA = "pbos.mb03.generation-43-controller-refresh.v1"
 GEN43_AMD64_DIGEST = "sha256:2d32ec2615162036acc6380d4475b457affd4293c325d3fe04beb2190dd2ad6f"
 GEN43_SPEC_SHA = "14b1e4e1d5973e45c43f0a1dfb4fb4118076e7dc22fd012b7f1dc52c92c60e5e"
+COLLECTOR_FIX_SOURCE = "e291d5bfe3b84372e40a1666cad22bb9f5b5fcaa"
+COLLECTOR_FIX_INDEX = h.HERE.parents[1] / "infra/mb03/controller-e291d5b.index.json"
+COLLECTOR_FIX_SCHEMA = "pbos.mb03.generation-44-controller-refresh.v1"
+GEN44_INDEX_DIGEST = "sha256:dbf5db493139f8e81c056dd96dcd7c338ba0646dfaffaafbf0df4a29d9419e41"
+GEN44_AMD64_DIGEST = "sha256:2ceb8d36ef390d3dde307ad39135360c8bc57fb3009af1f20551041c13ca18f3"
+GEN44_SPEC_SHA = "641acb71b4db4560201a864772c3e87697aef4cdadf91abdc39959651e26c2f7"
 REHEARSAL_GENERATION = 41
 REHEARSAL_SOURCE = "86501dda55ec16f5108de6ab8884cc122f242386"
 REHEARSAL_CONTROLLER_DIGEST = "sha256:db0e215bd4731213aa156303c4d15cf411380d00dc0b2fcc04748a5aee49862f"
@@ -160,11 +166,12 @@ def candidate_spec(before, controller_image, update_worker):
 
 def transition_source(job):
     generation = int(job["metadata"]["generation"])
-    if generation in (REHEARSAL_GENERATION, 42, 43):
+    if generation in (REHEARSAL_GENERATION, 42, 43, 44):
         spec_sha, digest = {
             REHEARSAL_GENERATION: (REHEARSAL_SPEC_SHA, REHEARSAL_CONTROLLER_DIGEST),
             42: (DRILL_SPEC_SHA, DRILL_BASELINE_DIGEST),
             43: (GEN43_SPEC_SHA, DRILL_PUBLICATION_DIGEST),
+            44: (GEN44_SPEC_SHA, GEN44_INDEX_DIGEST),
         }[generation]
         check_signed_job_identity(job, generation)
         require(checksum(job["spec"]) == spec_sha, f"Generation {generation} job spec differs from the reviewed rollout")
@@ -187,7 +194,7 @@ def preview_rehearsal_image_transition(job, execution, candidate_core, candidate
             and after not in (before, h.IMAGE, continuation.IMAGE, checked_image(DEPLOYED_DIGEST)),
             "New candidate Core commit and controller image are required")
     schema = TWO_IMAGE_TRANSITION_SCHEMA if update_worker else TRANSITION_SCHEMA
-    if generation in (REHEARSAL_GENERATION, 42, 43):
+    if generation in (REHEARSAL_GENERATION, 42, 43, 44):
         require(not update_worker, f"Generation {generation} permits only the controller image to change")
         require(candidate_core != REHEARSAL_SOURCE, "Candidate Core matches the deployed generation-41 source")
         require(checksum(execution) == REHEARSAL_EXECUTION_SHA, "Historical gj87g execution differs from the reviewed export")
@@ -196,16 +203,18 @@ def preview_rehearsal_image_transition(job, execution, candidate_core, candidate
             require((candidate_core, candidate_digest) == (DRILL_PUBLICATION_CORE, DRILL_PUBLICATION_DIGEST),
                     "Expected the exact controller publication from run 47447706390")
             schema = DRILL_REFRESH_SCHEMA
-        elif generation == 43:
-            require(candidate_core == WORKER_FIX_SOURCE, "Expected the reviewed worker fix image source")
-            require(WORKER_FIX_INDEX.is_file(), "Missing reviewed worker fix controller publication index")
-            reviewed_index = WORKER_FIX_INDEX.read_bytes()
+        elif generation in (43, 44):
+            source, index, previous, schema = {
+                43: (WORKER_FIX_SOURCE, WORKER_FIX_INDEX, GEN43_AMD64_DIGEST, WORKER_FIX_SCHEMA),
+                44: (COLLECTOR_FIX_SOURCE, COLLECTOR_FIX_INDEX, GEN44_AMD64_DIGEST, COLLECTOR_FIX_SCHEMA),
+            }[generation]
+            require(candidate_core == source, "Expected the reviewed controller fix image source")
+            require(index.is_file(), "Missing reviewed controller publication index")
+            reviewed_index = index.read_bytes()
             require(candidate_digest == "sha256:" + hashlib.sha256(reviewed_index).hexdigest(),
-                    "Controller image differs from the reviewed worker fix publication")
+                    "Controller image differs from the reviewed publication")
             runtime_image = h.readiness["common"]["execution_image_from_index"](after, reviewed_index)
-            require(runtime_image != checked_image(GEN43_AMD64_DIGEST),
-                    "Worker fix must change the runnable controller image")
-            schema = WORKER_FIX_SCHEMA
+            require(runtime_image != checked_image(previous), "Fix must change the runnable controller image")
     meta, status = job["metadata"], job["status"]
     latest, count = status["latestCreatedExecution"], status["executionCount"]
     name, outcome = latest["name"], latest["completionStatus"]
@@ -261,7 +270,7 @@ def reviewed_transition(preview, reviewed_sha, before, execution, index_bytes):
     bare_preview = {key: preview[key] for key in preview_fields}
     plan = bare_preview["plan"]
     schema = plan["schema"]
-    require(schema in (TRANSITION_SCHEMA, TWO_IMAGE_TRANSITION_SCHEMA, REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA), "Unrecognized image transition plan")
+    require(schema in (TRANSITION_SCHEMA, TWO_IMAGE_TRANSITION_SCHEMA, REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA, COLLECTOR_FIX_SCHEMA), "Unrecognized image transition plan")
     update_worker = schema == TWO_IMAGE_TRANSITION_SCHEMA
     image_digest = plan["candidateImage"].rsplit("@", 1)[-1]
     expected = preview_rehearsal_image_transition(before, execution, plan["candidateCore"], image_digest,
@@ -272,7 +281,7 @@ def reviewed_transition(preview, reviewed_sha, before, execution, index_bytes):
     image = expected["plan"]["candidateImage"]
     amd64 = h.readiness["common"]["execution_image_from_index"](image, index_bytes)
     if fields == protected_fields:
-        require(schema in (REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA)
+        require(schema in (REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA, COLLECTOR_FIX_SCHEMA)
                 and preview["controllerAmd64Image"] == amd64
                 and preview["requiredApprovalComment"] == approval_comment(reviewed_sha, plan["generation"]),
                 "Protected transition summary differs from the verified image or approval comment")
@@ -332,7 +341,7 @@ def read_rehearsal_transition_baseline(request):
 
 def rollout_reviewed_rehearsal_transition(request, mode, preview, reviewed_sha, index_bytes, *, pause=time.sleep):
     """Preview or replace the signed job once after a protected caller verifies independent approval."""
-    require(mode in ("--preview", "--apply") and preview["plan"]["schema"] in (TWO_IMAGE_TRANSITION_SCHEMA, REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA),
+    require(mode in ("--preview", "--apply") and preview["plan"]["schema"] in (TWO_IMAGE_TRANSITION_SCHEMA, REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA, COLLECTOR_FIX_SCHEMA),
             "Expected a reviewed rehearsal rollout")
     require(isinstance(reviewed_sha, str) and re.fullmatch(r"[0-9a-f]{64}", reviewed_sha)
             and reviewed_sha == preview["planSha256"], "Expected the independently reviewed plan SHA-256")

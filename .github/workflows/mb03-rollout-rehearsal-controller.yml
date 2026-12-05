@@ -6,6 +6,7 @@ on:
       - .github/workflows/mb03-rollout-rehearsal-controller.yml
       - containers/mb03-controller/rehearsal_controller_rollout.py
       - infra/mb03/controller-6f0fce1.index.json
+      - infra/mb03/controller-e291d5b.index.json
       - containers/mb03-controller/successor_handoff.py
       - containers/mb03-controller/tests/test_rehearsal_controller_rollout.py
       - containers/mb03-controller/tests/test_terminal_handoff.py
@@ -23,7 +24,7 @@ on:
       image_source:
         description: Choose the reviewed image publication for the source job generation
         type: choice
-        options: [current-main, generation-42-publication, generation-43-publication]
+        options: [current-main, generation-42-publication, generation-43-publication, generation-44-publication]
         default: current-main
       reviewed_plan_sha:
         description: Exact plan SHA-256 for apply, blank for plan
@@ -88,6 +89,8 @@ jobs:
             source=74bdf0c6eb704565af6e7893178e9baf3fc8b83e
           elif [[ "$IMAGE_SOURCE" == generation-43-publication ]]; then
             source=6f0fce1d924b285be3f3f39ae9e0bd1470c7f1fc
+          elif [[ "$IMAGE_SOURCE" == generation-44-publication ]]; then
+            source=e291d5bfe3b84372e40a1666cad22bb9f5b5fcaa
           fi
           digest=$(gcloud artifacts docker images describe "$image:$source" \
             --project=pbos-genesis-staging --format='value(image_summary.digest)')
