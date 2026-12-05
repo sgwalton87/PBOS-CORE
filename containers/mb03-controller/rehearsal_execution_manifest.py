@@ -10,7 +10,7 @@ from rehearsal_gate import (EPHEMERAL_CREDENTIAL_ENV, JOB, REHEARSAL_CONTROLLER_
                             require_broker_admin_reference, reviewed_playbook_source, storage_bindings, verify_isolated_storage)
 from rehearsal_manifest import (ARGS, COMMAND, SECRET_ANNOTATION, SERVICE_ACCOUNT, indexed, job_template, numbered_secret,
                                 read_readiness_job, require_distinct_secret_version, require_separate_operator_key,
-                                secret_volume, task_secret_names)
+                                reviewed_signed_args, secret_volume, signed_config_sha256, task_secret_names)
 from rehearsal_readiness import reviewed_readiness_workload
 from writer_handoff import HandoffError, require
 
@@ -21,7 +21,7 @@ PROVIDER_FILE = "/var/lib/pbos-private/provider-private.pem"
 REHEARSAL_WRITER_BOT_ID = 365019426
 
 
-def prepare_execution_manifest(readiness, reviewed_sha, signed, inputs, *, ack_drill=False):
+def prepare_execution_manifest(readiness, reviewed_sha, signed, inputs, *, reviewed_signed_sha, ack_drill=False):
     require(isinstance(inputs, dict) and set(inputs) == {"writerBotId", "writerSecret", "vercelSecret"},
             "Expected a writer bot ID and two numbered rehearsal credential references")
     require(type(ack_drill) is bool, "Expected an explicit rehearsal mode")
@@ -39,10 +39,13 @@ def prepare_execution_manifest(readiness, reviewed_sha, signed, inputs, *, ack_d
     signed_container, = signed_task["containers"]
     signed_policy = controller_runtime_policy_sha(signed["spec"]["template"].get("metadata"), signed_task)
     runtime_policy = controller_runtime_policy_sha(continuation["spec"]["template"].get("metadata"), task)
+    require(reviewed_signed_args(signed_container["args"]), "Unexpected signed controller arguments for rehearsal")
     require(signed_task["serviceAccountName"] == task["serviceAccountName"] == SERVICE_ACCOUNT
-            and signed_container["command"] == COMMAND and signed_container["args"][:2] == ARGS
+            and signed_container["command"] == COMMAND
             and signed_container["image"] == container["image"] and signed_policy == runtime_policy,
             "Readiness and signed controller image, identity, or workload policy differ")
+    config_sha = signed_config_sha256(signed)
+    require(config_sha == reviewed_signed_sha, "Signed controller configuration changed since readiness review")
     verify_isolated_storage(storage_bindings(signed_task), storage_bindings(task))
     require(literal_env(signed_container, "PBOS_PLAYBOOK_SOURCE_SHA") == reviewed_playbook_source(container),
             "Readiness differs from the reviewed Playbook source")
@@ -108,7 +111,7 @@ def prepare_execution_manifest(readiness, reviewed_sha, signed, inputs, *, ack_d
     require_rehearsal_execution_mode(container, attempt)
     return {"manifest": continuation, "verification": {
         "status": "REHEARSAL_EXECUTION_MANIFEST_PREPARED", "manifestSha256": digest(continuation),
-        "readinessManifestSha256": reviewed_sha, "signedSpecSha256": digest(signed["spec"]),
+        "readinessManifestSha256": reviewed_sha, "signedSpecSha256": digest(signed["spec"]), "signedConfigSha256": config_sha,
         "attemptNonce": attempt, "ackDrill": ack_drill, "writerBotId": bot,
         "credentialVersions": execution_credential_versions(continuation, container),
         "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False,
@@ -119,6 +122,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--readiness-job", type=Path, required=True)
     parser.add_argument("--reviewed-readiness-sha", required=True)
+    parser.add_argument("--reviewed-signed-config-sha", required=True, help="Signed controller configuration SHA-256 from the independent readiness review")
     parser.add_argument("--signed-job", type=Path, required=True)
     parser.add_argument("--inputs", type=Path, required=True,
                         help=f"JSON with writerBotId {REHEARSAL_WRITER_BOT_ID}, writerSecret, and vercelSecret. "
@@ -127,7 +131,8 @@ def main():
     args = parser.parse_args()
     try:
         output = prepare_execution_manifest(read_readiness_job(args.readiness_job), args.reviewed_readiness_sha,
-            read_review_export(args.signed_job), read_review_export(args.inputs), ack_drill=args.ack_drill)
+            read_review_export(args.signed_job), read_review_export(args.inputs), reviewed_signed_sha=args.reviewed_signed_config_sha,
+            ack_drill=args.ack_drill)
         print(json.dumps(output, sort_keys=True))
     except HandoffError as error:
         parser.exit(1, f"Execution manifest held: {error}\n")

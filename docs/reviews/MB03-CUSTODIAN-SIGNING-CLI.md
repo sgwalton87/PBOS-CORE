@@ -321,6 +321,14 @@ signed controller export. Use the verified fixture bot user ID `365019426` for
 both `writerBotId` and `WRITER_BOT_ID` in the commands below. The App ID and
 installation ID identify different records. [Fixture writer setup](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7426735129)
 
+Set `REVIEWED_SIGNED_CONFIG_SHA` to `signedConfigSha256` from the independently
+reviewed readiness report. This pins the signed workload and effective secret
+aliases. The existing rollout comparison excludes the provider’s client-name
+and client-version annotations. For the reviewed generation-42 candidate,
+`signedSpecSha256` from the earlier report is also the configuration pin. Use the recorded review value when
+checking a fresh provider export. If the configuration differs, reconcile it
+before issuing credentials or signing.
+
 Set `writerSecret` and `vercelSecret` to objects with `name` and numbered
 `version` strings. The renderer takes only references and emits a manifest
 digest for review. It preserves the existing read-only mounts, fixture UUID,
@@ -329,6 +337,7 @@ controller identity, and task policy, and fills in the execution-only bindings.
 ```sh
 python3 -B containers/mb03-controller/rehearsal_execution_manifest.py \
   --readiness-job "$READINESS_MANIFEST" --reviewed-readiness-sha "$REVIEWED_MANIFEST_SHA" \
+  --reviewed-signed-config-sha "$REVIEWED_SIGNED_CONFIG_SHA" \
   --signed-job "$SIGNED_JOB_EXPORT" --inputs "$REHEARSAL_EXECUTION_INPUTS" --ack-drill
 ```
 
