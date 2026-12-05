@@ -26,6 +26,9 @@ BROKER_STREAM_EVENT = "pbos.mb03.rehearsal-broker-stream.v1"
 BROKER_STREAM_PROOF = "pbos.mb03.rehearsal-broker-proof.v2"
 ISSUE = f"https://api.github.com/repos/{REPO}/issues/95"
 REVIEWER = 359396399
+# Dedicated fixture writer bot user ID from the reviewed App setup.
+# https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7426735129
+REHEARSAL_WRITER_BOT_ID = 365019426
 HASH = r"[0-9a-f]{64}"
 ATTEMPT_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 MAX_WORKER_ARCHIVE = 8 * 1024 * 1024
@@ -557,8 +560,9 @@ def rehearsal_stdout_marker(logs, schema, status, execution_name, started, compl
 
 
 def require_executed_writer(bot, container):
-    require(type(bot) is int and 0 < bot < 2**53 and literal_env(container, "PBOS_REHEARSAL_WRITER_BOT_ID") == str(bot),
-            "Rehearsal writer bot ID differs from the executed configuration")
+    require(exact_integer(bot, REHEARSAL_WRITER_BOT_ID)
+            and literal_env(container, "PBOS_REHEARSAL_WRITER_BOT_ID") == str(bot),
+            "Rehearsal writer must match the reviewed bot ID and executed configuration")
 
 
 def controller_publication(result, container, *, ack_drill=False):
@@ -650,6 +654,7 @@ def check_broker_stream_receipt(receipt):
             "Rehearsal broker stream proof is missing, changed or unrelated")
     publication = proof["publication"]
     require(isinstance(publication, dict) and set(publication) == {"writerBotId", "draftNumber", "draftHead"}
+            and exact_integer(publication["writerBotId"], REHEARSAL_WRITER_BOT_ID)
             and all(exact_integer(publication[key], receipt.get(key)) and 0 < publication[key] < 2**53
                     for key in ("writerBotId", "draftNumber"))
             and publication["draftHead"] == receipt["draftHead"] and isinstance(proof["providerAuthorityId"], str)
@@ -1045,7 +1050,7 @@ def verify_fixture_ref(root, branch, expected, api):
 def read_fixture_draft(execution, worker_digest, bot_id, api, *, ack_drill=False):
     branch = DRILL_BRANCH if ack_drill else FIXTURE_BRANCH
     require_disposable_execution(execution)
-    require(type(bot_id) is int and bot_id > 0 and isinstance(worker_digest, str)
+    require(exact_integer(bot_id, REHEARSAL_WRITER_BOT_ID) and isinstance(worker_digest, str)
             and re.fullmatch(HASH, worker_digest), "Invalid disposable publication identity")
     root = f"repos/{FIXTURE_REPO}"
     repository = api(root)

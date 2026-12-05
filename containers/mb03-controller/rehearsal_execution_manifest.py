@@ -4,7 +4,8 @@ import copy
 import json
 from pathlib import Path
 
-from rehearsal_gate import (EPHEMERAL_CREDENTIAL_ENV, JOB, REHEARSAL_CONTROLLER_MODE, cloud_run_env_secret_version,
+from rehearsal_gate import (EPHEMERAL_CREDENTIAL_ENV, JOB, REHEARSAL_CONTROLLER_MODE, REHEARSAL_WRITER_BOT_ID,
+                            cloud_run_env_secret_version,
                             cloud_run_secret_aliases, cloud_run_secret_version, controller_runtime_policy_sha, digest,
                             execution_credential_versions, literal_env, read_review_export, require_rehearsal_execution_mode,
                             require_broker_admin_reference, require_separate_rehearsal_secrets, reviewed_playbook_source,
@@ -17,9 +18,6 @@ from writer_handoff import HandoffError, require
 
 PROVIDER_MOUNT = "/var/run/secrets/mb03/provider"
 PROVIDER_FILE = "/var/lib/pbos-private/provider-private.pem"
-# Dedicated fixture writer bot user ID from the reviewed App setup.
-# https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7426735129
-REHEARSAL_WRITER_BOT_ID = 365019426
 
 
 def prepare_execution_manifest(readiness, reviewed_sha, signed, inputs, *, reviewed_signed_sha, ack_drill=False):
