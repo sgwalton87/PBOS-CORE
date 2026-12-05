@@ -394,9 +394,10 @@ python3 -B containers/mb03-controller/rehearsal_execution_preflight.py \
   --manifest "$EXECUTION_RENDER_OUTPUT" --reviewed-manifest-sha "$REVIEWED_EXECUTION_MANIFEST_SHA" --live
 ```
 
-The preflight checks the Ready job against the reviewed configuration and
-reads the exact writer and Vercel versions' names and states. Both versions
-must be `ENABLED`. To review provider exports locally, replace `--live` with
+The preflight checks the Ready job against the reviewed configuration, checks
+the isolated rehearsal bindings and provider signing mount, and reads the exact
+writer and Vercel versions' names and states. Both versions must be `ENABLED`.
+To review provider exports locally, replace `--live` with
 `--job-export "$EXECUTION_JOB_EXPORT" --secret-version-exports "$EXECUTION_SECRET_VERSION_METADATA"`.
 The latter input is a JSON array with a `name` and `state` for each version.
 Keep the check close to signing and submission. Credential authentication and

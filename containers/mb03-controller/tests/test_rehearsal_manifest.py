@@ -192,6 +192,34 @@ class RehearsalManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(manifest.HandoffError, "separate Secret Manager names"):
             execution_preflight.verify_execution_preflight(candidate, manifest.digest(candidate), job, records)
 
+    def test_execution_preflight_rejects_invalid_bindings_even_when_the_ready_job_matches(self):
+        output, job, records = self.execution_preflight_fixture()
+        for binding, diagnostic in (
+                ("provider path", "literal PBOS_PROVIDER_SIGNING_KEY_FILE"),
+                ("provider mount", "mounts with no additional volumes"),
+                ("database secret", "protected Mission 001 custody secrets"),
+                ("operator secret", "protected broker secrets")):
+            candidate = copy.deepcopy(output["manifest"])
+            candidate_task = task(candidate)
+            container, = candidate_task["containers"]
+            if binding == "provider path":
+                container["env"] = [entry for entry in container["env"] if entry["name"] != "PBOS_PROVIDER_SIGNING_KEY_FILE"]
+            elif binding == "provider mount":
+                container["volumeMounts"] = [mount for mount in container["volumeMounts"]
+                                             if mount["mountPath"] != execution_manifest.PROVIDER_MOUNT]
+            elif binding == "database secret":
+                env = manifest.indexed(container["env"], "name", "test environment entry")
+                env["PBOS_DATABASE_URL"]["valueFrom"]["secretKeyRef"]["name"] = "mb03-staging-writer-grant"
+            else:
+                volumes = manifest.indexed(candidate_task["volumes"], "name", "test volume")
+                volumes["operator-public-key"]["secret"]["secretName"] = "mb03-model-upstream-api-key"
+            sha = manifest.digest(candidate)
+            deployed = {**job, "spec": copy.deepcopy(candidate["spec"])}
+            wrapped = {"manifest": candidate, "verification": {**output["verification"], "manifestSha256": sha}}
+            for document in (candidate, wrapped):
+                with self.subTest(binding=binding, wrapped=document is wrapped), self.assertRaisesRegex(manifest.HandoffError, diagnostic):
+                    execution_preflight.verify_execution_preflight(document, sha, deployed, records)
+
     def test_readiness_candidate_refuses_protected_mission_custody_secrets(self):
         for field, secret, version in (("neonSecret", "mb03-staging-writer-grant", "11"),
                                        ("operatorSecret", "mb03-mission-001-recovery-approval", "4")):

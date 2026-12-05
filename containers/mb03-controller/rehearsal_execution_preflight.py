@@ -4,13 +4,14 @@ import json
 import re
 from pathlib import Path
 
-from rehearsal_execution_manifest import REHEARSAL_WRITER_BOT_ID
-from rehearsal_gate import (HASH, REHEARSAL_CONTROLLER_MODE, REHEARSAL_JOB, describe, digest, exact_count,
-                            execution_credential_versions, literal_env, read_credential_version_metadata,
-                            read_review_export, require_rehearsal_execution_mode, staging_secret_version)
+from rehearsal_execution_manifest import PROVIDER_FILE, PROVIDER_MOUNT, REHEARSAL_WRITER_BOT_ID
+from rehearsal_gate import (HASH, REHEARSAL_CONTROLLER_MODE, REHEARSAL_JOB, cloud_run_env_secret_version,
+                            cloud_run_secret_aliases, describe, digest, exact_count, execution_credential_versions,
+                            literal_env, read_credential_version_metadata, read_review_export, require_broker_admin_reference,
+                            require_rehearsal_execution_mode, staging_secret_version)
 from rehearsal_manifest import ARGS, COMMAND, SERVICE_ACCOUNT, indexed, job_template, readiness_job_template
 from rehearsal_readiness import (observed_ready_job, readiness_job_binding, require_matching_job_spec,
-                                 require_reviewable_job_metadata)
+                                 require_reviewable_job_metadata, verify_readiness_manifest_policy)
 from writer_handoff import HandoffError, require
 
 ACK_DRILL_ENV = "PBOS_REHEARSAL_DRAFT_ACK_DRILL"
@@ -46,6 +47,21 @@ def reviewed_execution_manifest(document, reviewed_sha):
     versions = execution_credential_versions(manifest, container)
     require(len({resource.split("/")[-3] for resource in versions.values()}) == len(versions),
             "Rehearsal credentials must have separate Secret Manager names")
+    require(literal_env(container, "PBOS_PROVIDER_SIGNING_KEY_FILE") == PROVIDER_FILE,
+            "Executable rehearsal provider signing key path differs")
+    literals = ("PBOS_REHEARSAL_EXECUTION_APPROVED", "PBOS_REHEARSAL_WRITER_BOT_ID",
+                "PBOS_PROVIDER_SIGNING_KEY_FILE", "PBOS_PROVIDER_ID", "PBOS_PROVIDER_AUTHORITY_ID")
+    if ack_drill:
+        literals += (ACK_DRILL_ENV,)
+    execution_env = {name: {"name": name, "value": literal_env(container, name)} for name in literals}
+    aliases = cloud_run_secret_aliases(manifest)
+    cloud_run_env_secret_version(container, "PBOS_CHECKPOINT_KEY_BASE64", aliases)
+    broker_admin = "PBOS_MODEL_ADMIN_CREDENTIAL"
+    admin_version = cloud_run_env_secret_version(container, broker_admin, aliases).rsplit("/", 1)[-1]
+    require_broker_admin_reference(container, admin_version, aliases)
+    execution_env.update({name: env[name] for name in (*versions, "PBOS_CHECKPOINT_KEY_BASE64", broker_admin)})
+    verify_readiness_manifest_policy(manifest, task, container, execution_env=execution_env,
+                                     execution_secret_mounts={PROVIDER_MOUNT: "private.pem"})
     summary = {"manifestSha256": reviewed_sha, "attemptNonce": nonce, "ackDrill": ack_drill,
                "writerBotId": REHEARSAL_WRITER_BOT_ID, "credentialVersions": versions,
                "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False}

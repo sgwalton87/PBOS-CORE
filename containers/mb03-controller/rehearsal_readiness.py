@@ -32,10 +32,11 @@ def readiness_stdout(logs, expected, execution_name, started, completed):
     return {"logInsertId": entry["insertId"], "timestamp": entry["timestamp"], "receiptSha256": digest(payload)}
 
 
-def verify_readiness_mounts(manifest, task, container, nonce, db_ref):
+def verify_readiness_mounts(manifest, task, container, nonce, db_ref, *, execution_secret_mounts=None):
     mounts = indexed(container.get("volumeMounts", []), "mountPath", "readiness mount path")
     volumes = indexed(task.get("volumes", []), "name", "readiness volume")
-    require(set(mounts) == {*STATE_MOUNTS, *SHARED_MOUNTS, OPERATOR_MOUNT}
+    secret_mounts = {**SHARED_SECRET_MOUNTS, OPERATOR_MOUNT: "public.pem", **(execution_secret_mounts or {})}
+    require(set(mounts) == {*STATE_MOUNTS, *SHARED_MOUNTS, *secret_mounts}
             and set(volumes) == {mount["name"] for mount in mounts.values()} and len(volumes) == len(mounts),
             "Readiness requires separate fixture and shared mounts with no additional volumes")
     aliases = cloud_run_secret_aliases(manifest)
@@ -43,8 +44,8 @@ def verify_readiness_mounts(manifest, task, container, nonce, db_ref):
         require(set(mount) <= {"name", "mountPath", "readOnly"} and mount.get("readOnly", True) is True,
                 "Readiness mounts must not be writable or redirected")
         volume = volumes[mount["name"]]
-        if path in SHARED_SECRET_MOUNTS or path == OPERATOR_MOUNT:
-            name, version = secret_volume(volume, SHARED_SECRET_MOUNTS.get(path, "public.pem"))
+        if path in secret_mounts:
+            name, version = secret_volume(volume, secret_mounts[path])
             resource = cloud_run_secret_version(name, version, aliases, path)
             if path == OPERATOR_MOUNT:
                 require_separate_rehearsal_secrets((resource,), "readiness credentials")
@@ -68,7 +69,7 @@ def verify_readiness_mounts(manifest, task, container, nonce, db_ref):
             "Readiness storage routes differ from the reviewed disposable attempt")
 
 
-def verify_readiness_manifest_policy(manifest, task, container):
+def verify_readiness_manifest_policy(manifest, task, container, *, execution_env=None, execution_secret_mounts=None):
     image = container["image"]
     require(isinstance(image, str) and re.fullmatch(re.escape(h.CONTROLLER) + HASH, image),
             "Unpinned staging readiness controller image")
@@ -91,8 +92,9 @@ def verify_readiness_manifest_policy(manifest, task, container):
     expected = readiness_env(container, attempt=nonce, authority=authority, state_sha=seed, operator=operator,
         host=literal_env(container, "PBOS_EXPECTED_NEON_HOST"), journal_bucket=literal_env(container, "PBOS_DISPATCH_JOURNAL_BUCKET"),
         db_ref=db_ref, neon_binding=neon_binding)
+    expected.update(execution_env or {})
     require(env == expected and "envFrom" not in container, "Unexpected readiness environment or credential reference")
-    verify_readiness_mounts(manifest, task, container, nonce, db_ref)
+    verify_readiness_mounts(manifest, task, container, nonce, db_ref, execution_secret_mounts=execution_secret_mounts)
     return neon_binding
 
 
