@@ -312,6 +312,8 @@ python3 -B containers/mb03-controller/successor_handoff.py \
    Before running the bindings check, verify the updated job export from the
    provider. This checks the same job UID, one Ready generation advance, the
    reviewed configuration, and unchanged execution history.
+   Compare `baselineBindingSha256` and `replacementSha256` in the result with
+   the values in `READINESS_UPDATE_REVIEW`.
 
    ```sh
    python3 -B containers/mb03-controller/rehearsal_readiness.py \

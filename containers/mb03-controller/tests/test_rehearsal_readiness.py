@@ -145,11 +145,11 @@ class RehearsalReadinessTest(unittest.TestCase):
     def test_preparation_holds_if_top_level_metadata_would_be_discarded(self):
         manifest, sha, before, _ = self.readiness_update_fixture()
         with patch.dict(before["metadata"]["labels"], custom="must-preserve"), \
-                self.assertRaisesRegex(gate.HandoffError, "discard existing metadata"):
+                self.assertRaisesRegex(gate.HandoffError, "outside the reviewed replacement"):
             gate.prepare_readiness_update(manifest, sha, before)
         annotations = {"run.googleapis.com/secrets": "custom:projects/211508256780/secrets/fixture"}
         with patch.dict(before["metadata"], annotations=annotations), \
-                self.assertRaisesRegex(gate.HandoffError, "discard existing metadata"):
+                self.assertRaisesRegex(gate.HandoffError, "outside the reviewed replacement"):
             gate.prepare_readiness_update(manifest, sha, before)
 
     def test_update_preparation_rejects_provider_execution_tokens_even_with_a_matching_digest(self):
@@ -187,6 +187,10 @@ class RehearsalReadinessTest(unittest.TestCase):
                 gate.verify_readiness_update(manifest, sha, before, after)
         with patch.dict(after["metadata"], generation=5), patch.dict(after["status"], observedGeneration=5), \
                 self.assertRaises(gate.HandoffError):
+            gate.verify_readiness_update(manifest, sha, before, after)
+        annotations = {"run.googleapis.com/binary-authorization-breakglass": "unexpected"}
+        with patch.dict(after["metadata"], annotations=annotations), \
+                self.assertRaisesRegex(gate.HandoffError, "outside the reviewed replacement"):
             gate.verify_readiness_update(manifest, sha, before, after)
 
     def test_readiness_update_cli_prepares_and_verifies_only_local_job_exports(self):

@@ -147,17 +147,21 @@ def update_baseline(job):
             "baselineBindingSha256": readiness_job_binding(job)}
 
 
-def prepare_readiness_update(manifest, reviewed_sha, before):
-    _, container, _ = reviewed_readiness_workload(manifest, reviewed_sha)
-    baseline = update_baseline(before)
-    meta = before["metadata"]
+def require_reviewable_job_metadata(meta, manifest):
     provider_annotations = {"run.googleapis.com/client-name", "run.googleapis.com/client-version",
                             "run.googleapis.com/creator", "run.googleapis.com/lastModifier", "run.googleapis.com/operation-id"}
     current_aliases = cloud_run_secret_aliases({"metadata": meta, "spec": {}})
     require(set(meta.get("labels", {})) <= {"cloud.googleapis.com/location", "run.googleapis.com/lastUpdatedTime"}
             and set(meta.get("annotations", {})) <= {*provider_annotations, "run.googleapis.com/secrets"}
             and current_aliases.items() <= cloud_run_secret_aliases(manifest).items(),
-            "Replacing the rehearsal job would discard existing metadata")
+            "Rehearsal Job has metadata outside the reviewed replacement")
+
+
+def prepare_readiness_update(manifest, reviewed_sha, before):
+    _, container, _ = reviewed_readiness_workload(manifest, reviewed_sha)
+    baseline = update_baseline(before)
+    meta = before["metadata"]
+    require_reviewable_job_metadata(meta, manifest)
     replacement = copy.deepcopy(manifest)
     replacement["metadata"].update(namespace=meta["namespace"], resourceVersion=baseline["resourceVersion"])
     return {"replacement": replacement, "verification": {
@@ -177,6 +181,7 @@ def verify_readiness_update(manifest, reviewed_sha, before, after):
     require(observed["executionCount"] == expected["executionCount"]
             and observed["executionSummarySha256"] == expected["executionSummarySha256"],
             "Rehearsal execution history changed during the update")
+    require_reviewable_job_metadata(after["metadata"], manifest)
     require_matching_job_spec(after, manifest)
     return {**expected, "status": "REHEARSAL_READINESS_UPDATE_VERIFIED", "jobGeneration": observed["baselineGeneration"],
             "updatedResourceVersion": observed["resourceVersion"]}
