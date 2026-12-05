@@ -25,14 +25,23 @@ permissions:
 
 jobs:
   verify:
+    name: ${{ matrix.check }}
     strategy:
       fail-fast: false
       matrix:
-        source:
-          - 'b2c2259d67f30ca068f32cd1889542991f294e42'
-          - '1c313d5f1ce98569a2db940ee7a64e311459c1bf'
+        include:
+          - source: 'b2c2259d67f30ca068f32cd1889542991f294e42'
+            profile: rehearsal
+            check: 'verify (b2c2259d67f30ca068f32cd1889542991f294e42)'
+          - source: '1c313d5f1ce98569a2db940ee7a64e311459c1bf'
+            profile: rehearsal
+            check: 'verify (1c313d5f1ce98569a2db940ee7a64e311459c1bf)'
+          - source: 'b2c2259d67f30ca068f32cd1889542991f294e42'
+            profile: mission
+            check: 'verify Mission 001 worker and canonical output (offline)'
     env:
       PLAYBOOK_SOURCE_SHA: ${{ matrix.source }}
+      MB03_OFFLINE_EDIT_PROFILE: ${{ matrix.profile }}
     # Keep the disposable guest kernel on the Ubuntu LTS runner image.
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -66,12 +75,6 @@ jobs:
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
       - name: Rehearse bootstrap, unprivileged Codex transport and exact-file collection offline
         timeout-minutes: 5
-        run: bash pbos/master-builder/tests/offline-worker/rehearse.sh
-      - name: Verify the Mission 001 worker prompt and canonical output in a fresh offline guest
-        if: matrix.source == 'b2c2259d67f30ca068f32cd1889542991f294e42'
-        timeout-minutes: 5
-        env:
-          MB03_OFFLINE_EDIT_PROFILE: mission
         run: bash pbos/master-builder/tests/offline-worker/rehearse.sh
       - name: Assert no publication or execution
         run: |
