@@ -374,6 +374,31 @@ class SuccessorHandoff(unittest.TestCase):
         with self.assertRaises(ValueError):
             s.preview_rehearsal_image_transition(after, execution, "a" * 40, digest)
 
+    def test_generation_42_refresh_accepts_only_published_image_and_historical_execution(self):
+        job, execution, index, digest = self.generation_41_fixture()
+        job["metadata"]["generation"] = job["status"]["observedGeneration"] = 42
+        container = s.h.promotion["container"](job["spec"])
+        container["image"] = s.checked_image(s.DRILL_BASELINE_DIGEST)
+        self.enterContext(patch.object(s, "DRILL_SPEC_SHA", s.checksum(job["spec"])))
+        self.enterContext(patch.object(s, "DRILL_PUBLICATION_DIGEST", digest))
+        source = s.DRILL_PUBLICATION_CORE
+        preview = s.preview_rehearsal_image_transition(job, execution, source, digest)
+        self.assertEqual(preview["plan"]["schema"], s.DRILL_REFRESH_SCHEMA)
+        after = copy.deepcopy(job)
+        after["metadata"].update(generation=43, resourceVersion="new-revision")
+        after["status"]["observedGeneration"] = 43
+        s.h.promotion["container"](after["spec"])["image"] = s.checked_image(digest)
+        verified = s.verify_rehearsal_image_transition(preview, preview["planSha256"], job, execution, after, index)
+        self.assertEqual((verified["generation"], verified["executionCount"], verified["missionAuthorized"]), (43, 34, False))
+        for core, candidate, worker in [(source, "sha256:" + "c" * 64, False), ("b" * 40, digest, False),
+                                        (source, digest, True)]:
+            with self.subTest(core=core, candidate=candidate, worker=worker), self.assertRaises(ValueError):
+                s.preview_rehearsal_image_transition(job, execution, core, candidate, update_worker=worker)
+        for target, changes in [(job["status"], {"executionCount": 35}), (container, {"args": ["changed"]}),
+                                (execution["metadata"], {"uid": "changed"})]:
+            with self.subTest(changes=changes), patch.dict(target, changes), self.assertRaises(ValueError):
+                s.preview_rehearsal_image_transition(job, execution, source, digest)
+
     def test_generation_41_refresh_rejects_changed_baseline_execution_or_candidate(self):
         job, execution, _, digest = self.generation_41_fixture()
         for mapping, change in (

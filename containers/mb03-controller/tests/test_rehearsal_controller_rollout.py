@@ -60,6 +60,29 @@ class ProtectedRehearsalControllerRollout(unittest.TestCase):
         self.assertEqual(result, {**preview, "controllerAmd64Image": "child", "requiredApprovalComment": rollout.approval_comment(PLAN_SHA)})
         self.assertNotIn(RUN_PATH + "/approvals", [entry.args[0] for entry in self.api.call_args_list])
 
+    def test_generation_42_uses_published_source_and_separate_current_workflow_commit(self):
+        source = rollout.transition.DRILL_PUBLICATION_CORE
+        preview = {"plan": {"schema": rollout.transition.DRILL_REFRESH_SCHEMA}, "planSha256": PLAN_SHA}
+        with (
+            patch.object(rollout.transition, "read_rehearsal_transition_baseline", return_value=("job", "execution")),
+            patch.object(rollout.transition, "preview_rehearsal_image_transition", return_value=preview) as prepare,
+            patch.object(rollout.transition, "prospective_rehearsal_image_parity",
+                         return_value={"status": "REHEARSAL_IMAGE_PINS_MATCH_PROPOSAL", "controllerAmd64Image": "child"}),
+            patch.object(rollout.transition, "rollout_reviewed_rehearsal_transition") as apply,
+        ):
+            args = dict(api=self.api, request=Mock(), image_source=source)
+            result = rollout.run("plan", RUN_ID, CORE, IMAGE_DIGEST, "", b"index", **args)
+            prepare.assert_called_once_with("job", "execution", source, IMAGE_DIGEST)
+            self.assertIn("generation-42", result["requiredApprovalComment"])
+            with self.assertRaisesRegex(rollout.HandoffError, "exact plan"):
+                rollout.run("apply", RUN_ID, CORE, IMAGE_DIGEST, PLAN_SHA, b"index", **args)
+            apply.assert_not_called()
+            self.review["comment"] = result["requiredApprovalComment"]
+            rollout.run("apply", RUN_ID, CORE, IMAGE_DIGEST, PLAN_SHA, b"index", **args)
+            apply.assert_called_once()
+            with self.assertRaisesRegex(rollout.HandoffError, "image source"):
+                rollout.run("plan", RUN_ID, CORE, IMAGE_DIGEST, "", b"index", api=self.api, image_source="0" * 40)
+
     def test_old_two_image_plan_cannot_enter_the_generation_41_workflow(self):
         old = {"plan": {"schema": rollout.transition.TWO_IMAGE_TRANSITION_SCHEMA}}
         with (

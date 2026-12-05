@@ -16,9 +16,14 @@ on:
         options: [plan, apply]
         required: true
       reviewed_core:
-        description: Exact Core main commit with a published staging controller image
+        description: Exact main commit running this workflow
         required: true
         type: string
+      image_source:
+        description: Choose the reviewed image publication for the source job generation
+        type: choice
+        options: [current-main, generation-42-publication]
+        default: current-main
       reviewed_plan_sha:
         description: Exact plan SHA-256 for apply, blank for plan
         type: string
@@ -38,7 +43,7 @@ jobs:
       - run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_terminal_handoff.py
 
   staging-rollout:
-    name: Preview or update the generation-41 controller image (no job execution)
+    name: Preview or update the reviewed controller image (no job execution)
     needs: verify
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'sgwalton87/PBOS-CORE' &&
@@ -71,18 +76,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ROLLOUT_MODE: ${{ inputs.mode }}
           REVIEWED_CORE: ${{ inputs.reviewed_core }}
+          IMAGE_SOURCE: ${{ inputs.image_source }}
           REVIEWED_PLAN_SHA: ${{ inputs.reviewed_plan_sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVIEWED_CORE"
           image=us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller
-          digest=$(gcloud artifacts docker images describe "$image:$REVIEWED_CORE" \
+          source="$REVIEWED_CORE"
+          if [[ "$IMAGE_SOURCE" == generation-42-publication ]]; then
+            source=74bdf0c6eb704565af6e7893178e9baf3fc8b83e
+          fi
+          digest=$(gcloud artifacts docker images describe "$image:$source" \
             --project=pbos-genesis-staging --format='value(image_summary.digest)')
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
           docker buildx imagetools inspect --raw "$image@$digest" > "$RUNNER_TEMP/controller-index.json"
           python3 containers/mb03-controller/rehearsal_controller_rollout.py \
-            --mode "$ROLLOUT_MODE" --core "$REVIEWED_CORE" --candidate-digest "$digest" \
+            --mode "$ROLLOUT_MODE" --core "$REVIEWED_CORE" --image-source "$source" --candidate-digest "$digest" \
             --reviewed-plan-sha "$REVIEWED_PLAN_SHA" --controller-index "$RUNNER_TEMP/controller-index.json" \
             | tee "$RUNNER_TEMP/controller-rollout-result.json"
           jq -r '.requiredApprovalComment // empty' "$RUNNER_TEMP/controller-rollout-result.json" >> "$GITHUB_STEP_SUMMARY"
