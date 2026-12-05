@@ -180,6 +180,7 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
         const mission = await workerArgs(false);
         const rehearsal = await workerArgs(true);
         expect(rehearsal.slice(0, -1)).toEqual(mission.slice(0, -1));
+        expect(mission).toContain("model_providers.pbos_broker.stream_max_retries=0");
         expect(mission.at(-1)).toContain("Read applicable repository instructions.");
         expect(mission.at(-1)).not.toContain("*** Begin Patch");
         expect(rehearsal.at(-1)).not.toContain("Read applicable repository instructions.");
@@ -189,6 +190,29 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
             "*** Begin Patch", `*** Update File: ${playbookRemotePath("MB03-MISSION-001")}`, "@@",
             "-# MB-03 placeholder — not completed", "+# MB-03 output verified by Codex", "*** End Patch"
         ].join("\n"));
+    });
+
+    it.each([true, false])("keeps a failed rehearsal closed and records only safe tool and collection outcomes (%s)", async exact => {
+        const f = setup("MB03-MISSION-001", undefined, true);
+        await f.provider.provision(f.binding, f.signal);
+        f.vm.runCommand.mockImplementation(async command => {
+            const stdout = async () => "private value";
+            if (command.cmd === "runuser" && command.args?.includes("exec")) {
+                return { exitCode: 1, cmdId: "cmd_123abc", stdout, logs: async function* () {
+                    const item = { type: "command_execution", status: "failed", command: "private value",
+                        aggregated_output: "private value" };
+                    yield { stream: "stdout", data: JSON.stringify({ type: "item.completed", item }) + "\n" };
+                    yield { stream: "stderr", data: "private value" };
+                } };
+            }
+            return { exitCode: exact ? 0 : 1, stdout };
+        });
+        await expect(f.provider.execute(f.binding, { title: "fixture", rationale: "" }, f.signal)).rejects
+            .toThrow(new Error("The Vercel Codex canary exited unsuccessfully. exit=1 command=cmd_123abc " +
+                "tools=command-failed finalEdit=" + (exact ? "exact" : "unverified")));
+        await f.provider.dispose(f.binding);
+        expect(f.vm.stop).toHaveBeenCalledTimes(1);
+        expect(f.policy.modelLeases.revoke).toHaveBeenCalledTimes(1);
     });
 
     it("rejects a different Sandbox before provisioning or stopping it", async () => {
@@ -672,6 +696,8 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
     run("python3", "-I", "-c",
         "import subprocess,sys; subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)",
         "python3", "-I", "/tmp/mb03-tool-fixture.py", path, Buffer.from(after).toString("base64"), Buffer.from(f.target.before).toString("base64"));
+    let workerInvocation: string[] = [];
+    let workerCwd = "";
     f.vm.runCommand.mockImplementation(async command => {
         const prefix = command.sudo ? ["sudo", "-n", "--"] : [];
         const cwd = command.cwd ?? "/";
@@ -681,6 +707,8 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
             if (result.status !== 0) throw Error("Offline container command failed: " + result.stderr);
             return {exitCode: 0, stdout: async () => result.stdout};
         }
+        workerInvocation = [...prefix, command.cmd, ...args];
+        workerCwd = cwd;
         expect(result.status, result.stderr + result.stdout).toBe(0);
         expect(run("cat", "/tmp/mb03-tool-receipt")).toBe("call_mb03_fixture");
         // Replay both actual CLI requests with one two-response rehearsal lease.
@@ -712,6 +740,7 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
         expect((await respond(toolOutput)).status).toBe(200);
         expect((await respond(toolOutput)).status).toBe(403);
         expect(upstream).toHaveBeenCalledTimes(2);
+        expect(JSON.parse(String(upstream.mock.calls[1][1]?.body)).tool_choice).toBe("none");
         for (const [, init] of upstream.mock.calls) {
             const forwarded = JSON.parse(String(init?.body));
             expect(forwarded).toMatchObject({model: "gpt-4.1-mini", stream: true, store: false});
@@ -736,4 +765,26 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
     const output = await f.provider.execute(f.binding, {title: "offline", rationale: "fixture"}, f.signal);
     expect(output.files).toEqual([{path, contentBase64: Buffer.from(after).toString("base64")}]);
     expect(f.vm.runCommand).toHaveBeenCalledTimes(4);
+    // Run the same binary, uid, prompt and isolation policy against a controlled
+    // two-tool upstream. Older clients classified an empty 403 as retryable.
+    const retrySetting = workerInvocation.indexOf("model_providers.pbos_broker.stream_max_retries=0");
+    expect(retrySetting).toBeGreaterThan(0);
+    expect(workerInvocation[retrySetting - 1]).toBe("--config");
+    const previousInvocation = workerInvocation.slice();
+    previousInvocation.splice(retrySetting - 1, 2);
+    for (const [argv, expectedDenials] of [[previousInvocation, 6], [workerInvocation, 1]] as const) {
+        run("truncate", "-s", "0", "/tmp/mb03-denial-trace");
+        const denied = guest(workerCwd, ...argv);
+        expect(denied.status).not.toBe(0);
+        const events = run("cat", "/tmp/mb03-denial-trace").trim().split("\n")
+            .map(line => JSON.parse(line) as { previousTools: string[]; inputDigest: string });
+        expect(events).toHaveLength(2 + expectedDenials);
+        expect(events[0].previousTools).toEqual([]);
+        expect(events[1].previousTools).toEqual(["call_probe_1"]);
+        for (const event of events.slice(2)) {
+            expect(event.previousTools).toEqual(["call_probe_1", "call_probe_2"]);
+            expect(event.inputDigest).toBe(events[2].inputDigest);
+        }
+        expect(run("cat", join(workerCwd, path))).toBe(after);
+    }
 }, 120_000);

@@ -50,9 +50,9 @@ async function openFixture(upstream: typeof fetch, model = "fixture-model", maxR
   } };
 }
 
-async function finishRequest(client: ReturnType<typeof request>, stream = true) {
+async function finishRequest(client: ReturnType<typeof request>, stream = true, fields: Record<string, unknown> = {}) {
   const received = once(client, "response");
-  client.end(JSON.stringify({ model: "fixture-model", stream }));
+  client.end(JSON.stringify({ model: "fixture-model", stream, ...fields }));
   const [response] = await received;
   const chunks: Buffer[] = [];
   for await (const chunk of response) chunks.push(chunk);
@@ -62,6 +62,24 @@ async function finishRequest(client: ReturnType<typeof request>, stream = true) 
 function completionEvidence(responseOrdinal: 1 | 2): RehearsalBrokerStream {
   return { event: "pbos.mb03.rehearsal-broker-stream.v1", bindingSha256, responseOrdinal };
 }
+
+it.each(["function_call_output", "custom_tool_call_output"])("reserves the rehearsal response after %s for the final answer", async type => {
+  const upstream = vi.fn<typeof fetch>(async () => new Response(completedEvent, { headers: sse }));
+  for (const limit of [2, undefined] as const) {
+    const fixture = await openFixture(upstream, "fixture-model", limit);
+    try {
+      upstream.mockClear();
+      const toolFields = { tool_choice: "auto", tools: [{ type: "function", name: "exec_command" }] };
+      expect((await finishRequest(fixture.client, true, toolFields)).status).toBe(200);
+      expect((await finishRequest(fixture.newRequest(), true, { ...toolFields,
+        input: [{ type, call_id: "fixture_call", output: "fixture result" }] })).status).toBe(200);
+      const choices = upstream.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).tool_choice);
+      expect(choices).toEqual(["auto", limit === 2 ? "none" : "auto"]);
+    } finally {
+      await fixture.close();
+    }
+  }
+});
 
 it("records only completed rehearsal streams with ordinals assigned in charge order", async () => {
   let firstStream!: ReadableStreamDefaultController<Uint8Array>;

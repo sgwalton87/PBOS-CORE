@@ -1,5 +1,6 @@
 """Loopback Responses fixture for the pinned CLI. Runs in the network-isolated CI image."""
 import base64
+import hashlib
 import json
 import shlex
 import sys
@@ -25,7 +26,36 @@ class Fixture(BaseHTTPRequestHandler):
         request_bytes = self.rfile.read(size)
         body = json.loads(request_bytes)
         capture = Path("/tmp/mb03-request-body")
-        if not capture.exists():
+        denial_trace = Path("/tmp/mb03-denial-trace")
+        if denial_trace.exists():
+            # The host enables this separate scenario only after the exact edit and
+            # independent collection. Two harmless tool calls force a third turn.
+            requests = len(denial_trace.read_text().splitlines())
+            turns = [i for i in body["input"] if i.get("type") == "function_call_output"
+                     and i.get("call_id") in ("call_probe_1", "call_probe_2")]
+            with denial_trace.open("a") as trace:
+                trace.write(json.dumps({
+                    "previousTools": [i["call_id"] for i in turns],
+                    "inputDigest": hashlib.sha256(json.dumps(body["input"], sort_keys=True).encode()).hexdigest(),
+                }) + "\n")
+            if requests >= 2:
+                self.send_response(403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            turn = requests + 1
+            names = {tool.get("name") for tool in body["tools"] if tool["type"] == "function"}
+            if "exec_command" in names:
+                name, args = "exec_command", {"cmd": "/usr/bin/true"}
+            elif "shell_command" in names:
+                name, args = "shell_command", {"command": "/usr/bin/true"}
+            elif "shell" in names:
+                name, args = "shell", {"command": ["/usr/bin/true"]}
+            else:
+                return self.send_error(400, "Expected a shell tool")
+            item = {"type": "function_call", "id": f"fc_probe_{turn}", "call_id": f"call_probe_{turn}",
+                    "name": name, "arguments": json.dumps(args), "status": "completed"}
+        elif not capture.exists():
             capture.write_bytes(request_bytes)
             tools = {tool.get("name") for tool in body["tools"] if tool["type"] == "function"}
             custom = any(tool.get("name") == "apply_patch" and tool["type"] == "custom" for tool in body["tools"])

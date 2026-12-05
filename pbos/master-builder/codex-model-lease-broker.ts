@@ -141,6 +141,12 @@ export class CodexModelLeaseBroker {
         }
         const responseOrdinal = lease.remaining === PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT ? 1 : 2;
         lease.remaining--;
+        // The signed rehearsal budgets one edit and one final answer. Another
+        // tool on the final response would require a turn the lease cannot serve.
+        if (lease.rehearsal && lease.remaining === 0 && Array.isArray(body.input) &&
+            body.input.some(item => item?.type === "function_call_output" || item?.type === "custom_tool_call_output")) {
+            body.tool_choice = "none";
+        }
         const signal = AbortSignal.any([request.signal, lease.abort.signal, AbortSignal.timeout(remaining)]);
         try {
             const response = await this.#upstream("https://api.openai.com/v1/responses", {
