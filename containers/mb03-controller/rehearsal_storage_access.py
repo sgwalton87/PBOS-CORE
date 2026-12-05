@@ -1,14 +1,19 @@
-"""Plan and inspect object-scoped rehearsal IAM without exercising a write."""
+"""Plan rehearsal storage IAM and inspect exact objects without writing to storage."""
 import argparse
 import copy
 from datetime import datetime, timezone
+from functools import partial
+import http.client
 import json
 from pathlib import Path
 import re
 import subprocess
+from urllib.parse import quote
 
 from rehearsal_gate import (ATTEMPT_ID, JOB, PROJECT, REHEARSAL_JOB, STAGING_PROJECT_NUMBER,
-                            controller_storage_routes, digest, evidence_time, parse_evidence_json, read_review_export)
+                            controller_storage_routes, digest, evidence_time, parse_evidence_json, read_review_export,
+                            valid_generation)
+from writer_custodian import preflight_access_token
 from writer_handoff import HandoffError, require
 
 PRINCIPAL = f"{JOB}@{PROJECT}.iam.gserviceaccount.com"
@@ -26,6 +31,14 @@ def object_resource(bucket, key):
     return f"projects/_/buckets/{bucket}/objects/{key}"
 
 
+def state_object_name(routes):
+    return routes["statePrefix"] + "/genesis-state.json"
+
+
+def journal_object_name(attempt):
+    return "pbos-dispatch/rehearsals/" + attempt
+
+
 def conditional_binding(bucket, role, title, object_condition):
     return {"bucket": bucket, "binding": {"role": role, "members": [f"serviceAccount:{PRINCIPAL}"],
             "condition": {"title": title, "expression": f"resource.type == '{OBJECT_TYPE}' && ({object_condition})"}}}
@@ -41,12 +54,12 @@ def storage_access_plan(attempt, sibling=None):
     mission = controller_storage_routes(JOB)
     require(len({data, journal, mission["bucket"], mission["journalBucket"]}) == 4,
             "Expected separate mission, rehearsal, and journal buckets")
-    state = routes["statePrefix"] + "/genesis-state.json"
+    state = state_object_name(routes)
     lock = state + ".lock"
     package = routes["statePrefix"] + "/mission.json"
     evidence_prefix = routes["evidencePrefix"] + "/"
     evidence = evidence_prefix + "0" * 64
-    reservation = "pbos-dispatch/rehearsals/" + attempt
+    reservation = journal_object_name(attempt)
     bindings = [
         conditional_binding(data, STATE_WRITER, f"mb03-rehearsal-state-{attempt}",
                             f"resource.name == '{object_resource(data, state)}' || resource.name == '{object_resource(data, lock)}'"),
@@ -65,12 +78,12 @@ def storage_access_plan(attempt, sibling=None):
     if sibling is not None:
         other = controller_storage_routes(REHEARSAL_JOB, sibling)
         require((other["bucket"], other["journalBucket"]) == (data, journal), "Rehearsal bucket routing changed")
-        other_state = other["statePrefix"] + "/genesis-state.json"
+        other_state = state_object_name(other)
         other_lock = other_state + ".lock"
         forbidden.extend([(data, other_state, CREATE), (data, other_state, DELETE),
                           (data, other_lock, CREATE), (data, other_lock, DELETE),
                           (data, other["evidencePrefix"] + "/" + "0" * 64, CREATE),
-                          (journal, "pbos-dispatch/rehearsals/" + sibling, CREATE)])
+                          (journal, journal_object_name(sibling), CREATE)])
     checks = [{"bucket": bucket, "object": key, "permission": permission, "expected": expected}
               for entries, expected in ((permitted, "CAN_ACCESS"), (forbidden, "CANNOT_ACCESS"))
               for bucket, key, permission in entries]
@@ -164,36 +177,142 @@ def check_storage_permission(case, evaluated_at, read):
     return {**case, "observed": observed, "matches": matched}
 
 
+def staging_bucket_metadata(bucket, read):
+    metadata = read("storage", "buckets", "describe", f"gs://{bucket}", "--raw")
+    require(metadata.get("name") == bucket and str(metadata.get("projectNumber")) == STAGING_PROJECT_NUMBER
+            and metadata.get("iamConfiguration", {}).get("uniformBucketLevelAccess", {}).get("enabled") is True,
+            "Expected a staging bucket with uniform bucket-level access")
+    return metadata
+
+
 def inspect_storage_access(plan, read=read_gcloud):
     for bucket in sorted({entry["bucket"] for entry in plan["checks"]}):
-        metadata = read("storage", "buckets", "describe", f"gs://{bucket}", "--raw")
-        require(metadata.get("name") == bucket and str(metadata.get("projectNumber")) == STAGING_PROJECT_NUMBER
-                and metadata.get("iamConfiguration", {}).get("uniformBucketLevelAccess", {}).get("enabled") is True,
-                "Expected a staging bucket with uniform bucket-level access")
+        staging_bucket_metadata(bucket, read)
     evaluated_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     checks = [check_storage_permission(case, evaluated_at, read) for case in plan["checks"]]
     return {**plan, "status": "REHEARSAL_STORAGE_IAM_INSPECTED", "evaluatedAt": evaluated_at,
             "checks": checks, "matchesExpected": all(case["matches"] for case in checks)}
 
 
+def read_object_metadata(bucket, key, *, token):
+    require(isinstance(token, str) and re.fullmatch(r"[!-~]+", token), "Local staging authentication unavailable")
+    path = f"/storage/v1/b/{bucket}/o/{quote(key, safe='')}"
+    path += "?fields=bucket,name,generation,eventBasedHold,temporaryHold,retentionExpirationTime,retention"
+    connection = http.client.HTTPSConnection(STORAGE_SERVICE, timeout=20)
+    try:
+        connection.request("GET", path, headers={"Authorization": "Bearer " + token})
+        response = connection.getresponse()
+        require(response.status in (200, 404), f"Cloud Storage metadata read failed for {key} (HTTP {response.status})")
+        data = response.read(65537)
+        require(len(data) <= 65536, "Cloud Storage metadata response is too large")
+        record = parse_evidence_json(data)
+        if response.status == 200:
+            return record
+        error = record.get("error", {})
+        require(error.get("code") == 404 and error.get("message") == f"No such object: {bucket}/{key}",
+                f"Cloud Storage did not confirm absence of {key}")
+        return None
+    except HandoffError:
+        raise
+    except (http.client.HTTPException, OSError, AttributeError, ValueError):
+        raise HandoffError(f"Cloud Storage metadata read was inconclusive for {key}") from None
+    finally:
+        connection.close()
+
+
+def checked_object_metadata(bucket, key, read_object):
+    record = read_object(bucket, key)
+    if record is not None:
+        require(isinstance(record, dict) and record.get("bucket") == bucket and record.get("name") == key
+                and valid_generation(record.get("generation")), "Cloud Storage object identity or generation did not match")
+    return record
+
+
+def metadata_flag(record, field):
+    value = record.get(field, False)
+    require(type(value) is bool, f"Invalid Cloud Storage metadata flag {field}")
+    return value
+
+
+def inspect_object_state(plan, expected_generation, *, read=read_gcloud, read_object):
+    """Check observed storage state separately from the runtime service account's IAM."""
+    require(valid_generation(expected_generation), "Expected the reviewed state generation")
+    expected_generation = str(expected_generation)
+    attempt = plan["attemptNonce"]
+    routes = controller_storage_routes(REHEARSAL_JOB, attempt)
+    data, journal = routes["bucket"], routes["journalBucket"]
+    metadata = {bucket: staging_bucket_metadata(bucket, read) for bucket in (data, journal)}
+    for bucket, record in metadata.items():
+        require(not metadata_flag(record.get("billing", {}), "requesterPays"),
+                f"Requester Pays on {bucket} requires separate verification of runtime billing access")
+    data_meta = metadata[data]
+    versioning = metadata_flag(data_meta.get("versioning", {}), "enabled")
+    retention_period = data_meta.get("retentionPolicy", {}).get("retentionPeriod", "0")
+    require(re.fullmatch(r"[0-9]+", str(retention_period)), "Invalid rehearsal data bucket retention period")
+    blockers = []
+    if metadata_flag(data_meta, "defaultEventBasedHold"):
+        blockers.append("The data bucket applies a default event-based hold to new locks")
+    # The runtime fences the live generation via ifGenerationMatch. With Object
+    # Versioning, replacing or deleting an unheld live object makes it noncurrent.
+    if int(retention_period) and not versioning:
+        blockers.append("The data bucket retention period prevents immediate lock removal without versioning")
+
+    key = state_object_name(routes)
+    state = checked_object_metadata(data, key, read_object)
+    lock = checked_object_metadata(data, key + ".lock", read_object)
+    reservation = checked_object_metadata(journal, journal_object_name(attempt), read_object)
+    generation = str(state["generation"]) if state is not None else None
+    if generation != expected_generation:
+        blockers.append("The live rehearsal state is missing or its generation differs from review")
+    if lock is not None:
+        blockers.append("The rehearsal state lock already exists")
+    if reservation is not None:
+        blockers.append("The rehearsal journal reservation already exists")
+    checked_at = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    if state is not None:
+        if metadata_flag(state, "eventBasedHold") or metadata_flag(state, "temporaryHold"):
+            blockers.append("The live rehearsal state has an active object hold")
+        deadlines = [state["retentionExpirationTime"]] if "retentionExpirationTime" in state else []
+        if "retention" in state:
+            deadlines.append(state["retention"]["retainUntilTime"])
+        if not versioning and any(evidence_time(deadline) > evidence_time(checked_at) for deadline in deadlines):
+            blockers.append("The live rehearsal state is still within its retention period")
+    return {"status": "REHEARSAL_STORAGE_OBJECTS_INSPECTED", "observedAt": checked_at, "attemptNonce": attempt,
+            "dataBucket": data, "journalBucket": journal, "stateGeneration": generation,
+            "expectedStateGeneration": expected_generation, "lockPresent": lock is not None,
+            "journalReservationPresent": reservation is not None, "dataVersioningEnabled": versioning,
+            "objectsMatchReview": not blockers, "blockers": blockers,
+            "rehearsalExecutionAuthorized": False, "missionExecutionAuthorized": False}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--attempt-nonce", required=True)
     parser.add_argument("--neighbor-attempt-nonce")
-    parser.add_argument("--inspect", action="store_true", help="Read bucket metadata and IAM Troubleshooter with gcloud")
-    parser.add_argument("--data-policy", type=Path, help="Version-3 API policy snapshot for the rehearsal data bucket")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--inspect", action="store_true", help="Read bucket metadata and IAM Troubleshooter with gcloud")
+    mode.add_argument("--inspect-objects", metavar="STATE_GENERATION",
+                      help="Check the reviewed live state generation, lock and reservation with the local staging account")
+    mode.add_argument("--data-policy", type=Path, help="Version-3 API policy snapshot for the rehearsal data bucket")
     parser.add_argument("--journal-policy", type=Path, help="Version-3 API policy snapshot for the rehearsal journal bucket")
     args = parser.parse_args()
-    if bool(args.data_policy) != bool(args.journal_policy) or (args.inspect and args.data_policy):
-        parser.error("Supply both local policy snapshots together, separately from --inspect")
+    if bool(args.data_policy) != bool(args.journal_policy):
+        parser.error("Supply both local policy snapshots together")
     try:
         result = storage_access_plan(args.attempt_nonce, args.neighbor_attempt_nonce)
+        passed = True
         if args.inspect:
             result = inspect_storage_access(result)
+            passed = result["matchesExpected"]
+        elif args.inspect_objects is not None:
+            require(valid_generation(args.inspect_objects), "Expected the reviewed state generation")
+            read_object = partial(read_object_metadata, token=preflight_access_token())
+            result = inspect_object_state(result, args.inspect_objects, read_object=read_object)
+            passed = result["objectsMatchReview"]
         elif args.data_policy:
             result = prepare_bucket_policies(result, read_review_export(args.data_policy), read_review_export(args.journal_policy))
         print(json.dumps(result, sort_keys=True))
-        return int(args.inspect and not result["matchesExpected"])
+        return int(not passed)
     except HandoffError as error:
         parser.exit(1, f"Storage access inspection held: {error}\n")
     except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
