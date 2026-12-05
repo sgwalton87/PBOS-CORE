@@ -229,10 +229,11 @@ def verify_operator_key_review(evidence, resource, fingerprint):
 
 def signed_config_sha256(job):
     # Cloud Run also resolves aliases from job metadata, outside the hashed spec.
+    spec = h.promotion["effective_spec"](job["spec"])
     aliases = cloud_run_secret_aliases(job)
     if aliases:
-        return digest({"spec": job["spec"], "secretAliases": aliases})
-    return digest(job["spec"])
+        return digest({"spec": spec, "secretAliases": aliases})
+    return digest(spec)
 
 
 def reviewed_signed_args(args):

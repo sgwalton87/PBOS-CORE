@@ -318,9 +318,10 @@ both `writerBotId` and `WRITER_BOT_ID` in the commands below. The App ID and
 installation ID identify different records. [Fixture writer setup](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7426735129)
 
 Set `REVIEWED_SIGNED_CONFIG_SHA` to `signedConfigSha256` from the independently
-reviewed readiness report. This pins the signed job spec and effective secret
-aliases. For an earlier reviewed report with no secret aliases, its
-`signedSpecSha256` is the same pin. Use the recorded review value when
+reviewed readiness report. This pins the signed workload and effective secret
+aliases. The existing rollout comparison excludes the provider’s client-name
+and client-version annotations. For the reviewed generation-42 candidate,
+`signedSpecSha256` from the earlier report is also the configuration pin. Use the recorded review value when
 checking a fresh provider export. If the configuration differs, reconcile it
 before issuing credentials or signing.
 

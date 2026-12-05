@@ -175,13 +175,15 @@ class RehearsalManifestTests(unittest.TestCase):
             prepare(signed)
         signed = copy.deepcopy(self.signed)
         signed["metadata"]["resourceVersion"] = "new-provider-metadata"
+        signed["spec"]["template"]["metadata"]["annotations"].update({
+            "run.googleapis.com/client-name": "gcloud", "run.googleapis.com/client-version": "bookkeeping"})
         self.assertEqual(prepare(signed)["verification"]["signedConfigSha256"], report["signedConfigSha256"])
 
     def test_only_reviewed_signed_entrypoints_can_supply_a_rehearsal(self):
         container = task(self.signed)["containers"][0]
         for args in (manifest.ARGS, [*manifest.ARGS, "--recover-plan-ready"]):
             container["args"] = args
-            self.assertEqual(self.verify()["signedConfigSha256"], manifest.digest(self.signed["spec"]))
+            self.assertEqual(self.verify()["signedConfigSha256"], manifest.signed_config_sha256(self.signed))
         for args in ([*manifest.ARGS, "--verify-bindings"], [*manifest.ARGS, "--extra", "--recover-plan-ready"]):
             container["args"] = args
             with self.subTest(args=args), self.assertRaisesRegex(manifest.HandoffError, "entrypoint"):
@@ -446,7 +448,7 @@ class RehearsalManifestTests(unittest.TestCase):
             "status": "REHEARSAL_READINESS_MANIFEST_VERIFIED", "job": manifest.REHEARSAL_JOB,
             "attemptNonce": ATTEMPT, "controllerImage": manifest.h.CONTROLLER + "e" * 64,
             "workerImage": manifest.REHEARSAL_WORKER_IMAGE, "signedSpecSha256": manifest.digest(self.signed["spec"]),
-            "signedConfigSha256": manifest.digest(self.signed["spec"]),
+            "signedConfigSha256": manifest.signed_config_sha256(self.signed),
             "manifestSha256": manifest.digest(original), "seedStateSha256": self.seed_receipt["stateSha256"],
             "neonDatabase": "pbos_runner", "neonRole": manifest.REHEARSAL_ROLE,
             "rehearsalExecutionAuthorized": False,
