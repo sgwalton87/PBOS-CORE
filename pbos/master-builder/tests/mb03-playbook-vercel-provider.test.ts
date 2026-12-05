@@ -10,6 +10,8 @@ import {
 } from "../playbook-remote-mission";
 import type { PlaybookMb03MissionId, PlaybookRemoteTarget } from "../playbook-remote-mission";
 import { SandboxCreateError, VercelPlaybookProvider, probeWorkerEdit, rehearsalWorker } from "../vercel-remote-provider";
+import { generateHostedPlaybookProposal } from "../hosted-playbook-proposal";
+import continuationReview from "../../../infra/mb03/mission-001-continuation-review.json";
 import { fixtureDispatchBucket } from "./fixture-dispatch-journal";
 import { evidenceDigest, evidenceJson, requireRemoteSignature } from "../remote-attestation";
 import { REMOTE_DISPOSAL_DOMAIN, verifyProvision, verifyRemoteReturn, verifyRemoteDisposal } from "../trusted-remote-worker";
@@ -720,6 +722,20 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
     };
     const blob = run("git", "-C", "/opt/pbos-source", "rev-parse", sha + ":" + path).trim();
     expect(blob).toBe("7e046b0a3b1526a8a683eef2e3a9991c40325094");
+    const decision = continuationReview.decision;
+    if (sha === decision.originalSource) {
+        // Independently bind the proposal compiler to the reviewed historical document.
+        // Its source manifest and the separately mounted runtime Canon have different pins.
+        const reviewed = readFileSync("pbos/production-runtime/tests/fixtures/mission-001-reviewed-output.md", "utf8");
+        expect(evidenceDigest(reviewed)).toBe(decision.contentSha256);
+        const pin = reviewed.match(/^- `docs\/PPS\/manifest\.json` SHA-256 `([a-f0-9]{64})`$/m);
+        expect(pin).not.toBeNull();
+        const compiled = await generateHostedPlaybookProposal("MB03-MISSION-001", sha, pin![1],
+            async (file, revision) => run("git", "-C", "/opt/pbos-source", "show", revision + ":" + file));
+        expect(compiled.proposal).toMatchObject({ path: decision.path, branch: decision.branch, content: reviewed });
+        expect(compiled.contentSha256).toBe(decision.contentSha256);
+        expect(blob).toBe(decision.beforeBlob);
+    }
     const after = "# Disposable MB-03 worker edit verified\n";
     const f = setup("MB03-MISSION-001", {
         after,

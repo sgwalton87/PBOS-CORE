@@ -5,6 +5,10 @@ on:
     paths:
       - "containers/mb03-playbook/**"
       - "pbos/master-builder/playbook-remote-mission.ts"
+      - "pbos/master-builder/hosted-playbook-proposal.ts"
+      - "pbos/boot/pps-canon-snapshot-verifier.ts"
+      - "pbos/production-runtime/tests/fixtures/mission-001-reviewed-output.md"
+      - "infra/mb03/mission-001-continuation-review.json"
       - "pbos/master-builder/vercel-remote-provider.ts"
       - "pbos/master-builder/codex-model-lease-broker.ts"
       - "pbos/master-builder/remote-model-credential.ts"
