@@ -717,6 +717,7 @@ def execution_credential_versions(obj, container):
 
 def prepare_secret_version_retirement(execution, nonce, obj, exports):
     """Check local metadata for the disposable run's exact sources, not provider token validity."""
+    execution = canonical_rehearsal_execution(execution)
     _, completed = completed_rehearsal_execution(execution, obj)
     container, = obj["spec"]["template"]["spec"]["containers"]
     require_rehearsal_execution_mode(container, nonce)

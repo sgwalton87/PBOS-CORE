@@ -73,7 +73,7 @@ export function signSuccessorPayload(payload: SignedTerminalSuccessorApproval["p
   return approval;
 }
 
-function readProtected(path: string, max = 64 * 1024): Buffer {
+export function readProtected(path: string, max = 64 * 1024): Buffer {
   const full = resolve(path);
   if (realpathSync(full) !== full) throw Error("Signing file path contains an alias.");
   const fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
