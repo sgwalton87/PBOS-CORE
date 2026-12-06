@@ -49,9 +49,10 @@ def run(mode, run_id, core, digest, reviewed_sha, index, *, image_source=None, a
         transition.WORKER_FIX_SOURCE: (43, transition.WORKER_FIX_SCHEMA),
         transition.COLLECTOR_FIX_SOURCE: (44, transition.COLLECTOR_FIX_SCHEMA),
         transition.REHEARSAL_EDIT_SOURCE: (45, transition.REHEARSAL_EDIT_SCHEMA),
+        transition.PARITY_SOURCE: (47, transition.PARITY_SCHEMA),
         transition.PATCH_INPUT_SOURCE: (46, transition.PATCH_INPUT_SCHEMA),
     }.get(source, (41, transition.REFRESH_SCHEMA))
-    require(source == core or generation in (42, 43, 44, 45, 46), "Unreviewed image source")
+    require(source == core or generation in (42, 43, 44, 45, 46, 47), "Unreviewed image source")
     check_run_scope(run_id, core, approval, api, generation)
     before, execution = transition.read_rehearsal_transition_baseline(request)
     preview = transition.preview_rehearsal_image_transition(before, execution, source, digest)
