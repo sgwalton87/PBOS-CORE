@@ -479,14 +479,21 @@ class SuccessorHandoff(unittest.TestCase):
             }), self.assertRaisesRegex(ValueError, "Additional job metadata would be lost"):
                 s.preview_rehearsal_image_transition(job, execution, "a" * 40, candidate)
 
-    def test_generation_45_requires_reviewed_publication_before_preview(self):
+    def test_generations_45_and_46_require_reviewed_publication_before_preview(self):
+        for generation, source, schema, index_field, deployed, previous_source in [
+            (45, s.REHEARSAL_EDIT_SOURCE, s.REHEARSAL_EDIT_SCHEMA, "REHEARSAL_EDIT_INDEX", s.GEN45_INDEX_DIGEST, s.COLLECTOR_FIX_SOURCE),
+            (46, s.PATCH_INPUT_SOURCE, s.PATCH_INPUT_SCHEMA, "PATCH_INPUT_INDEX", s.GEN46_INDEX_DIGEST, s.REHEARSAL_EDIT_SOURCE),
+        ]:
+            with self.subTest(generation=generation):
+                self.check_pinned_preview(generation, source, schema, index_field, deployed, previous_source)
+
+    def check_pinned_preview(self, generation, source, schema, index_field, deployed, previous_source):
         job, execution, index, digest = self.generation_41_fixture()
-        job["metadata"]["generation"] = job["status"]["observedGeneration"] = 45
-        s.h.promotion["container"](job["spec"])["image"] = s.checked_image(s.GEN45_INDEX_DIGEST)
-        self.enterContext(patch.object(s, "GEN45_SPEC_SHA", s.checksum(job["spec"])))
+        job["metadata"]["generation"] = job["status"]["observedGeneration"] = generation
+        s.h.promotion["container"](job["spec"])["image"] = s.checked_image(deployed)
+        self.enterContext(patch.object(s, f"GEN{generation}_SPEC_SHA", s.checksum(job["spec"])))
         file = Path(self.enterContext(tempfile.TemporaryDirectory())) / "candidate.index.json"
-        self.enterContext(patch.object(s, "REHEARSAL_EDIT_INDEX", file))
-        source = s.REHEARSAL_EDIT_SOURCE
+        self.enterContext(patch.object(s, index_field, file))
         with self.assertRaisesRegex(ValueError, "Missing reviewed controller publication index"):
             s.preview_rehearsal_image_transition(job, execution, source, digest)
         file.write_bytes(index)
@@ -494,15 +501,15 @@ class SuccessorHandoff(unittest.TestCase):
             read = Mock(side_effect=[job, execution])
             preview = rollout.run("plan", "1", "a" * 40, digest, "", index, image_source=source, request=read)
         self.assertEqual([call.args[0] for call in read.call_args_list], ["GET", "GET"])
-        self.assertEqual(preview["plan"]["schema"], s.REHEARSAL_EDIT_SCHEMA)
-        self.assertEqual(preview["requiredApprovalComment"], rollout.approval_comment(preview["planSha256"], 45))
+        self.assertEqual(preview["plan"]["schema"], schema)
+        self.assertEqual(preview["requiredApprovalComment"], rollout.approval_comment(preview["planSha256"], generation))
         after = copy.deepcopy(job)
-        after["metadata"].update(generation=46, resourceVersion="next-revision")
-        after["status"]["observedGeneration"] = 46
+        after["metadata"].update(generation=generation + 1, resourceVersion="next-revision")
+        after["status"]["observedGeneration"] = generation + 1
         s.h.promotion["container"](after["spec"])["image"] = s.checked_image(digest)
         receipt = s.verify_rehearsal_image_transition(preview, preview["planSha256"], job, execution, after, index)
-        self.assertEqual((receipt["generation"], receipt["executionCount"], receipt["missionAuthorized"]), (46, 34, False))
-        for wrong_source, wrong_digest in [(source, s.GEN44_INDEX_DIGEST), (s.COLLECTOR_FIX_SOURCE, digest)]:
+        self.assertEqual((receipt["generation"], receipt["executionCount"], receipt["missionAuthorized"]), (generation + 1, 34, False))
+        for wrong_source, wrong_digest in [(source, s.GEN44_INDEX_DIGEST), (previous_source, digest)]:
             with self.subTest(source=wrong_source, digest=wrong_digest), self.assertRaises(ValueError):
                 s.preview_rehearsal_image_transition(job, execution, wrong_source, wrong_digest)
         with patch.dict(job["status"], executionCount=35), self.assertRaisesRegex(ValueError, "execution count"):
