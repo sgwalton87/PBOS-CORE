@@ -127,6 +127,24 @@ class BrokerRolloutTests(unittest.TestCase):
         receipt = broker.rollout(self.api, apply=True, transition=self.transition)
         self.assertEqual((receipt["generation"], receipt["servingImage"], self.writes), (5, self.serving_digest, 1))
 
+    def test_bounded_closing_changes_only_generation_five_image(self):
+        self.use_generation_two()
+        for transition in (broker.worker_fix_transition(), broker.WORKER_CHOICE, broker.BOUNDED_CLOSING):
+            broker.rollout(self.api, apply=True, transition=self.transition)
+            self.live["status"].update(latestReadyRevisionName=transition.previous_revision,
+                                       latestCreatedRevisionName=transition.previous_revision)
+            self.live["status"]["traffic"][0]["revisionName"] = transition.previous_revision
+            self.transition = transition
+            self.serving_digest = broker.readiness["execution_image"](transition.candidate_image, transition.index)
+        expected = copy.deepcopy(self.live["spec"])
+        expected["template"]["spec"]["containers"][0]["image"] = self.transition.candidate_image
+        self.assertEqual(broker.manifest(self.live, self.transition)["spec"], expected)
+        self.writes = 0
+        receipt = broker.rollout(self.api, apply=True, transition=self.transition)
+        self.assertEqual((receipt["generation"], self.writes), (6, 1))
+        self.assertEqual(receipt["servingImage"], broker.PACKAGE +
+                         "@sha256:d344c74daa5d6db0a9e23530670d0288313fbf1031d2eab387fbfa61a9ef28de")
+
     def test_refresh_rejects_wrong_baseline_and_secret_version(self):
         with self.assertRaisesRegex(ValueError, "generation"):
             broker.rollout(self.api, apply=True, transition=broker.STREAM_REFRESH)
