@@ -10,6 +10,7 @@ on:
       - infra/mb03/controller-ff72528.index.json
       - infra/mb03/controller-56a0b4b.index.json
       - infra/mb03/controller-207757e.index.json
+      - infra/mb03/controller-5e9f01f.index.json
       - containers/mb03-controller/successor_handoff.py
       - containers/mb03-controller/tests/test_rehearsal_controller_rollout.py
       - containers/mb03-controller/tests/test_terminal_handoff.py
@@ -27,7 +28,7 @@ on:
       image_source:
         description: Choose the reviewed image publication for the source job generation
         type: choice
-        options: [current-main, generation-42-publication, generation-43-publication, generation-44-publication, generation-45-publication, generation-46-publication, generation-47-publication]
+        options: [current-main, generation-42-publication, generation-43-publication, generation-44-publication, generation-45-publication, generation-46-publication, generation-47-publication, generation-48-publication]
         default: current-main
       reviewed_plan_sha:
         description: Exact plan SHA-256 for apply, blank for plan
@@ -100,6 +101,8 @@ jobs:
             source=56a0b4b7ab37e77fe40cff3ad1f03dbbdd9e5078
           elif [[ "$IMAGE_SOURCE" == generation-47-publication ]]; then
             source=207757efe88520d184166acf065904538969e72e
+          elif [[ "$IMAGE_SOURCE" == generation-48-publication ]]; then
+            source=5e9f01f0782b4d3644dcf86b7e1d7787d4338441
           fi
           digest=$(gcloud artifacts docker images describe "$image:$source" \
             --project=pbos-genesis-staging --format='value(image_summary.digest)')

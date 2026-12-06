@@ -52,6 +52,12 @@ REHEARSAL_EDIT_SCHEMA = "pbos.mb03.generation-45-controller-refresh.v1"
 PATCH_INPUT_SOURCE = "56a0b4b7ab37e77fe40cff3ad1f03dbbdd9e5078"
 PATCH_INPUT_INDEX = h.HERE.parents[1] / "infra/mb03/controller-56a0b4b.index.json"
 PATCH_INPUT_SCHEMA = "pbos.mb03.generation-46-controller-refresh.v1"
+CLOSING_SOURCE = "5e9f01f0782b4d3644dcf86b7e1d7787d4338441"
+CLOSING_INDEX = h.HERE.parents[1] / "infra/mb03/controller-5e9f01f.index.json"
+CLOSING_SCHEMA = "pbos.mb03.generation-48-controller-refresh.v1"
+GEN48_INDEX_DIGEST = "sha256:b6a1a2f73f86015d3f1c7f1542fa8464b663296c7ec182636b0c71df84a2031e"
+GEN48_AMD64_DIGEST = "sha256:c3ba829a29019e79ff0df4ffac695f60b9577518a312d1f61497f0338127cbff"
+GEN48_SPEC_SHA = "ccd378fd7f690ffcf6e9277cfd33a6d619f1917d17464ed263db71b76b4e7df2"
 PARITY_SOURCE = "207757efe88520d184166acf065904538969e72e"
 PARITY_INDEX = h.HERE.parents[1] / "infra/mb03/controller-207757e.index.json"
 PARITY_SCHEMA = "pbos.mb03.generation-47-controller-refresh.v1"
@@ -184,7 +190,7 @@ def candidate_spec(before, controller_image, update_worker):
 
 def transition_source(job):
     generation = int(job["metadata"]["generation"])
-    if generation in (REHEARSAL_GENERATION, 42, 43, 44, 45, 46, 47):
+    if generation in (REHEARSAL_GENERATION, 42, 43, 44, 45, 46, 47, 48):
         spec_sha, digest = {
             REHEARSAL_GENERATION: (REHEARSAL_SPEC_SHA, REHEARSAL_CONTROLLER_DIGEST),
             42: (DRILL_SPEC_SHA, DRILL_BASELINE_DIGEST),
@@ -192,6 +198,7 @@ def transition_source(job):
             44: (GEN44_SPEC_SHA, GEN44_INDEX_DIGEST),
             45: (GEN45_SPEC_SHA, GEN45_INDEX_DIGEST),
             46: (GEN46_SPEC_SHA, GEN46_INDEX_DIGEST),
+            48: (GEN48_SPEC_SHA, GEN48_INDEX_DIGEST),
             47: (GEN47_SPEC_SHA, GEN47_INDEX_DIGEST),
         }[generation]
         check_signed_job_identity(job, generation)
@@ -216,7 +223,7 @@ def preview_rehearsal_image_transition(job, execution, candidate_core, candidate
             and after not in (before, h.IMAGE, continuation.IMAGE, checked_image(DEPLOYED_DIGEST)),
             "New candidate Core commit and controller image are required")
     schema = TWO_IMAGE_TRANSITION_SCHEMA if update_worker else TRANSITION_SCHEMA
-    if generation in (REHEARSAL_GENERATION, 42, 43, 44, 45, 46, 47):
+    if generation in (REHEARSAL_GENERATION, 42, 43, 44, 45, 46, 47, 48):
         require(not update_worker, f"Generation {generation} permits only the controller image to change")
         require(candidate_core != REHEARSAL_SOURCE, "Candidate Core matches the deployed generation-41 source")
         require(checksum(execution) == REHEARSAL_EXECUTION_SHA, "Historical gj87g execution differs from the reviewed export")
@@ -225,12 +232,13 @@ def preview_rehearsal_image_transition(job, execution, candidate_core, candidate
             require((candidate_core, candidate_digest) == (DRILL_PUBLICATION_CORE, DRILL_PUBLICATION_DIGEST),
                     "Expected the exact controller publication from run 47447706390")
             schema = DRILL_REFRESH_SCHEMA
-        elif generation in (43, 44, 45, 46, 47):
+        elif generation in (43, 44, 45, 46, 47, 48):
             source, index, previous, schema = {
                 43: (WORKER_FIX_SOURCE, WORKER_FIX_INDEX, GEN43_AMD64_DIGEST, WORKER_FIX_SCHEMA),
                 44: (COLLECTOR_FIX_SOURCE, COLLECTOR_FIX_INDEX, GEN44_AMD64_DIGEST, COLLECTOR_FIX_SCHEMA),
                 45: (REHEARSAL_EDIT_SOURCE, REHEARSAL_EDIT_INDEX, GEN45_AMD64_DIGEST, REHEARSAL_EDIT_SCHEMA),
                 46: (PATCH_INPUT_SOURCE, PATCH_INPUT_INDEX, GEN46_AMD64_DIGEST, PATCH_INPUT_SCHEMA),
+                48: (CLOSING_SOURCE, CLOSING_INDEX, GEN48_AMD64_DIGEST, CLOSING_SCHEMA),
                 47: (PARITY_SOURCE, PARITY_INDEX, GEN47_AMD64_DIGEST, PARITY_SCHEMA),
             }[generation]
             require(candidate_core == source, "Expected the reviewed controller fix image source")
@@ -295,7 +303,7 @@ def reviewed_transition(preview, reviewed_sha, before, execution, index_bytes):
     bare_preview = {key: preview[key] for key in preview_fields}
     plan = bare_preview["plan"]
     schema = plan["schema"]
-    require(schema in (TRANSITION_SCHEMA, TWO_IMAGE_TRANSITION_SCHEMA, REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA, COLLECTOR_FIX_SCHEMA, REHEARSAL_EDIT_SCHEMA, PATCH_INPUT_SCHEMA, PARITY_SCHEMA), "Unrecognized image transition plan")
+    require(schema in (TRANSITION_SCHEMA, TWO_IMAGE_TRANSITION_SCHEMA, REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA, COLLECTOR_FIX_SCHEMA, REHEARSAL_EDIT_SCHEMA, PATCH_INPUT_SCHEMA, PARITY_SCHEMA, CLOSING_SCHEMA), "Unrecognized image transition plan")
     update_worker = schema == TWO_IMAGE_TRANSITION_SCHEMA
     image_digest = plan["candidateImage"].rsplit("@", 1)[-1]
     expected = preview_rehearsal_image_transition(before, execution, plan["candidateCore"], image_digest,
@@ -306,7 +314,7 @@ def reviewed_transition(preview, reviewed_sha, before, execution, index_bytes):
     image = expected["plan"]["candidateImage"]
     amd64 = h.readiness["common"]["execution_image_from_index"](image, index_bytes)
     if fields == protected_fields:
-        require(schema in (REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA, COLLECTOR_FIX_SCHEMA, REHEARSAL_EDIT_SCHEMA, PATCH_INPUT_SCHEMA, PARITY_SCHEMA)
+        require(schema in (REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA, COLLECTOR_FIX_SCHEMA, REHEARSAL_EDIT_SCHEMA, PATCH_INPUT_SCHEMA, PARITY_SCHEMA, CLOSING_SCHEMA)
                 and preview["controllerAmd64Image"] == amd64
                 and preview["requiredApprovalComment"] == approval_comment(reviewed_sha, plan["generation"]),
                 "Protected transition summary differs from the verified image or approval comment")
@@ -366,7 +374,7 @@ def read_rehearsal_transition_baseline(request):
 
 def rollout_reviewed_rehearsal_transition(request, mode, preview, reviewed_sha, index_bytes, *, pause=time.sleep):
     """Preview or replace the signed job once after a protected caller verifies independent approval."""
-    require(mode in ("--preview", "--apply") and preview["plan"]["schema"] in (TWO_IMAGE_TRANSITION_SCHEMA, REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA, COLLECTOR_FIX_SCHEMA, REHEARSAL_EDIT_SCHEMA, PATCH_INPUT_SCHEMA, PARITY_SCHEMA),
+    require(mode in ("--preview", "--apply") and preview["plan"]["schema"] in (TWO_IMAGE_TRANSITION_SCHEMA, REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA, COLLECTOR_FIX_SCHEMA, REHEARSAL_EDIT_SCHEMA, PATCH_INPUT_SCHEMA, PARITY_SCHEMA, CLOSING_SCHEMA),
             "Expected a reviewed rehearsal rollout")
     require(isinstance(reviewed_sha, str) and re.fullmatch(r"[0-9a-f]{64}", reviewed_sha)
             and reviewed_sha == preview["planSha256"], "Expected the independently reviewed plan SHA-256")
