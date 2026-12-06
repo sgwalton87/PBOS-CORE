@@ -106,8 +106,11 @@ def git(*args):
     return subprocess.check_output(["git", "-c", "safe.directory="+root, "-C", root, *args])
 if git("rev-parse", "HEAD").strip().decode() != sha or git("rev-parse", "--abbrev-ref", "HEAD").strip() != b"HEAD":
     raise SystemExit("source revision changed")
-if git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored") != b" M " + os.fsencode(relative) + b"\0":
-    raise SystemExit("only the approved regular file may change")
+changes = git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored")
+if not changes:
+    raise SystemExit("working tree is unchanged")
+if changes != b" M " + os.fsencode(relative) + b"\0":
+    raise SystemExit("unexpected working tree changes")
 target = os.path.join(root, relative)
 if os.path.realpath(target) != target:
     raise SystemExit("noncanonical file path")
@@ -195,7 +198,20 @@ async function rehearsalToolOutcomes(command: Awaited<ReturnType<Vm["runCommand"
             const item = event.item;
             if (!["command_execution", "file_change"].includes(item?.type)) continue;
             const status = ["completed", "failed", "declined"].includes(item.status) ? item.status : "unknown";
-            events.push((item.type === "file_change" ? "patch" : "command") + "-" + status);
+            // Codex can exit zero after a failed shell call. Retain its nested exit status
+            // and a fixed diagnostic category before Sandbox disposal makes the logs unavailable.
+            let detail = "";
+            if (item.type === "command_execution" && status === "failed") {
+                if (Number.isInteger(item.exit_code) && item.exit_code >= 0 && item.exit_code <= 255) {
+                    detail = "-exit-" + item.exit_code;
+                }
+                const output = typeof item.aggregated_output === "string" ? item.aggregated_output : "";
+                if (/failed to find expected lines|apply_patch verification failed/i.test(output)) detail += "-patch-context";
+                else if (/invalid patch|invalid hunk|apply_patch accepts exactly one argument/i.test(output)) detail += "-patch-input";
+                else if (/command not found|apply_patch: not found/i.test(output)) detail += "-command-missing";
+                else if (/permission denied|operation not permitted|read-only file system/i.test(output)) detail += "-access-denied";
+            }
+            events.push((item.type === "file_change" ? "patch" : "command") + "-" + status + detail);
             if (events.length === 5) return events.join(",") + ",bounded";
         }
         return events.join(",") || "none-recorded";
@@ -205,7 +221,8 @@ async function rehearsalToolOutcomes(command: Awaited<ReturnType<Vm["runCommand"
 // Map only the collector's own fixed messages. Never publish paths, file bytes or arbitrary stderr.
 async function rehearsalCollectorReason(command: Awaited<ReturnType<Vm["runCommand"]>>, signal: AbortSignal) {
     const reasons = new Map([
-        ["source revision changed", "revision"], ["only the approved regular file may change", "change-set"],
+        ["source revision changed", "revision"], ["working tree is unchanged", "no-edit"],
+        ["unexpected working tree changes", "unexpected-changes"],
         ["noncanonical file path", "path"], ["invalid output file", "file-type-or-size"],
         ["unexpected canary output", "content"],
     ]);
