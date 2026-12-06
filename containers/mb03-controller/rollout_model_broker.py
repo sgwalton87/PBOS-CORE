@@ -45,6 +45,17 @@ STREAM_REFRESH = BrokerTransition(
 )
 
 
+WORKER_CHOICE = BrokerTransition(
+    generation=4,
+    previous_revision=NAME + "-00004-sbb",
+    previous_runtime_image=PACKAGE + "@sha256:88bfa4aba1618ec5aa819547b097613f4f5cfde513cc334a38a9507dfa704f2e",
+    spec_sha256="6014bf307d5a167b0c5bc7d08886ffd22486f9ff03b6355dd45d414fde3233c2",
+    candidate_image=PACKAGE + "@sha256:bb56b1509f0bafe4cd89be4ae54ec1e20e1470cd7859b998655839b1a3fb76df",
+    index=HERE.parents[1] / "infra/mb03/model-broker-207757e.index.json",
+    current_upstream_version="3",
+)
+
+
 WORKER_FIX_INDEX = HERE.parents[1] / "infra/mb03/model-broker-6f0fce1.index.json"
 
 
@@ -170,12 +181,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--apply", action="store_true")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--worker-choice", action="store_true", help="Use the reviewed generation-4 image-only transition")
     modes.add_argument("--worker-fix", action="store_true", help="Use the reviewed generation-3 image-only transition")
     modes.add_argument("--stream-refresh", action="store_true", help="Use the reviewed generation-2 image-only transition")
     args = parser.parse_args()
     cloud = readiness["cloud_request"]
     transition = INITIAL
-    if args.worker_fix:
+    if args.worker_choice:
+        transition = WORKER_CHOICE
+    elif args.worker_fix:
         transition = worker_fix_transition()
     elif args.stream_refresh:
         transition = STREAM_REFRESH
