@@ -7,6 +7,7 @@ on:
       - infra/mb03/model-broker-2dbe969.index.json
       - infra/mb03/model-broker-6f0fce1.index.json
       - infra/mb03/model-broker-207757e.index.json
+      - infra/mb03/model-broker-974ec99.index.json
       - containers/mb03-controller/verify-existing-readiness.py
       - containers/mb03-controller/rollout_model_broker.py
       - containers/mb03-controller/tests/test_rollout_model_broker.py
@@ -58,7 +59,7 @@ jobs:
         run: |
           set -euo pipefail
           package=us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-staging/mb03-model-broker
-          digest=$(gcloud artifacts docker images describe "$package:207757efe88520d184166acf065904538969e72e" --project=pbos-genesis-staging --format='value(image_summary.digest)')
-          read -r reviewed _ < <(sha256sum infra/mb03/model-broker-207757e.index.json)
+          digest=$(gcloud artifacts docker images describe "$package:974ec99ae9c3024c48b986718433945c8fbd5358" --project=pbos-genesis-staging --format='value(image_summary.digest)')
+          read -r reviewed _ < <(sha256sum infra/mb03/model-broker-974ec99.index.json)
           test "$digest" = "sha256:$reviewed"
-          python3 containers/mb03-controller/rollout_model_broker.py --worker-choice --apply | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 containers/mb03-controller/rollout_model_broker.py --bounded-closing --apply | tee -a "$GITHUB_STEP_SUMMARY"
