@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { MODEL_LEASE_DEADLINE_MARGIN_MS, PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT } from "./remote-model-credential";
+import { FULL_REHEARSAL_MODEL_RESPONSE_LIMIT, MODEL_LEASE_DEADLINE_MARGIN_MS, PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT } from "./remote-model-credential";
 import { evidenceSha256 } from "./remote-attestation";
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
@@ -11,7 +11,7 @@ interface Lease {
     readonly expires: number;
     readonly digest?: string;
     readonly abort: AbortController;
-    readonly rehearsal?: true;
+    readonly rehearsalLimit?: 2 | 3;
     readonly toolChoicePolicy?: "worker";
     remaining: number;
 }
@@ -19,7 +19,7 @@ interface Lease {
 export interface RehearsalBrokerStream {
     readonly event: "pbos.mb03.rehearsal-broker-stream.v1";
     readonly bindingSha256: string;
-    readonly responseOrdinal: 1 | 2;
+    readonly responseOrdinal: 1 | 2 | 3;
 }
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -95,10 +95,11 @@ export class CodexModelLeaseBroker {
         }
         const deadline = typeof body.deadline === "string" ? Date.parse(body.deadline) : NaN;
         const { maxResponses, toolChoicePolicy } = body;
-        if (toolChoicePolicy !== undefined && (toolChoicePolicy !== "worker" || maxResponses !== PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT)) {
+        const fullRehearsal = maxResponses === FULL_REHEARSAL_MODEL_RESPONSE_LIMIT && toolChoicePolicy === "worker";
+        if (!fullRehearsal && toolChoicePolicy !== undefined && (toolChoicePolicy !== "worker" || maxResponses !== PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT)) {
             return new Response(null, { status: 400 });
         }
-        if (maxResponses !== undefined && maxResponses !== 1 && maxResponses !== PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT) {
+        if (!fullRehearsal && maxResponses !== undefined && maxResponses !== 1 && maxResponses !== PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT) {
             return new Response(null, { status: 400 });
         }
         if (prior || body.audience !== this.#modelOrigin || body.permission !== "responses:create" ||
@@ -109,7 +110,7 @@ export class CodexModelLeaseBroker {
         const expires = Math.min(now + MAX_LEASE_MS, deadline - MODEL_LEASE_DEADLINE_MARGIN_MS);
         if (expires <= now) return new Response(null, { status: 409 });
         this.#leases.set(fence, { bindingDigest, expires, digest, abort: new AbortController(),
-            ...(maxResponses === PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT ? { rehearsal: true } : {}), toolChoicePolicy, remaining: maxResponses ?? 24 });
+            ...(fullRehearsal || maxResponses === PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT ? { rehearsalLimit: maxResponses } : {}), toolChoicePolicy, remaining: maxResponses ?? 24 });
         this.#tokens.set(digest, fence);
         return Response.json({ id: fence, bindingDigest, token, expiresAt: new Date(expires).toISOString(),
             ...(maxResponses === undefined ? {} : { maxResponses }), ...(toolChoicePolicy ? { toolChoicePolicy } : {}),
@@ -143,11 +144,14 @@ export class CodexModelLeaseBroker {
         if (request.signal.aborted || remaining <= 0 || lease.abort.signal.aborted || lease.remaining <= 0) {
             return new Response(null, { status: 403 });
         }
-        const responseOrdinal = lease.remaining === PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT ? 1 : 2;
+        const responseOrdinal = lease.remaining === lease.rehearsalLimit ? 1 :
+            lease.rehearsalLimit === FULL_REHEARSAL_MODEL_RESPONSE_LIMIT && lease.remaining === 1 ? 3 : 2;
         lease.remaining--;
         // The signed rehearsal budgets one edit and one final answer. Another
         // tool on the final response would require a turn the lease cannot serve.
-        if (lease.rehearsal && lease.toolChoicePolicy !== "worker" && lease.remaining === 0 && Array.isArray(body.input) &&
+        if (responseOrdinal === 3) {
+            body.tool_choice = "none";
+        } else if (lease.rehearsalLimit && lease.toolChoicePolicy !== "worker" && lease.remaining === 0 && Array.isArray(body.input) &&
             body.input.some(item => item?.type === "function_call_output" || item?.type === "custom_tool_call_output")) {
             body.tool_choice = "none";
         }
@@ -165,7 +169,7 @@ export class CodexModelLeaseBroker {
                 await response.body?.cancel();
                 return new Response(null, { status: response.status === 429 ? 429 : 502 });
             }
-            if (lease.rehearsal && body.stream === true) {
+            if (lease.rehearsalLimit && body.stream === true) {
                 observeRehearsalStream?.({ event: "pbos.mb03.rehearsal-broker-stream.v1",
                     bindingSha256: lease.bindingDigest, responseOrdinal }, signal);
             }

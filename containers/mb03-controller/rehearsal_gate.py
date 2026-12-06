@@ -407,7 +407,7 @@ def evidence_time(value):
 
 
 def check_broker_events(events, started, completed):
-    require(isinstance(events, list) and len(events) == 2, "Expected two completed rehearsal broker responses")
+    require(isinstance(events, list) and len(events) in (2, 3), "Expected two or three completed rehearsal broker responses")
     inserted = set()
     instance = None
     earliest = evidence_time(started)
@@ -620,7 +620,7 @@ def prepare_broker_stream_proof(result, execution, worker_archive, logs, revisio
             continue
         resource = entry.get("resource")
         require(set(payload) == {"event", "bindingSha256", "responseOrdinal"}
-                and type(payload["responseOrdinal"]) is int and payload["responseOrdinal"] in (1, 2)
+                and type(payload["responseOrdinal"]) is int and payload["responseOrdinal"] in (1, 2, 3)
                 and isinstance(resource, dict) and resource.get("type") == "cloud_run_revision"
                 and isinstance(resource.get("labels"), dict)
                 and all(resource["labels"].get(key) == value for key, value in labels.items())

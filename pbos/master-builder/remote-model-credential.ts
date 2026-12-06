@@ -7,6 +7,7 @@ import { isPlaybookRehearsalScope } from "./playbook-remote-mission";
 export const MODEL_LEASE_DEADLINE_MARGIN_MS = 5_000;
 // The reviewed rehearsal needs the tool request and its completion turn.
 export const PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT = 2;
+export const FULL_REHEARSAL_MODEL_RESPONSE_LIMIT = 3;
 
 export interface ScopedModelLease {
     readonly id: string;
@@ -57,7 +58,8 @@ export class HttpsModelLeaseIssuer {
         return { modelOrigin: this.modelOrigin,
             issue: async (binding, signal) => {
                 requireBinding(binding);
-                return this.issueWithLimit(binding, signal, PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT, mode === "full" ? "worker" : undefined);
+                return this.issueWithLimit(binding, signal,
+                    mode === "full" ? FULL_REHEARSAL_MODEL_RESPONSE_LIMIT : PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT, mode === "full" ? "worker" : undefined);
             },
             revoke: async (binding, signal) => {
                 requireBinding(binding);
@@ -66,7 +68,7 @@ export class HttpsModelLeaseIssuer {
     }
 
     private async issueWithLimit(binding: RemoteWorkerBinding, signal: AbortSignal,
-        maxResponses?: 1 | typeof PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT, toolChoicePolicy?: "worker"): Promise<ScopedModelLease> {
+        maxResponses?: 1 | typeof PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT | typeof FULL_REHEARSAL_MODEL_RESPONSE_LIMIT, toolChoicePolicy?: "worker"): Promise<ScopedModelLease> {
         const bindingDigest = evidenceDigest(evidenceJson(binding));
         const response = await this.request("/v1/codex/leases", "POST", {
             ...(maxResponses === undefined ? {} : { maxResponses }),
