@@ -12,6 +12,7 @@ interface Lease {
     readonly digest?: string;
     readonly abort: AbortController;
     readonly rehearsal?: true;
+    readonly toolChoicePolicy?: "worker";
     remaining: number;
 }
 
@@ -93,7 +94,10 @@ export class CodexModelLeaseBroker {
             return new Response(null, { status: 204 });
         }
         const deadline = typeof body.deadline === "string" ? Date.parse(body.deadline) : NaN;
-        const { maxResponses } = body;
+        const { maxResponses, toolChoicePolicy } = body;
+        if (toolChoicePolicy !== undefined && (toolChoicePolicy !== "worker" || maxResponses !== PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT)) {
+            return new Response(null, { status: 400 });
+        }
         if (maxResponses !== undefined && maxResponses !== 1 && maxResponses !== PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT) {
             return new Response(null, { status: 400 });
         }
@@ -105,10 +109,10 @@ export class CodexModelLeaseBroker {
         const expires = Math.min(now + MAX_LEASE_MS, deadline - MODEL_LEASE_DEADLINE_MARGIN_MS);
         if (expires <= now) return new Response(null, { status: 409 });
         this.#leases.set(fence, { bindingDigest, expires, digest, abort: new AbortController(),
-            ...(maxResponses === PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT ? { rehearsal: true } : {}), remaining: maxResponses ?? 24 });
+            ...(maxResponses === PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT ? { rehearsal: true } : {}), toolChoicePolicy, remaining: maxResponses ?? 24 });
         this.#tokens.set(digest, fence);
         return Response.json({ id: fence, bindingDigest, token, expiresAt: new Date(expires).toISOString(),
-            ...(maxResponses === undefined ? {} : { maxResponses }),
+            ...(maxResponses === undefined ? {} : { maxResponses }), ...(toolChoicePolicy ? { toolChoicePolicy } : {}),
             audience: this.#modelOrigin, permission: "responses:create" }, { status: 201, headers: { "cache-control": "no-store" } });
     }
 
@@ -143,7 +147,7 @@ export class CodexModelLeaseBroker {
         lease.remaining--;
         // The signed rehearsal budgets one edit and one final answer. Another
         // tool on the final response would require a turn the lease cannot serve.
-        if (lease.rehearsal && lease.remaining === 0 && Array.isArray(body.input) &&
+        if (lease.rehearsal && lease.toolChoicePolicy !== "worker" && lease.remaining === 0 && Array.isArray(body.input) &&
             body.input.some(item => item?.type === "function_call_output" || item?.type === "custom_tool_call_output")) {
             body.tool_choice = "none";
         }

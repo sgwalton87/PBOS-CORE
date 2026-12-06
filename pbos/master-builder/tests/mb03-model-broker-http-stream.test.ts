@@ -14,14 +14,14 @@ const sse = { "content-type": "text/event-stream" };
 const completedEvent = 'event: response.completed\r\ndata: {"type":"response.completed","response":{"status":"completed","output":"private fixture content"}}\r\n\r\n';
 const firstEvent = 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"private fixture content"}\n\n';
 
-async function openFixture(upstream: typeof fetch, model = "fixture-model", maxResponses?: 1 | 2) {
+async function openFixture(upstream: typeof fetch, model = "fixture-model", maxResponses?: 1 | 2, toolChoicePolicy?: "worker") {
   const broker = new CodexModelLeaseBroker({
     adminCredential, openAiCredential: "x".repeat(32), modelOrigin, model,
   }, upstream);
   const lease = await broker.administer(new Request(adminOrigin + "/v1/codex/leases", {
     method: "POST", headers: { authorization: "Bearer " + adminCredential },
     body: JSON.stringify({ fence: "1".repeat(36), bindingDigest: bindingSha256, audience: modelOrigin,
-      permission: "responses:create", deadline: new Date(Date.now() + 90_000).toISOString(), maxResponses }),
+      permission: "responses:create", deadline: new Date(Date.now() + 90_000).toISOString(), maxResponses, toolChoicePolicy }),
   }));
   expect(lease.status).toBe(201);
   const { token } = await lease.json() as { token: string };
@@ -65,8 +65,8 @@ function completionEvidence(responseOrdinal: 1 | 2): RehearsalBrokerStream {
 
 it.each(["function_call_output", "custom_tool_call_output"])("reserves the rehearsal response after %s for the final answer", async type => {
   const upstream = vi.fn<typeof fetch>(async () => new Response(completedEvent, { headers: sse }));
-  for (const limit of [2, undefined] as const) {
-    const fixture = await openFixture(upstream, "fixture-model", limit);
+  for (const [limit, policy] of [[2, undefined], [undefined, undefined], [2, "worker"]] as const) {
+    const fixture = await openFixture(upstream, "fixture-model", limit, policy);
     try {
       upstream.mockClear();
       const toolFields = { tool_choice: "auto", tools: [{ type: "function", name: "exec_command" }] };
@@ -74,7 +74,8 @@ it.each(["function_call_output", "custom_tool_call_output"])("reserves the rehea
       expect((await finishRequest(fixture.newRequest(), true, { ...toolFields,
         input: [{ type, call_id: "fixture_call", output: "fixture result" }] })).status).toBe(200);
       const choices = upstream.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).tool_choice);
-      expect(choices).toEqual(["auto", limit === 2 ? "none" : "auto"]);
+      expect(choices).toEqual(["auto", limit === 2 && !policy ? "none" : "auto"]);
+      if (limit === 2) expect((await finishRequest(fixture.newRequest())).status).toBe(403);
     } finally {
       await fixture.close();
     }

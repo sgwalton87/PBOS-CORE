@@ -37,6 +37,9 @@ jobs:
             profile: rehearsal
             check: 'verify (1c313d5f1ce98569a2db940ee7a64e311459c1bf)'
           - source: 'b2c2259d67f30ca068f32cd1889542991f294e42'
+            profile: ack-drill
+            check: 'verify lost-ack worker and scripted patch (offline)'
+          - source: 'b2c2259d67f30ca068f32cd1889542991f294e42'
             profile: mission
             check: 'verify Mission 001 worker and canonical output (offline)'
     env:

@@ -108,7 +108,8 @@ export async function executeHostedPlaybookCodexRehearsal(
     const digest = hostedRehearsalScopeDigest(composition.input.scope, composition.adapters.admission.disposableNamespace,
         publication.writerBotId, publication.ackDrill);
     const adapters = prepareHostedWorker({ ...composition, policy: { ...composition.policy,
-        dispatch: publication.journal.forRehearsal(), modelLeases: publication.modelLeases.forRehearsal() } }, digest, sandbox);
+        scriptedAckDrill: publication.ackDrill === true, dispatch: publication.journal.forRehearsal(),
+        modelLeases: publication.modelLeases.forRehearsal(publication.ackDrill ? "ack-drill" : "full") } }, digest, sandbox);
     return executeHostedRemoteWorkerRehearsal(composition.input, adapters, publication, request);
 }
 

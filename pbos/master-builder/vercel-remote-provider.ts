@@ -147,6 +147,7 @@ export interface VercelCanaryPolicy {
     readonly dispatch: Pick<GcsRemoteDispatchJournal, "reserve">;
     readonly modelLeases: Pick<HttpsModelLeaseIssuer, "modelOrigin" | "issue" | "revoke">;
     readonly playbook?: PlaybookRemoteTarget;
+    readonly scriptedAckDrill?: boolean;
 }
 export interface VercelPlaybookPolicy extends VercelCanaryPolicy {
     readonly playbook: PlaybookRemoteTarget;
@@ -257,7 +258,7 @@ print("no-edit" if not status else "expected-change" if status == expected else 
 
 async function editAndCollect(vm: Vm, target: RemoteSandboxTarget, missionId: string, sourceSha: string,
     model: string, modelOrigin: string, playbook: boolean, time: () => number, signal: AbortSignal,
-    options: Readonly<{ diagnostic?: boolean; rehearsal?: boolean }> = {}) {
+    options: Readonly<{ diagnostic?: boolean; rehearsal?: boolean; scriptedEdit?: boolean }> = {}) {
     const providerConfig = ["--config", 'model_provider="pbos_broker"', "--config", `model=${JSON.stringify(model)}`,
         "--config", 'model_providers.pbos_broker.name="PBOS scoped broker"',
         "--config", `model_providers.pbos_broker.base_url=${JSON.stringify(modelOrigin + "/v1")}`,
@@ -297,7 +298,7 @@ async function editAndCollect(vm: Vm, target: RemoteSandboxTarget, missionId: st
         rationale: `Replace the file contents with exactly ${JSON.stringify(target.after)}. Do not change other files.`,
         repository: target.repository, revision: sourceSha, workingDirectory: WORKTREE, manifestPath: "",
         disposableCore: { allowedPaths: [target.path], home: HOME, codexHome: CODEX_HOME, temporaryDirectory: SCRATCH,
-            ...(options.rehearsal ? { rehearsalEdit: { before: target.before, after: target.after } } : {}) }, signal });
+            ...(options.scriptedEdit ? { rehearsalEdit: { before: target.before, after: target.after } } : {}) }, signal });
     signal.throwIfAborted();
     const collected = await vm.runCommand({ cmd: "python3", sudo: true, signal, args: collectArgs });
     if (collected.exitCode !== 0) {
@@ -567,7 +568,7 @@ export async function probeWorkerEdit(token: string, before: string, fixture: st
         if (ready.exitCode !== 0) throw new Error("Loopback fixture did not start");
         const time = () => (vm.expiresAt?.getTime() ?? 0) - Date.now();
         await editAndCollect(vm, target, "MB03-MISSION-001", rehearsalWorker.source, "gpt-4.1-mini",
-            "http://127.0.0.1:18883", true, time, signal, { diagnostic: true, rehearsal: true });
+            "http://127.0.0.1:18883", true, time, signal, { diagnostic: true, rehearsal: true, scriptedEdit: true });
         const proof = await vm.runCommand({ cmd: "cat", args: ["/tmp/mb03-tool-receipt"], signal });
         if (proof.exitCode !== 0 || (await proof.stdout()) !== "call_mb03_fixture") {
             throw new Error("Missing completed Codex fixture tool turn");
@@ -745,7 +746,8 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
         const target = this.target();
         const rehearsal = binding.mission.environment === "DISPOSABLE" && isPlaybookRehearsalScope(binding.mission);
         const contentBase64 = await editAndCollect(vm, target, binding.mission.missionId, binding.mission.sourceSha,
-            this.policy.model, this.policy.modelLeases.modelOrigin, !!this.policy.playbook, time, signal, { rehearsal });
+            this.policy.model, this.policy.modelLeases.modelOrigin, !!this.policy.playbook, time, signal,
+            { rehearsal, scriptedEdit: rehearsal && this.policy.scriptedAckDrill === true });
         const receipt = this.signed<RemoteReturn>(REMOTE_RETURN_DOMAIN, {
             providerId: this.policy.providerId, bindingDigest, sandboxId: vm.currentSession().sessionId,
             completedAt: new Date().toISOString(), status: "SUCCEEDED",

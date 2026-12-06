@@ -48,7 +48,7 @@ export class HttpsModelLeaseIssuer {
         return this.issueWithLimit(binding, signal, limit);
     }
 
-    forRehearsal(): Pick<HttpsModelLeaseIssuer, "modelOrigin" | "issue" | "revoke"> {
+    forRehearsal(mode: "full" | "ack-drill" = "ack-drill"): Pick<HttpsModelLeaseIssuer, "modelOrigin" | "issue" | "revoke"> {
         const requireBinding = (binding: RemoteWorkerBinding) => {
             if (binding.mission.environment !== "DISPOSABLE" || !isPlaybookRehearsalScope(binding.mission)) {
                 throw Error("REHEARSAL_MODEL_BINDING");
@@ -57,7 +57,7 @@ export class HttpsModelLeaseIssuer {
         return { modelOrigin: this.modelOrigin,
             issue: async (binding, signal) => {
                 requireBinding(binding);
-                return this.issueWithLimit(binding, signal, PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT);
+                return this.issueWithLimit(binding, signal, PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT, mode === "full" ? "worker" : undefined);
             },
             revoke: async (binding, signal) => {
                 requireBinding(binding);
@@ -66,18 +66,19 @@ export class HttpsModelLeaseIssuer {
     }
 
     private async issueWithLimit(binding: RemoteWorkerBinding, signal: AbortSignal,
-        maxResponses?: 1 | typeof PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT): Promise<ScopedModelLease> {
+        maxResponses?: 1 | typeof PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT, toolChoicePolicy?: "worker"): Promise<ScopedModelLease> {
         const bindingDigest = evidenceDigest(evidenceJson(binding));
         const response = await this.request("/v1/codex/leases", "POST", {
             ...(maxResponses === undefined ? {} : { maxResponses }),
+            ...(toolChoicePolicy ? { toolChoicePolicy } : {}),
             bindingDigest, fence: binding.fence, deadline: binding.deadline, audience: this.modelOrigin, permission: "responses:create",
         }, signal);
         if (response.status !== 201) {
             await response.body?.cancel();
             throw new Error("Scoped model lease issuance failed.");
         }
-        const data = await response.json() as ScopedModelLease & { bindingDigest: string; audience: string; permission: string; maxResponses?: number };
-        if ((maxResponses !== undefined && data.maxResponses !== maxResponses) || data.bindingDigest !== bindingDigest || data.id !== binding.fence || data.audience !== this.modelOrigin ||
+        const data = await response.json() as ScopedModelLease & { bindingDigest: string; audience: string; permission: string; maxResponses?: number; toolChoicePolicy?: string };
+        if (data.toolChoicePolicy !== toolChoicePolicy || (maxResponses !== undefined && data.maxResponses !== maxResponses) || data.bindingDigest !== bindingDigest || data.id !== binding.fence || data.audience !== this.modelOrigin ||
             data.permission !== "responses:create" || !/^[A-Za-z0-9_-]{32,512}$/.test(data.token) ||
             !(Date.parse(data.expiresAt) > Date.now() && Date.parse(data.expiresAt) <= Date.parse(binding.deadline))) {
             throw new Error("Scoped model lease does not match the dispatch fence.");

@@ -25,7 +25,9 @@ async function main() {
     });
     const baseIssuer = new HttpsModelLeaseIssuer(adminOrigin, modelOrigin, async () => admin,
         async (url, init) => broker.administer(new Request(url, init)));
-    const issuer = isPlaybookRehearsalScope(binding.mission) ? baseIssuer.forRehearsal() : baseIssuer;
+    const mode = process.argv[3];
+    assert(mode === "full" || mode === "ack-drill");
+    const issuer = isPlaybookRehearsalScope(binding.mission) ? baseIssuer.forRehearsal(mode) : baseIssuer;
     const signal = AbortSignal.timeout(10_000);
     const lease = await issuer.issue(binding, signal);
     const handle = createStagingModelBrokerHandler(broker, adminOrigin, modelOrigin, evidence => {
