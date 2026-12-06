@@ -394,8 +394,17 @@ class RehearsalGateTest(unittest.TestCase):
         ):
             with self.subTest(change=changes), self.assertRaisesRegex(gate.HandoffError, reason):
                 gate.prepare_broker_stream_proof(result, execution, archive, [logs[0], dict(logs[1], **changes)], revision)
-        with self.assertRaisesRegex(gate.HandoffError, "Expected two"):
+        third = copy.deepcopy(logs[1])
+        third["jsonPayload"]["responseOrdinal"] = 3
+        third["insertId"] += "-closing"
+        proof = gate.prepare_broker_stream_proof(result, execution, archive, [third, *logs], revision)
+        self.assertEqual([event["responseOrdinal"] for event in proof["events"]], [1, 2, 3])
+        with self.assertRaisesRegex(gate.HandoffError, "Duplicate"):
             gate.prepare_broker_stream_proof(result, execution, archive, [*logs, *logs[:1]], revision)
+        with self.assertRaisesRegex(gate.HandoffError, "Duplicate"):
+            gate.prepare_broker_stream_proof(result, execution, archive, [logs[0], third], revision)
+        with self.assertRaisesRegex(gate.HandoffError, "Expected two"):
+            gate.prepare_broker_stream_proof(result, execution, archive, [*logs, third, third], revision)
         with self.assertRaisesRegex(gate.HandoffError, "rehearsal result"):
             gate.prepare_broker_stream_proof(dict(result, missionExecutionAuthorized=True), execution, archive, logs, revision)
         with self.assertRaisesRegex(gate.HandoffError, "nonce differs"):

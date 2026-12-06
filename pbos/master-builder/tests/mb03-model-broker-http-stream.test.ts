@@ -14,7 +14,7 @@ const sse = { "content-type": "text/event-stream" };
 const completedEvent = 'event: response.completed\r\ndata: {"type":"response.completed","response":{"status":"completed","output":"private fixture content"}}\r\n\r\n';
 const firstEvent = 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"private fixture content"}\n\n';
 
-async function openFixture(upstream: typeof fetch, model = "fixture-model", maxResponses?: 1 | 2, toolChoicePolicy?: "worker") {
+async function openFixture(upstream: typeof fetch, model = "fixture-model", maxResponses?: 1 | 2 | 3, toolChoicePolicy?: "worker") {
   const broker = new CodexModelLeaseBroker({
     adminCredential, openAiCredential: "x".repeat(32), modelOrigin, model,
   }, upstream);
@@ -59,7 +59,7 @@ async function finishRequest(client: ReturnType<typeof request>, stream = true, 
   return { status: response.statusCode, body: Buffer.concat(chunks).toString("utf8") };
 }
 
-function completionEvidence(responseOrdinal: 1 | 2): RehearsalBrokerStream {
+function completionEvidence(responseOrdinal: 1 | 2 | 3): RehearsalBrokerStream {
   return { event: "pbos.mb03.rehearsal-broker-stream.v1", bindingSha256, responseOrdinal };
 }
 
@@ -367,5 +367,22 @@ it.each([
     expect(Buffer.concat(chunks)).toHaveLength(0);
   } finally {
     await close();
+  }
+});
+
+it("reserves a tool-free closing response after two full rehearsal tool turns", async () => {
+  const upstream = vi.fn<typeof fetch>(async () => new Response(completedEvent, { headers: sse }));
+  const fixture = await openFixture(upstream, "fixture-model", 3, "worker");
+  try {
+    const fields = { tool_choice: "auto", tools: [{ type: "function", name: "exec_command" }] };
+    for (const request of [fixture.client, fixture.newRequest(), fixture.newRequest()]) {
+      expect((await finishRequest(request, true, fields)).status).toBe(200);
+    }
+    expect((await finishRequest(fixture.newRequest())).status).toBe(403);
+    expect(upstream.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).tool_choice))
+      .toEqual(["auto", "auto", "none"]);
+    expect(fixture.evidence.mock.calls).toEqual([[completionEvidence(1)], [completionEvidence(2)], [completionEvidence(3)]]);
+  } finally {
+    await fixture.close();
   }
 });
