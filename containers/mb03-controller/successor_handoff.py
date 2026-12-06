@@ -196,6 +196,7 @@ def preview_rehearsal_image_transition(job, execution, candidate_core, candidate
     """Bind an image-only proposal to local provider snapshots for independent review."""
     after = checked_image(candidate_digest)
     generation, before = transition_source(job)
+    h.promotion["require_replaceable_metadata"](job["metadata"])
     require(isinstance(candidate_core, str) and re.fullmatch(r"[0-9a-f]{40}", candidate_core)
             and candidate_core != DEPLOYED_IMAGE_SOURCE
             and after not in (before, h.IMAGE, continuation.IMAGE, checked_image(DEPLOYED_DIGEST)),

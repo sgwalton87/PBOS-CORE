@@ -471,6 +471,14 @@ class SuccessorHandoff(unittest.TestCase):
         with patch.dict(job["status"], executionCount=35), self.assertRaisesRegex(ValueError, "execution count"):
             s.preview_rehearsal_image_transition(job, execution, source, digest)
 
+    def test_plan_rejects_job_metadata_that_replacement_would_discard(self):
+        job, execution, _, candidate = self.generation_41_fixture()
+        for field in ("labels", "annotations"):
+            with self.subTest(field=field), patch.dict(job["metadata"], {
+                field: {**job["metadata"].get(field, {}), "retain-this": "required"}
+            }), self.assertRaisesRegex(ValueError, "Additional job metadata would be lost"):
+                s.preview_rehearsal_image_transition(job, execution, "a" * 40, candidate)
+
     def test_generation_45_requires_reviewed_publication_before_preview(self):
         job, execution, index, digest = self.generation_41_fixture()
         job["metadata"]["generation"] = job["status"]["observedGeneration"] = 45
