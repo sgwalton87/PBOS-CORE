@@ -129,3 +129,21 @@ git clone --no-checkout https://github.com/sgwalton87/playbook-platform.git "$RU
 ## If interrupted
 
 A disconnected chat, timed-out CLI or exhausted personal allowance leaves submission outcome unknown. First inspect existing runs, Cloud Run execution/operation, package generation, reservation, lock, worker session, GitHub branch and all PR states. Look up by immutable attempt ID and source. If a provider acknowledgment was lost, recover the existing PR and compare its head/bytes. If execution exists, observe and collect it. If submission is uncertain or any pins differ, stop writes, retire credentials, preserve evidence and record the first failing operation and who must decide. Never reset counts, overwrite seeds, clear leases, replay signatures or delete a draft to make room. A fresh fully approved attempt is required after a spent submission. No production action is part of this handoff.
+
+## Operator command card for gates 20–25
+
+Supply file paths and literal identifiers from the signed-off packet. The variables below are deliberately unset. Validate the rendered executable manifest's hash against the independent decision before use.
+```sh
+python3 -B containers/mb03-controller/rehearsal_execution_preflight.py --manifest "${MANIFEST:?}" --reviewed-manifest-sha "${MANIFEST_SHA:?}" --live
+gh pr list -R sgwalton87/playbook-platform --state all --head pbos/mission-MB03-MISSION-001 --json number,isDraft,headRefOid,url
+```
+The real branch search returned zero matches on December 6. Gate 21 (C02/C06/F01) needs a forward decision for the spent reservation. Gate 22 (C05) needs preflight against the current pins and accepted gate-20 receipt. Gate 23 (C02/C03/C04) needs the environment reviewer, Viveca and owner. Gate 24 (C06/C07) needs one uniquely bound execution. Gate 25 (E06/E07/E09/E10/G01) needs draft, exact-head CI, cleanup and independent receipt. At the approved future continuation commit, verify the local custody helper before starting the protected window:
+```sh
+python3 -B containers/mb03-controller/recovery_custodian.py --mission-001-continuation --preflight-only "${CORE_SHA:?}" "${WRITER_VERSION:?}" "${MISSION_PRIVATE_PEM:?}" "${MISSION_PUBLIC_PEM:?}" "${CONTROLLER_DIGEST:?}"
+```
+Expected local output: “Local recovery preflight passed. No grant issued or signature requested.” This check alone cannot close gate 22. After the separately approved dispatch and matching protected preflight, the same command takes the actual protected workflow run ID in place of `--preflight-only`. The helper checks its compiled writer version; a mismatch requires a reviewed package correction, never a substituted historical version. Enter the displayed mission confirmation and owner nonce only inside the active local prompt. For an interrupted run, use the actual IDs:
+```sh
+gh run view "${RUN_ID:?}" -R "$R" --json status,conclusion,headSha,url,jobs
+gcloud run jobs executions describe "${EXECUTION:?}" --project="$P" --region="$Z" --format='yaml(metadata.name,metadata.uid,status.conditions,status.startTime,status.completionTime,status.failedCount,status.succeededCount)'
+```
+A future exact dispatch, signing or certification command depends on an approved packet that does not yet exist. Record its command, source SHA, digest, scope, human actors, expiry and expected single count increment in #95 before opening its timed window. Never issue a second dispatch to replace missing terminal output.
