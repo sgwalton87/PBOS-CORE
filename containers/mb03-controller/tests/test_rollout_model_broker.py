@@ -100,6 +100,33 @@ class BrokerRolloutTests(unittest.TestCase):
             receipt = broker.rollout(self.api, apply=True, transition=self.transition)
             self.assertEqual((receipt["generation"], receipt["servingImage"], self.writes), (4, self.serving_digest, 1))
 
+    def test_generation_four_worker_choice_uses_published_image_only(self):
+        self.use_generation_two()
+        for transition in (broker.worker_fix_transition(), broker.WORKER_CHOICE):
+            broker.rollout(self.api, apply=True, transition=self.transition)
+            self.live["status"].update(latestReadyRevisionName=transition.previous_revision,
+                                       latestCreatedRevisionName=transition.previous_revision)
+            self.live["status"]["traffic"][0]["revisionName"] = transition.previous_revision
+            self.transition = transition
+            self.serving_digest = broker.readiness["execution_image"](transition.candidate_image, transition.index)
+
+        self.assertEqual(self.serving_digest, broker.PACKAGE +
+                         "@sha256:6e3fa81110014e07b0d8ec617926654267a6540f9035ba97b9e42391a6d4001c")
+        expected = copy.deepcopy(self.live["spec"])
+        expected["template"]["spec"]["containers"][0]["image"] = self.transition.candidate_image
+        self.assertEqual(broker.manifest(self.live, self.transition)["spec"], expected)
+        self.writes = 0
+        with self.assertRaisesRegex(ValueError, "rollback digest changed"):
+            def stale_revision(method, path, body=None):
+                if path.endswith(self.transition.previous_revision):
+                    return {"status": {"imageDigest": broker.OLD}}
+                return self.api(method, path, body)
+            broker.rollout(stale_revision, apply=True, transition=self.transition)
+        self.assertEqual(self.writes, 0)
+        self.lost_response = True
+        receipt = broker.rollout(self.api, apply=True, transition=self.transition)
+        self.assertEqual((receipt["generation"], receipt["servingImage"], self.writes), (5, self.serving_digest, 1))
+
     def test_refresh_rejects_wrong_baseline_and_secret_version(self):
         with self.assertRaisesRegex(ValueError, "generation"):
             broker.rollout(self.api, apply=True, transition=broker.STREAM_REFRESH)
