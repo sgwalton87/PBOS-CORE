@@ -253,8 +253,9 @@ and the issuance marker before any later handoff.
 The lost-acknowledgment drill and the final full-chain rehearsal each need their
 own Cloud Run execution, execution UID, attempt UUID, and draft PR. Both target
 the same reviewed file and output bytes in the private disposable repository.
-The drill uses `pbos/mission-MB03-MISSION-001-ack-drill`. The final rehearsal uses
-`pbos/mission-MB03-MISSION-001`, the branch pinned by the checkout workflow.
+The signer and checkout workflow bind each new proposal to its attempt UUID,
+using `pbos/rehearsal/<attempt>/ack-drill` or `pbos/rehearsal/<attempt>/full`
+on `rehearsal/v2`. Historical receipts retain their original pins.
 
 The staging read-back recorded these seeds and Neon bindings. Compare the
 current generation and digest with the matching row before preparing each job
@@ -338,8 +339,10 @@ python3 -B containers/mb03-controller/successor_handoff.py \
    With local copies of the same provider records, use `--job-export`,
    `--execution-export`, and `--stdout-export` in place of `--live-execution`.
 3. Before creating credentials or starting the signing clock, run
-   `python3 -B containers/mb03-controller/rehearsal_fixture_slot.py ack-drill`
-   as the authenticated repository reader. Use `full` for the full rehearsal.
+   `python3 -B containers/mb03-controller/rehearsal_fixture_slot.py ack-drill --attempt "$STORAGE_ID"`
+   as the authenticated repository reader, using the exact authorized attempt UUID for `STORAGE_ID`.
+   Use `full` for the full rehearsal. The signed publication destination is
+   `pbos/rehearsal/<attempt>/<mode>` on the pinned `rehearsal/v2` base.
    The check inspects the pinned base, input document, checkout workflow,
    conflicting branch names and all-state PR history. The controller checks
    publication readiness again with its own scoped grant during execution. Review the one-shot execution configuration and planned credential
@@ -569,8 +572,8 @@ uncertain.
 
 After the separately approved final rehearsal completes, verify the broker
 stream with `verify-broker-stream`, check worker shutdown as shown below, and
-use `inspect-ci` for the final execution, worker archive digest, and writer bot
-ID. Record a successful run of the pinned workflow at the final draft's
+use `inspect-ci --attempt "$STORAGE_ID"` for the final execution, worker archive digest, and writer bot
+ID. Omit the attempt only when inspecting the historical fixed-branch draft. Record a successful run of the pinned workflow at the final draft's
 exact head. Retire the final rehearsal's temporary credentials and check the exact
 numbered Secret Manager versions with `verify-secret-version-retirement`.
 

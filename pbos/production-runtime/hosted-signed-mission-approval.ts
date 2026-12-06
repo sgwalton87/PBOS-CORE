@@ -4,6 +4,8 @@
  * canonical Genesis identity, durable state, fenced lease, and host attestation
  * must be verified separately. No signing key is generated or stored here.
  */
+import { isPlaybookRehearsalAttemptId } from "../master-builder/playbook-remote-mission";
+import { rehearsalBranch, rehearsalFixture } from "./rehearsal-destination";
 import type { PlanReadyHandoff } from "./plan-ready-lease-handoff";
 import { createHash, createPublicKey, verify } from "node:crypto";
 
@@ -98,18 +100,20 @@ export interface SignedHostedRehearsalApproval {
   readonly signatureBase64: string;
 }
 
-export const rehearsalDraftBranch = "pbos/mission-MB03-MISSION-001";
-export const rehearsalDrillBranch = "pbos/mission-MB03-MISSION-001-ack-drill";
-
 export function hostedRehearsalScopeDigest(scope: HostedMissionScope, namespace: string, writerBotId: number, ackDrill = false): string {
+  const prefix = "mb03-rehearsal-";
+  if (!namespace.startsWith(prefix)) throw Error("Invalid rehearsal publication namespace.");
+  const branch = rehearsalBranch(namespace.slice(prefix.length), ackDrill);
   return createHash("sha256").update(JSON.stringify([
-    "pbos-mb03-playbook-rehearsal", "sgwalton87/mb03-staging-rehearsal", namespace, writerBotId,
-    hostedMissionScopeDigest(scope), ...(ackDrill ? [rehearsalDrillBranch] : [])
+    "pbos-mb03-playbook-rehearsal", rehearsalFixture.repository, rehearsalFixture.repositoryId, namespace, writerBotId,
+    hostedMissionScopeDigest(scope), rehearsalFixture.baseRef, rehearsalFixture.baseSha, branch
   ])).digest("hex");
 }
 
 export function verifyHostedRehearsalApproval(approval: SignedHostedRehearsalApproval, expected: HostedMissionLineage,
   namespace: string, writerBotId: number, key: string, now = new Date(), ackDrill = false): boolean {
+  if (!approval?.payload || !isPlaybookRehearsalAttemptId(approval.payload.nonce) ||
+      namespace !== `mb03-rehearsal-${approval.payload.nonce}`) return false;
   return verifyEnvelope(approval, expected, key, now, "pbos.hosted-disposable-rehearsal.v1",
     hostedRehearsalScopeDigest(expected.scope, namespace, writerBotId, ackDrill));
 }

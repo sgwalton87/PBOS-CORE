@@ -7,11 +7,12 @@ import { matchesPublicationBranch, MissingDraftAcknowledgment, createFencedRehea
 import { withRehearsalPublisherFence, type HostedExecutionLease, type RehearsalWorkerFence } from "./hosted-approved-mission";
 import { verifyRehearsalWorkerOutput, type RehearsalPublicationContext } from "./rehearsal-worker-output";
 import { rehearsalRepositoryId } from "./fenced-playbook-pr-executor";
-import { rehearsalDraftBranch, rehearsalDrillBranch } from "./hosted-signed-mission-approval";
+import { rehearsalBranch, rehearsalFixture } from "./rehearsal-destination";
 type Json = Record<string,unknown>;
 const rehearsalPath = "docs/pbos-missions/MB03-MISSION-001.md";
 export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   private repository: FencedPrInput["repository"] = "sgwalton87/playbook-platform";
+  private fixtureBranch?: string;
   private rehearsalDraft?: { body: string; writerBotId: number };
   constructor(private readonly token: string, private readonly request: typeof fetch = fetch) {
     if (!token.trim()) throw new Error("Missing GitHub App installation token.");
@@ -23,14 +24,15 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   }
 
   /** Verify the writer and the exact unused fixture destination before consuming approval. */
-  static async verifyRehearsalPublicationReadiness(raw: string, requiredUntil: string, request: typeof fetch = fetch, ackDrill = false): Promise<void> {
+  static async verifyRehearsalPublicationReadiness(raw: string, requiredUntil: string, attempt: string, request: typeof fetch = fetch, ackDrill = false): Promise<void> {
     const client = await this.fromGrant(raw, requiredUntil, rehearsalRepository, rehearsalRepositoryId, request);
+    client.fixtureBranch = rehearsalBranch(attempt, ackDrill);
     await client.verifyRehearsalRepositorySettings();
-    if (await client.getBranchSha(rehearsalRepository, "main") !== rehearsalBase ||
+    if (await client.getBranchSha(rehearsalRepository, rehearsalFixture.baseRef) !== rehearsalBase ||
         await client.getTrackedFileBlob(rehearsalRepository, rehearsalBase, rehearsalPath) !== rehearsalInputBlob) {
       throw Error("Disposable rehearsal base or reviewed input changed.");
     }
-    if (!await client.publicationSlotIsEmpty(rehearsalRepository, ackDrill ? rehearsalDrillBranch : rehearsalDraftBranch)) {
+    if (!await client.publicationSlotIsEmpty(rehearsalRepository, client.fixtureBranch)) {
       throw Error("Disposable rehearsal branch or proposal already exists or could not be verified.");
     }
   }
@@ -62,10 +64,12 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
       if (!await guard(lease)) throw Error("Fenced lease lost or publication authority expired.");
       const client = await this.fromGrant(raw, requiredUntil, rehearsalRepository, rehearsalRepositoryId, request);
       if (operation === "publish") await client.verifyRehearsalRepositorySettings();
+      client.fixtureBranch = rehearsalBranch(context.executionAttemptNonce, context.ackDrill);
       client.rehearsalDraft = { body, writerBotId };
       const draft = await createFencedRehearsalPr(client, lease, guard, {
         repository: rehearsalRepository, baseSha: rehearsalBase, missionId: "MB03-MISSION-001",
-        branch: context.ackDrill ? rehearsalDrillBranch : rehearsalDraftBranch, path: rehearsalPath,
+        rehearsal: {attempt: context.executionAttemptNonce, ackDrill: context.ackDrill === true},
+        branch: client.fixtureBranch, path: rehearsalPath,
         content: output.content, title: "Review disposable Mission 001 edit", body
       }, operation);
       if (!await guard(lease)) throw Error("Disposable publication authority expired or lost; reconcile the draft.");
@@ -144,8 +148,14 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     if (bytes.toString("base64") !== content) throw new Error("Invalid pinned proposal source encoding.");
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   }
+  private allowedProposal(branch: string): boolean {
+    return this.repository === rehearsalRepository ? this.fixtureBranch !== undefined && branch === this.fixtureBranch : /^pbos\/mission-[a-zA-Z0-9_-]{1,90}$/.test(branch);
+  }
+  private get baseRef(): string {
+    return this.repository === rehearsalRepository ? rehearsalFixture.baseRef : "main";
+  }
   async getBranchSha(repository:string,branch:string):Promise<string> {
-    if(!/^(main|pbos\/mission-[a-zA-Z0-9_-]{1,90})$/.test(branch))throw new Error("GitHub branch not allowlisted.");
+    if(branch !== this.baseRef && !this.allowedProposal(branch))throw new Error("GitHub branch not allowlisted.");
     const j=await this.api("GET",`${this.repo(repository)}/git/ref/heads/${branch}`);
     const target = j.object as Json | undefined;
     if (j.ref !== "refs/heads/" + branch || target?.type !== "commit") throw Error("GitHub ref identity mismatch.");
@@ -169,7 +179,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     }
   }
   async getFileContent(repository:string,branch:string,path:string):Promise<string> {
-    if(!/^pbos\/mission-[a-zA-Z0-9_-]{1,90}$/.test(branch)||
+    if(!this.allowedProposal(branch)||
       !/^docs\/pbos-missions\/[a-zA-Z0-9_-]+\.md$/.test(path))throw new Error("GitHub file read is not allowlisted.");
     const j=await this.api("GET",`${this.repo(repository)}/contents/${path}?ref=${encodeURIComponent(branch)}`);
     if(j.encoding!=="base64"||typeof j.content!=="string"||j.content.length>30000)throw new Error("GitHub file response invalid.");
@@ -179,7 +189,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     return decoded.toString("utf8");
   }
   async createBranch(repository:string,branch:string,fromSha:string):Promise<void> {
-    if(!/^pbos\/mission-[a-zA-Z0-9_-]{1,90}$/.test(branch)||!/^[a-f0-9]{40}$/i.test(fromSha))throw new Error("Branch mutation invalid.");
+    if(!this.allowedProposal(branch) || (repository === rehearsalRepository && fromSha !== rehearsalBase) || !/^[a-f0-9]{40}$/i.test(fromSha))throw new Error("Branch mutation invalid.");
     await this.api("POST",`${this.repo(repository)}/git/refs`,{ref:`refs/heads/${branch}`,sha:fromSha});
   }
   async assertCommitTree(repository: string, revision: string, expectedTree: string) {
@@ -196,14 +206,23 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   private async publicationSlotIsEmpty(repository: string, branch: string): Promise<boolean> {
     const repo = this.repo(repository);
     // The exact target, its parent, and its children all prevent Git from creating this branch.
-    const refs = await this.api("GET", repo + "/git/matching-refs/heads/pbos");
-    const prs = await this.api("GET", repo + "/pulls?state=all&head=sgwalton87%3A" + encodeURIComponent(branch) + "&per_page=1");
     const target = "refs/heads/" + branch;
-    return Array.isArray(refs) && refs.every(ref => typeof ref?.ref === "string" && ref.ref.startsWith("refs/heads/pbos")
-      && ref.ref !== target && !target.startsWith(ref.ref + "/") && !ref.ref.startsWith(target + "/")
-      && ref.object?.type === "commit" && typeof ref.object.sha === "string"
-      && /^[a-f0-9]{40}$/.test(ref.object.sha)) &&
-      Array.isArray(prs) && prs.length === 0;
+    let page = 1;
+    let more: boolean;
+    do {
+      const response = await this.send("GET", repo + "/git/matching-refs/heads/pbos?per_page=100&page=" + page);
+      if (!response.ok) throw Error(`GitHub ref inventory GET ${response.status}`);
+      const refs = await response.json();
+      if (!Array.isArray(refs) || !refs.every(ref => typeof ref?.ref === "string" && ref.ref.startsWith("refs/heads/pbos")
+          && ref.ref !== target && !target.startsWith(ref.ref + "/") && !ref.ref.startsWith(target + "/")
+          && ref.object?.type === "commit" && typeof ref.object.sha === "string"
+          && /^[a-f0-9]{40}$/.test(ref.object.sha))) return false;
+      more = (response.headers.get("link") ?? "").includes('rel="next"');
+      if (more && refs.length === 0) return false;
+      page++;
+    } while (more);
+    const prs = await this.api("GET", repo + "/pulls?state=all&head=sgwalton87%3A" + encodeURIComponent(branch) + "&per_page=1");
+    return Array.isArray(prs) && prs.length === 0;
   }
 
   async getTrackedFileBlob(repository: string, revision: string, path: string): Promise<string> {
@@ -233,12 +252,12 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     }
     if (input.repository === rehearsalRepository) {
       // This tree is reconstructed from the pinned fixture base and the one approved edit.
-      await this.assertCommitTree(input.repository, head, "02f46083edff6ae70e76b913b5f8b41cc6aaf7e8");
+      await this.assertCommitTree(input.repository, head, rehearsalFixture.outputTree);
     }
   }
   async updateTrackedFile(input: FencedPrInput): Promise<string> {
     this.repo(input.repository);
-    if (!/^MB03-MISSION-(001|002)$/.test(input.missionId) || !matchesPublicationBranch(input) ||
+    if (!this.allowedProposal(input.branch) || !/^MB03-MISSION-(001|002)$/.test(input.missionId) || !matchesPublicationBranch(input) ||
         input.path !== `docs/pbos-missions/${input.missionId}.md` || !/^[a-f0-9]{40}$/.test(input.baseSha)) {
       throw new Error("Tracked mission commit is outside the allowed scope.");
     }
@@ -261,14 +280,14 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     return head;
   }
   async createFile(repository:string,branch:string,path:string,content:string,message:string):Promise<void> {
-    if(!/^pbos\/mission-[a-zA-Z0-9_-]{1,90}$/.test(branch)||
+    if(repository === rehearsalRepository || !this.allowedProposal(branch)||
       !/^docs\/pbos-missions\/[a-zA-Z0-9_-]+\.md$/.test(path))throw new Error("File mutation invalid.");
     await this.api("PUT",`${this.repo(repository)}/contents/${path}`,{
       branch,message,content:Buffer.from(content,"utf8").toString("base64")
     });
   }
   async findPullRequest(repository:string,branch:string,base:string):Promise<GithubDraftReference|null> {
-    if(base!=="main"||!/^pbos\/mission-[a-zA-Z0-9_-]{1,90}$/.test(branch))throw new Error("PR lookup invalid.");
+    if(base!==this.baseRef||!this.allowedProposal(branch))throw new Error("PR lookup invalid.");
     const state = /^pbos\/mission-MB03-MISSION-(001|002)$/.test(branch) || repository === rehearsalRepository ? "all" : "open";
     // A closed or retargeted tracked proposal still accounts for this mission branch.
     const query = new URLSearchParams({state, head: "sgwalton87:" + branch, per_page: "2"});
@@ -283,7 +302,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     return this.validPr(list[0], repository, branch);
   }
   async createPullRequest(repository:string,branch:string,base:string,title:string,body:string):Promise<GithubDraftReference> {
-    if(base!=="main"||!/^pbos\/mission-[a-zA-Z0-9_-]{1,90}$/.test(branch))throw new Error("PR mutation invalid.");
+    if(base!==this.baseRef||!this.allowedProposal(branch))throw new Error("PR mutation invalid.");
     const path = this.repo(repository) + "/pulls";
     const payload = {head: branch, base, title, body, draft: true};
     const j = repository === rehearsalRepository
@@ -327,7 +346,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
       if (url !== `https://github.com/${repository}/pull/${number}` || j.state !== "open" || j.draft !== true ||
           head?.ref !== branch || typeof head.sha !== "string" || !/^[a-f0-9]{40}$/.test(head.sha) ||
           (head.repo as Json | undefined)?.full_name !== repository ||
-          base?.ref !== "main" || typeof base.sha !== "string" || !/^[a-f0-9]{40}$/.test(base.sha) ||
+          base?.ref !== this.baseRef || typeof base.sha !== "string" || !/^[a-f0-9]{40}$/.test(base.sha) ||
           (base.repo as Json | undefined)?.full_name !== repository) {
         throw new Error("Untrusted mission draft PR lineage.");
       }

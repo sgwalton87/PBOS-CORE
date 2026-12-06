@@ -658,7 +658,7 @@ export async function runProtectedMb03PlaybookCodex(
     if (!mission) throw Error("Missing protected worker input.");
     if (rehearsal) {
         if (!rehearsalWriter || !isRehearsalFile(mission)) throw Error("REHEARSAL_SIGNED_SCOPE");
-        const drill = ackDrill ? rehearsalDraftAckDrill(fetch, rehearsalWriter.writerBotId) : undefined;
+        const drill = ackDrill ? rehearsalDraftAckDrill(fetch, rehearsalWriter.writerBotId, rehearsal.nonce) : undefined;
         const { sequence, draft, workerEvidenceSha256, checkpointSha256, modelBindingSha256 } = await executeHostedPlaybookCodexRehearsal(
             { ...worker, input: mission }, {
                 execution: rehearsal.execution, executionStartedAt: startedAt, ackDrill: Boolean(ackDrill), ...rehearsalWriter,

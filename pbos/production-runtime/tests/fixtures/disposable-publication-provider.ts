@@ -3,7 +3,7 @@ import { expect } from "vitest";
 import { rehearsalBase, rehearsalRepository } from "../../fenced-playbook-pr-executor";
 
 export const repo = { private: true, full_name: rehearsalRepository, id: 1481857849 };
-export const branch = "pbos/mission-MB03-MISSION-001";
+export const branch = "pbos/rehearsal/964d9946-79c8-4185-bbdf-3594d0a735b5/full";
 export const path = "docs/pbos-missions/MB03-MISSION-001.md";
 export const head = "c".repeat(40);
 export const until = () => new Date(Date.now() + 60_000).toISOString();
@@ -21,7 +21,7 @@ export function provider(loseCreateResponse = true, targetBranch: string = branc
     let body: string | undefined;
     const writes: string[] = [];
     const draft = () => ({number: 7, html_url: `https://github.com/${rehearsalRepository}/pull/7`,
-        head: {ref: targetBranch, sha: head, repo}, base: {ref: "main", sha: rehearsalBase, repo},
+        head: {ref: targetBranch, sha: head, repo}, base: {ref: "rehearsal/v2", sha: rehearsalBase, repo},
         draft: true, state: "open", body, user: {type: "Bot", id: 123}});
     const request: typeof fetch = async (url, options) => {
         const u = new URL(String(url));
@@ -43,12 +43,12 @@ export function provider(loseCreateResponse = true, targetBranch: string = branc
             archived: false, disabled: false, default_branch: "main", has_pull_requests: true});
         expect(u.pathname.startsWith(root + "/")).toBe(true);
         const api = u.pathname.slice(root.length);
-        if (api === "/git/ref/heads/main") return Response.json({ref: "refs/heads/main", object: {type: "commit", sha: rehearsalBase}});
+        if (api === "/git/ref/heads/rehearsal/v2") return Response.json({ref: "refs/heads/rehearsal/v2", object: {type: "commit", sha: rehearsalBase}});
         if (api === "/git/ref/heads/" + targetBranch) return tip ? Response.json({ref: "refs/heads/" + targetBranch, object: {type: "commit", sha: tip}}) : new Response(null,{status: 404});
         if (api.startsWith("/git/trees/")) return Response.json({truncated: false, tree: [{
             path, type: "blob", mode: "100644", sha: api.endsWith(rehearsalBase) ? "7e046b0a3b1526a8a683eef2e3a9991c40325094" : blob
         }]});
-        if (api === "/git/commits/" + head) return Response.json({sha: head, tree: {sha: "02f46083edff6ae70e76b913b5f8b41cc6aaf7e8"}});
+        if (api === "/git/commits/" + head) return Response.json({sha: head, tree: {sha: "389fa7d0549ea9f4786b10b8042d97b4e2024b2c"}});
         if (api === "/commits/" + head) return Response.json({sha: head, parents: [{sha: rehearsalBase}],
             files: [{filename: path, sha: blob, status: "modified"}]});
         if (api === "/contents/" + path) return Response.json({encoding: "base64",content: Buffer.from(output.content).toString("base64")});
@@ -58,7 +58,7 @@ export function provider(loseCreateResponse = true, targetBranch: string = branc
             return Response.json({});
         }
         if (api === "/pulls" && method === "POST") {
-            expect(input).toMatchObject({head: targetBranch, base: "main", draft: true});
+            expect(input).toMatchObject({head: targetBranch, base: "rehearsal/v2", draft: true});
             body = input.body;
             if (loseCreateResponse) throw Error("fixture lost create acknowledgment");
             return Response.json(draft(), {status: 201});

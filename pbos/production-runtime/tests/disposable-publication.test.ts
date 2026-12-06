@@ -156,20 +156,20 @@ describe("isolated Mission 001 publication", () => {
         expect(writes).toEqual(["POST /repos/" + rehearsalRepository + "/git/refs", "POST /graphql"]);
     });
 
-    it("holds draft creation when main advances after the conditional commit", async () => {
+    it("holds draft creation when the rehearsal base advances after the conditional commit", async () => {
         const {context, checkpoint, archive} = workerResult();
         const {request, writes} = provider();
         const advancedBase: typeof fetch = async (url, options) =>
-            writes.includes("POST /graphql") && new URL(String(url)).pathname.endsWith("/git/ref/heads/main")
-                ? Response.json({ref: "refs/heads/main", object: {type: "commit", sha: "d".repeat(40)}})
+            writes.includes("POST /graphql") && new URL(String(url)).pathname.endsWith("/git/ref/heads/rehearsal/v2")
+                ? Response.json({ref: "refs/heads/rehearsal/v2", object: {type: "commit", sha: "d".repeat(40)}})
                 : request(url, options);
         await expect(runWithFixtureLeases(grant(), until(), lease, async () => true,
-            context, checkpoint, archive, "publish", advancedBase)).rejects.toThrow(/main advanced/);
+            context, checkpoint, archive, "publish", advancedBase)).rejects.toThrow("rehearsal/v2 advanced");
         expect(writes).toEqual(["POST /repos/" + rehearsalRepository + "/git/refs", "POST /graphql"]);
     });
 
     it("checks only the signed draft destination before admission, including closed proposals", async () => {
-        const drillBranch = branch + "-ack-drill";
+        const drillBranch = `pbos/rehearsal/${attemptId}/ack-drill`;
         const {request} = provider();
         const inventory: typeof fetch = async (url, options) => {
             const endpoint = new URL(String(url));
@@ -180,15 +180,15 @@ describe("isolated Mission 001 publication", () => {
             }
             return request(url, options);
         };
-        await expect(GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(grant(), until(), inventory))
+        await expect(GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(grant(), until(), attemptId, inventory))
             .resolves.toBeUndefined();
-        await expect(GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(grant(), until(), inventory, true))
+        await expect(GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(grant(), until(), attemptId, inventory, true))
             .rejects.toThrow("already exists");
     });
 
     it.each(["accepted", "missing request ID", "no original response", "wrong original head"] as const)(
         "retains evidence only for a matched GitHub create and real publisher read-back: %s", async outcome => {
-            const {request, writes} = provider(outcome === "no original response", "pbos/mission-MB03-MISSION-001-ack-drill");
+            const {request, writes} = provider(outcome === "no original response", `pbos/rehearsal/${attemptId}/ack-drill`);
             const {context, checkpoint, archive} = workerResult();
             const github: typeof fetch = async (url, init) => {
                 const response = await request(url, init);
@@ -201,7 +201,7 @@ describe("isolated Mission 001 publication", () => {
                 if (outcome === "accepted") response.headers.set("x-github-request-id", "TEST:123");
                 return response;
             };
-            const drill = rehearsalDraftAckDrill(github, context.writerBotId);
+            const drill = rehearsalDraftAckDrill(github, context.writerBotId, attemptId);
             const drillContext = { ...context, ackDrill: true };
             const draft = await runWithFixtureLeases(grant(), until(), lease, async () => true,
                 drillContext, checkpoint, archive, "publish", drill.transport);
@@ -246,9 +246,9 @@ describe("isolated Mission 001 publication", () => {
             const changed: typeof fetch = async (url, options) => {
                 const endpoint = new URL(String(url)).pathname;
                 if (contentRead) {
-                    if (drift === "main moves" && endpoint.endsWith("/git/ref/heads/main") ||
+                    if (drift === "main moves" && endpoint.endsWith("/git/ref/heads/rehearsal/v2") ||
                         drift === "head moves" && endpoint.endsWith("/git/ref/heads/" + branch)) {
-                        return Response.json({ref: endpoint.endsWith("/main") ? "refs/heads/main" : "refs/heads/" + branch,
+                        return Response.json({ref: endpoint.endsWith("/rehearsal/v2") ? "refs/heads/rehearsal/v2" : "refs/heads/" + branch,
                             object: {type: "commit", sha: "d".repeat(40)}});
                     }
                     if (drift === "draft disappears" && endpoint.endsWith("/pulls")) return Response.json([]);
@@ -377,7 +377,7 @@ describe("isolated Mission 001 publication", () => {
         expect(writes).toEqual([]);
     });
 
-    it("holds before writing if a former proposal for this head was retargeted away from main", async () => {
+    it("holds before writing if a former proposal for this head was retargeted away from the pinned base", async () => {
         const { context, checkpoint, archive } = workerResult();
         const { request, writes } = provider();
         const inspect: typeof fetch = async (url, options) => {

@@ -1,15 +1,15 @@
 // Transport for a separately authorized disposable publisher test. Captures public metadata only.
 import { rehearsalBase, rehearsalRepository, rehearsalRepositoryId, type FencedPrResult } from "./fenced-playbook-pr-executor";
 
-import { rehearsalDrillBranch } from "./hosted-signed-mission-approval";
+import { rehearsalBranch, rehearsalFixture } from "./rehearsal-destination";
 
 type DraftRef = {ref?: unknown; sha?: unknown; repo?: {full_name?: unknown; id?: unknown}};
 type CreateReply = {number?: unknown; html_url?: unknown; draft?: unknown; state?: unknown; body?: unknown;
     head?: DraftRef; base?: DraftRef; user?: {id?: unknown; type?: unknown}};
 
-export function rehearsalDraftAckDrill(request: typeof fetch, writerBotId: number) {
+export function rehearsalDraftAckDrill(request: typeof fetch, writerBotId: number, attempt: string) {
     const pulls = "https://api.github.com/repos/" + rehearsalRepository + "/pulls";
-    const branch = rehearsalDrillBranch;
+    const branch = rehearsalBranch(attempt, true);
     let attempts = 0;
     let withheld: {requestId: string; number: number; head: string} | undefined;
 
@@ -24,7 +24,7 @@ export function rehearsalDraftAckDrill(request: typeof fetch, writerBotId: numbe
         if (!id || !/^[A-Za-z0-9:-]{1,128}$/.test(id) || typeof pr?.number !== "number" || !Number.isSafeInteger(pr.number) || pr.number < 1 ||
             pr.html_url !== `https://github.com/${rehearsalRepository}/pull/${pr.number}` ||
             pr.user?.type !== "Bot" || pr.user.id !== writerBotId || typeof sent.body !== "string" || pr.body !== sent.body ||
-            pr.head?.repo?.id !== rehearsalRepositoryId || pr.base?.repo?.id !== rehearsalRepositoryId || pr.draft !== true || pr.state !== "open" || pr.head?.ref !== branch || pr.base?.ref !== "main" ||
+            pr.head?.repo?.id !== rehearsalRepositoryId || pr.base?.repo?.id !== rehearsalRepositoryId || pr.draft !== true || pr.state !== "open" || pr.head?.ref !== branch || pr.base?.ref !== rehearsalFixture.baseRef ||
             pr.head?.repo?.full_name !== rehearsalRepository || pr.base?.repo?.full_name !== rehearsalRepository ||
             pr.base?.sha !== rehearsalBase || typeof pr.head?.sha !== "string" || !/^[a-f0-9]{40}$/.test(pr.head.sha)) {
             throw Error("Disposable drill could not identify the original GitHub create response");
