@@ -69,13 +69,14 @@ class Fixture(BaseHTTPRequestHandler):
             if verify_prompt:
                 prompts = [part["text"] for entry in body["input"] if entry.get("role") == "user"
                            for part in entry.get("content", []) if part.get("type") == "input_text"
-                           and "run this exact command once:" in part.get("text", "")]
+                           and "Use the shell tool once." in part.get("text", "")]
                 if len(prompts) != 1:
                     return self.send_error(400, "Missing rehearsal edit instruction")
-                shell_command = prompts[0].split("run this exact command once:\n\n")[-1].split("\n\nDo not inspect", 1)[0]
-                if shell_command != command or not prompts[0].endswith("\n\n" + patch):
-                    return self.send_error(400, "Rehearsal prompt differs from the expected literal edit")
-            if custom:
+                shell_command = prompts[0].split("\n\n")[1]
+                if shell_command != '/usr/local/bin/apply_patch "$PBOS_REHEARSAL_PATCH"' or patch in prompts[0]:
+                    return self.send_error(400, "Rehearsal must use the patch supplied to the tool environment")
+            use_custom = custom and not verify_prompt
+            if use_custom:
                 item = {"type": "custom_tool_call", "id": "ctc_1", "call_id": call_id,
                         "name": "apply_patch", "input": patch, "status": "completed"}
             elif "exec_command" in tools:
@@ -86,7 +87,7 @@ class Fixture(BaseHTTPRequestHandler):
                 name, args = "shell_command", {"command": shell_command}
             else:
                 return self.send_error(400, "No shell tool in CLI request")
-            if not custom:
+            if not use_custom:
                 item = {"type": "function_call", "id": "fc_1", "call_id": call_id,
                         "name": name, "arguments": json.dumps(args), "status": "completed"}
             turn = 1

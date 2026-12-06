@@ -210,14 +210,18 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
         };
         const mission = await workerArgs(false);
         const rehearsal = await workerArgs(true);
-        expect(rehearsal.slice(0, -1)).toEqual(mission.slice(0, -1));
+        const envPrefix = "shell_environment_policy.set.PBOS_REHEARSAL_PATCH=";
+        const at = rehearsal.findIndex(arg => arg.startsWith(envPrefix));
+        expect(at).toBeGreaterThan(0);
+        expect(rehearsal[at - 1]).toBe("--config");
+        expect([...rehearsal.slice(0, at - 1), ...rehearsal.slice(at + 1, -1)]).toEqual(mission.slice(0, -1));
         expect(mission).toContain("model_providers.pbos_broker.stream_max_retries=0");
         expect(mission.at(-1)).toContain("Read applicable repository instructions.");
         expect(mission.at(-1)).not.toContain("*** Begin Patch");
         expect(rehearsal.at(-1)).not.toContain("Read applicable repository instructions.");
-        expect(rehearsal.at(-1)).toContain("Make apply_patch your first and only tool call.");
-        expect(rehearsal.at(-1)).toContain("After apply_patch returns, finish");
-        expect(rehearsal.at(-1)).toContain([
+        expect(rehearsal.at(-1)).toContain('/usr/local/bin/apply_patch "$PBOS_REHEARSAL_PATCH"');
+        expect(rehearsal.at(-1)).not.toContain("*** Begin Patch");
+        expect(JSON.parse(rehearsal[at].slice(envPrefix.length))).toBe([
             "*** Begin Patch", `*** Update File: ${playbookRemotePath("MB03-MISSION-001")}`, "@@",
             "-# MB-03 placeholder — not completed", "+# MB-03 output verified by Codex", "*** End Patch"
         ].join("\n"));
@@ -231,16 +235,27 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
         await f.provider.execute(f.binding, { title: "review", rationale: "one file" }, f.signal);
         const call = f.vm.runCommand.mock.calls.find(([cmd]) => cmd.cmd === "runuser" && cmd.args?.includes("exec"));
         const prompt = call?.[0].args?.at(-1) ?? "";
-        const command = prompt.split("run this exact command once:\n\n")[1].split("\n\nDo not inspect")[0];
-        // The POSIX shell parses the same command the fixture gives Codex. Capture argv only.
-        const output = execFileSync("/bin/sh", ["-c", "apply_patch() { test \"$#\" = 1 && printf '%s' \"$1\"; }\n" + command],
-            { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: "must remain literal" } });
+        const command = prompt.split("\n\n")[1];
+        expect(command).toBe('/usr/local/bin/apply_patch "$PBOS_REHEARSAL_PATCH"');
+        const envPrefix = "shell_environment_policy.set.PBOS_REHEARSAL_PATCH=";
+        const setting = call?.[0].args?.find(arg => arg.startsWith(envPrefix));
+        const patch = JSON.parse(setting!.slice(envPrefix.length));
+        // Count and capture the actual shell argument. The Linux image test runs the pinned executable.
+        const output = execFileSync("/bin/sh", ["-c", command.replace("/usr/local/bin/apply_patch",
+            'capture() { test "$#" = 1 && printf "%s" "$1"; }; capture')], { encoding: "utf8",
+            env: { PATH: "/usr/bin:/bin", HOME: "must remain literal", PBOS_REHEARSAL_PATCH: patch } });
         expect(output).toBe(["*** Begin Patch", "*** Update File: " + playbookRemotePath("MB03-MISSION-001"),
             "@@", "-" + before.trimEnd(), "+It's `code` with $HOME and a blank line.", "+", "+Last line.", "*** End Patch"].join("\n"));
         await f.provider.dispose(f.binding);
     });
 
-    it.each([true, false])("keeps a failed rehearsal closed and records only safe tool and collection outcomes (%s)", async exact => {
+    it.each([
+        { exact: true, diagnostic: "command not found", category: "command-missing" },
+        { exact: false, diagnostic: "command not found", category: "command-missing" },
+        { exact: false, diagnostic: "apply_patch accepts exactly one argument.", category: "patch-argument-count" },
+        { exact: false, diagnostic: "Invalid hunk at line 3", category: "patch-hunk" },
+        { exact: false, diagnostic: "Invalid patch text", category: "patch-format" },
+    ])("keeps a failed rehearsal closed and records $category (exact=$exact)", async ({ exact, diagnostic, category }) => {
         const f = setup("MB03-MISSION-001", undefined, true);
         await f.provider.provision(f.binding, f.signal);
         f.vm.runCommand.mockImplementation(async command => {
@@ -248,7 +263,7 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
             if (command.cmd === "runuser" && command.args?.includes("exec")) {
                 return { exitCode: 1, cmdId: "cmd_123abc", stdout, logs: async function* () {
                     const item = { type: "command_execution", status: "failed", command: "private value",
-                        exit_code: 127, aggregated_output: "private value: command not found" };
+                        exit_code: 127, aggregated_output: "private value: " + diagnostic };
                     yield { stream: "stdout", data: JSON.stringify({ type: "item.completed", item }) + "\n" };
                     yield { stream: "stderr", data: "private value" };
                 } };
@@ -257,7 +272,7 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
         });
         await expect(f.provider.execute(f.binding, { title: "fixture", rationale: "" }, f.signal)).rejects
             .toThrow(new Error("The Vercel Codex canary exited unsuccessfully. exit=1 command=cmd_123abc " +
-                "tools=command-failed-exit-127-command-missing finalEdit=" + (exact ? "exact" : "unverified")));
+                "tools=command-failed-exit-127-" + category + " finalEdit=" + (exact ? "exact" : "unverified")));
         await f.provider.dispose(f.binding);
         expect(f.vm.stop).toHaveBeenCalledTimes(1);
         expect(f.policy.modelLeases.revoke).toHaveBeenCalledTimes(1);
@@ -832,11 +847,12 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
             expect(prompt).toContain("Read applicable repository instructions.");
             expect(prompt).toContain(JSON.stringify(after));
         } else {
-            expect(prompt).toContain("Make apply_patch your first and only tool call.");
+            expect(prompt).toContain('/usr/local/bin/apply_patch "$PBOS_REHEARSAL_PATCH"');
+            expect(prompt).not.toContain("*** Begin Patch");
             const exactPatch = ["*** Begin Patch", "*** Update File: " + path, "@@",
                 ...f.target.before.slice(0, -1).split("\n").map(line => "-" + line),
                 ...after.slice(0, -1).split("\n").map(line => "+" + line), "*** End Patch"].join("\n");
-            expect(prompt.endsWith(exactPatch)).toBe(true);
+            expect(args).toContain("shell_environment_policy.set.PBOS_REHEARSAL_PATCH=" + JSON.stringify(exactPatch));
         }
         expect(initial.input).toContainEqual(expect.objectContaining({ role: "user", content: expect.arrayContaining([
             expect.objectContaining({ type: "input_text", text: expect.stringContaining(prompt) })

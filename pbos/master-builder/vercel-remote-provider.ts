@@ -204,7 +204,9 @@ async function rehearsalToolOutcomes(command: Awaited<ReturnType<Vm["runCommand"
                 }
                 const output = typeof item.aggregated_output === "string" ? item.aggregated_output : "";
                 if (/failed to find expected lines|apply_patch verification failed/i.test(output)) detail += "-patch-context";
-                else if (/invalid patch|invalid hunk|apply_patch accepts exactly one argument/i.test(output)) detail += "-patch-input";
+                else if (/apply_patch accepts exactly one argument/i.test(output)) detail += "-patch-argument-count";
+                else if (/invalid hunk/i.test(output)) detail += "-patch-hunk";
+                else if (/invalid patch/i.test(output)) detail += "-patch-format";
                 else if (/command not found|apply_patch: not found/i.test(output)) detail += "-command-missing";
                 else if (/permission denied|operation not permitted|read-only file system/i.test(output)) detail += "-access-denied";
             }
