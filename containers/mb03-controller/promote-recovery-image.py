@@ -127,12 +127,16 @@ def promote_package(mode, request, pause=time.sleep):
     return apply_reviewed(mode, request, pause, live, manifest, effective_spec(manifest["spec"]), package_lifecycle, 37)
 
 
-def apply_reviewed(mode, request, pause, live, manifest, expected, check_lifecycle, generation, *, endpoint=ENDPOINT):
-    meta = live["metadata"]
+def require_replaceable_metadata(meta):
     require(set(meta.get("labels", {})) <= {"cloud.googleapis.com/location", "run.googleapis.com/lastUpdatedTime"}
             and set(meta.get("annotations", {})) <= {"run.googleapis.com/client-name", "run.googleapis.com/client-version",
             "run.googleapis.com/creator", "run.googleapis.com/lastModifier", "run.googleapis.com/operation-id"},
             "Additional job metadata would be lost")
+
+
+def apply_reviewed(mode, request, pause, live, manifest, expected, check_lifecycle, generation, *, endpoint=ENDPOINT):
+    meta = live["metadata"]
+    require_replaceable_metadata(meta)
     manifest["metadata"].update(namespace=meta["namespace"], resourceVersion=meta["resourceVersion"])
     preview = request("PUT", endpoint + "?dryRun=all", manifest)
     require(effective_spec(preview["spec"]) == expected, "Server preview changed other task settings")

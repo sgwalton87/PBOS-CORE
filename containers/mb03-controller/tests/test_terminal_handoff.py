@@ -471,6 +471,43 @@ class SuccessorHandoff(unittest.TestCase):
         with patch.dict(job["status"], executionCount=35), self.assertRaisesRegex(ValueError, "execution count"):
             s.preview_rehearsal_image_transition(job, execution, source, digest)
 
+    def test_plan_rejects_job_metadata_that_replacement_would_discard(self):
+        job, execution, _, candidate = self.generation_41_fixture()
+        for field in ("labels", "annotations"):
+            with self.subTest(field=field), patch.dict(job["metadata"], {
+                field: {**job["metadata"].get(field, {}), "retain-this": "required"}
+            }), self.assertRaisesRegex(ValueError, "Additional job metadata would be lost"):
+                s.preview_rehearsal_image_transition(job, execution, "a" * 40, candidate)
+
+    def test_generation_45_requires_reviewed_publication_before_preview(self):
+        job, execution, index, digest = self.generation_41_fixture()
+        job["metadata"]["generation"] = job["status"]["observedGeneration"] = 45
+        s.h.promotion["container"](job["spec"])["image"] = s.checked_image(s.GEN45_INDEX_DIGEST)
+        self.enterContext(patch.object(s, "GEN45_SPEC_SHA", s.checksum(job["spec"])))
+        file = Path(self.enterContext(tempfile.TemporaryDirectory())) / "candidate.index.json"
+        self.enterContext(patch.object(s, "REHEARSAL_EDIT_INDEX", file))
+        source = s.REHEARSAL_EDIT_SOURCE
+        with self.assertRaisesRegex(ValueError, "Missing reviewed controller publication index"):
+            s.preview_rehearsal_image_transition(job, execution, source, digest)
+        file.write_bytes(index)
+        with patch.object(rollout, "check_run_scope"):
+            read = Mock(side_effect=[job, execution])
+            preview = rollout.run("plan", "1", "a" * 40, digest, "", index, image_source=source, request=read)
+        self.assertEqual([call.args[0] for call in read.call_args_list], ["GET", "GET"])
+        self.assertEqual(preview["plan"]["schema"], s.REHEARSAL_EDIT_SCHEMA)
+        self.assertEqual(preview["requiredApprovalComment"], rollout.approval_comment(preview["planSha256"], 45))
+        after = copy.deepcopy(job)
+        after["metadata"].update(generation=46, resourceVersion="next-revision")
+        after["status"]["observedGeneration"] = 46
+        s.h.promotion["container"](after["spec"])["image"] = s.checked_image(digest)
+        receipt = s.verify_rehearsal_image_transition(preview, preview["planSha256"], job, execution, after, index)
+        self.assertEqual((receipt["generation"], receipt["executionCount"], receipt["missionAuthorized"]), (46, 34, False))
+        for wrong_source, wrong_digest in [(source, s.GEN44_INDEX_DIGEST), (s.COLLECTOR_FIX_SOURCE, digest)]:
+            with self.subTest(source=wrong_source, digest=wrong_digest), self.assertRaises(ValueError):
+                s.preview_rehearsal_image_transition(job, execution, wrong_source, wrong_digest)
+        with patch.dict(job["status"], executionCount=35), self.assertRaisesRegex(ValueError, "execution count"):
+            s.transition_source(job)
+
     def test_direct_verifiers_accept_exact_protected_generation_42_summary(self):
         before, execution, after, index, digest = self.generation_42_transition_fixture()
         source = s.DRILL_PUBLICATION_CORE
