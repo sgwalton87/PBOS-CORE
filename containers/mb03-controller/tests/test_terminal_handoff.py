@@ -482,6 +482,7 @@ class SuccessorHandoff(unittest.TestCase):
     def test_recent_generations_require_reviewed_publication_before_preview(self):
         for generation, source, schema, index_field, deployed, previous_source in [
             (45, s.REHEARSAL_EDIT_SOURCE, s.REHEARSAL_EDIT_SCHEMA, "REHEARSAL_EDIT_INDEX", s.GEN45_INDEX_DIGEST, s.COLLECTOR_FIX_SOURCE),
+            (48, s.CLOSING_SOURCE, s.CLOSING_SCHEMA, "CLOSING_INDEX", s.GEN48_INDEX_DIGEST, s.PARITY_SOURCE),
             (47, s.PARITY_SOURCE, s.PARITY_SCHEMA, "PARITY_INDEX", s.GEN47_INDEX_DIGEST, s.PATCH_INPUT_SOURCE),
             (46, s.PATCH_INPUT_SOURCE, s.PATCH_INPUT_SCHEMA, "PATCH_INPUT_INDEX", s.GEN46_INDEX_DIGEST, s.REHEARSAL_EDIT_SOURCE),
         ]:
