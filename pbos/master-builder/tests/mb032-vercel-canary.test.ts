@@ -518,6 +518,16 @@ describe("independent replay anchor and narrow model leases", () => {
         expect(upstream).toHaveBeenCalledTimes(2);
         await issuer.revoke(binding, signal);
 
+        // A previous broker revision may accept the budget but ignore the new policy.
+        const legacy = new HttpsModelLeaseIssuer(adminOrigin, modelOrigin, async () => adminCredential, async (url, init) => {
+            const body = JSON.parse(String(init?.body));
+            delete body.toolChoicePolicy;
+            return route(url, { ...init, body: JSON.stringify(body) });
+        }).forRehearsal("full");
+        const legacyBinding = { ...binding, fence: randomUUID() };
+        await expect(legacy.issue(legacyBinding, signal)).rejects.toThrow("does not match");
+        await legacy.revoke(legacyBinding, signal);
+
         for (const maxResponses of [undefined, 1, 3]) {
             const unconfirmed = new HttpsModelLeaseIssuer(adminOrigin, modelOrigin, async () => adminCredential, async (url, init) => {
                 const reply = await route(url, init);

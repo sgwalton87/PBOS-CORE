@@ -23,7 +23,7 @@ const after = "# MB-03 output verified by Codex\n";
 
 function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001", imageTest?: {
     sourceSha: string; before: string; after?: string; codexBinaryDigest: string; modelOrigin: string;
-}, rehearsal = imageTest !== undefined) {
+}, rehearsal = imageTest !== undefined, scriptedAckDrill = false) {
     const target: PlaybookRemoteTarget = { missionId, before: imageTest?.before ?? before, after: imageTest?.after ?? after };
     const attemptId = rehearsal ? randomUUID() : "attempt-fixture";
     const stateNamespace = rehearsal ? "mb03-rehearsal-" + attemptId : "staging-fixture";
@@ -35,7 +35,7 @@ function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001", imageTest?
     const keys = generateKeyPairSync("ed25519");
     const identity = { teamId: "team_Fixture", projectId: "prj_Fixture", token: "synthetic-credential" };
     const policy = {
-        ...identity, providerId: "playbook-provider-fixture", authorityId: binding.authorityId,
+        ...identity, scriptedAckDrill, providerId: "playbook-provider-fixture", authorityId: binding.authorityId,
         sourceSha: mission.sourceSha, workerId: mission.workerId, playbook: target,
         image: "vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker@sha256:" + "a".repeat(64),
         codexBinaryDigest: imageTest?.codexBinaryDigest ?? "a".repeat(64), model: imageTest ? "gpt-4.1-mini" : "reviewed-model",
@@ -199,9 +199,9 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
             expect(f.vm.stop).toHaveBeenCalledOnce();
         });
 
-    it("uses one exact patch for rehearsal without changing the signed worker invocation", async () => {
-        const workerArgs = async (rehearsal: boolean) => {
-            const f = setup("MB03-MISSION-001", undefined, rehearsal);
+    it("runs the full rehearsal with the mission argv and confines the scripted patch to the ack drill", async () => {
+        const workerArgs = async (rehearsal: boolean, scriptedAckDrill = false) => {
+            const f = setup("MB03-MISSION-001", undefined, rehearsal, scriptedAckDrill);
             await f.provider.provision(f.binding, f.signal);
             await f.provider.execute(f.binding, { title: "review", rationale: "one file" }, f.signal);
             const invocation = f.vm.runCommand.mock.calls.find(([command]) => command.cmd === "runuser" && command.args?.includes("exec"))?.[0];
@@ -209,7 +209,8 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
             return invocation!.args!;
         };
         const mission = await workerArgs(false);
-        const rehearsal = await workerArgs(true);
+        expect(await workerArgs(true)).toEqual(mission);
+        const rehearsal = await workerArgs(true, true);
         const envPrefix = "shell_environment_policy.set.PBOS_REHEARSAL_PATCH=";
         const at = rehearsal.findIndex(arg => arg.startsWith(envPrefix));
         expect(at).toBeGreaterThan(0);
@@ -230,7 +231,7 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
     it("passes Markdown quotes and shell metacharacters as one literal patch argument", async () => {
         const content = "It's `code` with $HOME and a blank line.\n\nLast line.\n";
         const f = setup("MB03-MISSION-001", { sourceSha, before, after: content,
-            codexBinaryDigest: "a".repeat(64), modelOrigin: "https://broker.example.invalid" });
+            codexBinaryDigest: "a".repeat(64), modelOrigin: "https://broker.example.invalid" }, true, true);
         await f.provider.provision(f.binding, f.signal);
         await f.provider.execute(f.binding, { title: "review", rationale: "one file" }, f.signal);
         const call = f.vm.runCommand.mock.calls.find(([cmd]) => cmd.cmd === "runuser" && cmd.args?.includes("exec"));
@@ -780,6 +781,7 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
     expect(blob).toBe("7e046b0a3b1526a8a683eef2e3a9991c40325094");
     const decision = continuationReview.decision;
     const missionProfile = process.env.MB03_OFFLINE_EDIT_PROFILE === "mission";
+    const ackDrill = process.env.MB03_OFFLINE_EDIT_PROFILE === "ack-drill";
     if (missionProfile) expect(sha).toBe(decision.originalSource);
     let after = "# Disposable MB-03 worker edit verified\n";
     if (sha === decision.originalSource) {
@@ -801,23 +803,23 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
         sourceSha: sha, before: run("git", "-C", "/opt/pbos-source", "cat-file", "blob", blob),
         codexBinaryDigest: "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
         modelOrigin: "http://127.0.0.1:18884"
-    }, !missionProfile);
+    }, !missionProfile, ackDrill);
     // The fixture supplies a tool call. Only the unprivileged Codex process may make the edit.
     run("python3", "-I", "-c",
         "import subprocess,sys; subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)",
         "python3", "-I", "/tmp/mb03-tool-fixture.py", path, Buffer.from(after).toString("base64"), Buffer.from(f.target.before).toString("base64"),
-        ...(missionProfile ? [] : ["--verify-rehearsal-prompt"]));
+        ...(ackDrill ? ["--verify-rehearsal-prompt"] : []));
     run("python3", "-I", "-c", [
         "import pathlib, subprocess, sys, time",
         "with open('/root/mb03-broker.log', 'w') as log:",
-        "    child = subprocess.Popen(['/root/mb03-node', '-e', 'require(process.argv[1])', '/root/mb03-broker.cjs', sys.argv[1]],",
+        "    child = subprocess.Popen(['/root/mb03-node', '-e', 'require(process.argv[1])', '/root/mb03-broker.cjs', *sys.argv[1:]],",
         "        stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)",
         "    for _ in range(100):",
         "        if pathlib.Path('/root/mb03-broker-ready').exists(): break",
         "        if child.poll() is not None: sys.exit(pathlib.Path(log.name).read_text())",
         "        time.sleep(0.05)",
         "    else: sys.exit('Offline broker did not start')",
-    ].join("\n"), JSON.stringify(f.binding));
+    ].join("\n"), JSON.stringify(f.binding), ackDrill ? "ack-drill" : "full");
     let collectorInvocation: string[] = [];
     let collectorCwd = "";
     let workerInvocation: string[] = [];
@@ -843,24 +845,20 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
         const initial = JSON.parse(run("cat", "/tmp/mb03-request-body"));
         const final = JSON.parse(run("cat", "/tmp/mb03-tool-output-request-body"));
         const prompt = args.at(-1)!;
-        if (missionProfile) {
+        if (ackDrill) {
+            expect(prompt).toContain('/usr/local/bin/apply_patch "$PBOS_REHEARSAL_PATCH"');
+        } else {
             expect(prompt).toContain("Read applicable repository instructions.");
             expect(prompt).toContain(JSON.stringify(after));
-        } else {
-            expect(prompt).toContain('/usr/local/bin/apply_patch "$PBOS_REHEARSAL_PATCH"');
-            expect(prompt).not.toContain("*** Begin Patch");
-            const exactPatch = ["*** Begin Patch", "*** Update File: " + path, "@@",
-                ...f.target.before.slice(0, -1).split("\n").map(line => "-" + line),
-                ...after.slice(0, -1).split("\n").map(line => "+" + line), "*** End Patch"].join("\n");
-            expect(args).toContain("shell_environment_policy.set.PBOS_REHEARSAL_PATCH=" + JSON.stringify(exactPatch));
         }
+        expect(args.some(arg => arg.startsWith("shell_environment_policy.set.PBOS_REHEARSAL_PATCH="))).toBe(ackDrill);
         expect(initial.input).toContainEqual(expect.objectContaining({ role: "user", content: expect.arrayContaining([
             expect.objectContaining({ type: "input_text", text: expect.stringContaining(prompt) })
         ]) }));
         expect(final.input).toContainEqual(expect.objectContaining({call_id: "call_mb03_fixture",
             type: expect.stringMatching(/^(custom_tool_call_output|function_call_output)$/)}));
-        if (missionProfile) expect(final.tool_choice).not.toBe("none");
-        else expect(final.tool_choice).toBe("none");
+        if (ackDrill) expect(final.tool_choice).toBe("none");
+        else expect(final.tool_choice).not.toBe("none");
         for (const body of [initial, final]) {
             expect(body).toMatchObject({model: "gpt-4.1-mini", stream: true, store: false});
             expect(body).not.toHaveProperty("reasoning");
