@@ -106,11 +106,8 @@ def git(*args):
     return subprocess.check_output(["git", "-c", "safe.directory="+root, "-C", root, *args])
 if git("rev-parse", "HEAD").strip().decode() != sha or git("rev-parse", "--abbrev-ref", "HEAD").strip() != b"HEAD":
     raise SystemExit("source revision changed")
-changes = git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored")
-if not changes:
-    raise SystemExit("working tree is unchanged")
-if changes != b" M " + os.fsencode(relative) + b"\0":
-    raise SystemExit("unexpected working tree changes")
+if git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored") != b" M " + os.fsencode(relative) + b"\0":
+    raise SystemExit("only the approved regular file may change")
 target = os.path.join(root, relative)
 if os.path.realpath(target) != target:
     raise SystemExit("noncanonical file path")
@@ -221,8 +218,7 @@ async function rehearsalToolOutcomes(command: Awaited<ReturnType<Vm["runCommand"
 // Map only the collector's own fixed messages. Never publish paths, file bytes or arbitrary stderr.
 async function rehearsalCollectorReason(command: Awaited<ReturnType<Vm["runCommand"]>>, signal: AbortSignal) {
     const reasons = new Map([
-        ["source revision changed", "revision"], ["working tree is unchanged", "no-edit"],
-        ["unexpected working tree changes", "unexpected-changes"],
+        ["source revision changed", "revision"], ["only the approved regular file may change", "change-set"],
         ["noncanonical file path", "path"], ["invalid output file", "file-type-or-size"],
         ["unexpected canary output", "content"],
     ]);
@@ -234,6 +230,26 @@ async function rehearsalCollectorReason(command: Awaited<ReturnType<Vm["runComma
             stderr += entry.data;
         }
         return reasons.get(stderr.trim()) ?? "unavailable";
+    } catch { return "unavailable"; }
+}
+
+// The collector bytes are part of the signed isolation profile. After rejection, take a
+// separate observation. Reduce Git output inside the VM so paths never enter the log.
+async function recheckChangeSet(vm: Vm, path: string, signal: AbortSignal) {
+    const script = String.raw`
+import os, subprocess, sys
+root, relative = sys.argv[1:]
+status = subprocess.check_output(["git", "-c", "safe.directory="+root, "-C", root, "status",
+    "--porcelain=v1", "-z", "--untracked-files=all", "--ignored"], env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+expected = b" M " + os.fsencode(relative) + b"\0"
+print("no-edit" if not status else "expected-change" if status == expected else "unexpected-changes")
+`;
+    try {
+        const observed = await vm.runCommand({ cmd: "python3", sudo: true, signal, timeoutMs: 1500,
+            args: ["-I", "-c", script, WORKTREE, path] });
+        if (observed.exitCode !== 0) return "unavailable";
+        const result = (await observed.stdout()).trim();
+        return ["no-edit", "expected-change", "unexpected-changes"].includes(result) ? result : "unavailable";
     } catch { return "unavailable"; }
 }
 
@@ -290,7 +306,8 @@ async function editAndCollect(vm: Vm, target: RemoteSandboxTarget, missionId: st
             rehearsalCollectorReason(collected, bounded),
             editCommand ? rehearsalToolOutcomes(editCommand, bounded) : "unavailable",
         ]);
-        throw new Error(failure + ` exit=${collected.exitCode} check=${reason} tools=${tools}`);
+        const recheck = reason === "change-set" ? " recheck=" + await recheckChangeSet(vm, target.path, bounded) : "";
+        throw new Error(failure + ` exit=${collected.exitCode} check=${reason}${recheck} tools=${tools}`);
     }
     const contentBase64 = (await collected.stdout()).trim();
     if (contentBase64 !== Buffer.from(target.after).toString("base64") || time() <= 0) {

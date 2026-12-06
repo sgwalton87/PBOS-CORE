@@ -109,9 +109,9 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
 
     it.each([
         ["approved edit", ""],
-        ["empty edit", "working tree is unchanged"],
-        ["extra tracked edit", "unexpected working tree changes"],
-        ["extra ignored file", "unexpected working tree changes"],
+        ["empty edit", "only the approved regular file may change"],
+        ["extra tracked edit", "only the approved regular file may change"],
+        ["extra ignored file", "only the approved regular file may change"],
         ["stale checkout", "source revision changed"],
         ["conflicting output bytes", "unexpected canary output"]
     ])("E01 collects a real detached Git checkout: %s", async (scenario, reason) => {
@@ -141,6 +141,10 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
                     if (scenario === "stale checkout") git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                         "commit", "--allow-empty", "-qm", "Later revision");
                 }
+                if (cmd === "python3" && args?.length === 5) {
+                    const value = execFileSync(cmd, [...args.slice(0, 3), checkout, path], { env, encoding: "utf8" });
+                    return { exitCode: 0, stdout: async () => value };
+                }
                 if (cmd === "python3" && args?.length === 7) {
                     // Execute the provider's collector, substituting only the disposable VM mount.
                     expect(args.slice(4)).toEqual([path, revision, after]);
@@ -159,7 +163,7 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
             if (reason) {
                 const check = reason === "source revision changed" ? "revision"
                     : reason === "unexpected canary output" ? "content"
-                    : reason === "working tree is unchanged" ? "no-edit" : "unexpected-changes";
+                    : "change-set recheck=" + (scenario === "empty edit" ? "no-edit" : "unexpected-changes");
                 await expect(result).rejects.toThrow(new Error(
                     `The independent sandbox collector rejected the canary result. exit=1 check=${check} tools=unavailable`));
             }
@@ -175,6 +179,25 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
             rmSync(checkout, { recursive: true, force: true });
         }
     });
+
+    it.each([["expected-change", "expected-change"], ["untrusted private data", "unavailable"]])(
+        "keeps a rejected edit closed when the follow-up observation reports %s", async (observation, reported) => {
+            const f = setup("MB03-MISSION-001", undefined, true);
+            await f.provider.provision(f.binding, f.signal);
+            f.vm.runCommand.mockImplementation(async ({ cmd, args }) => {
+                if (cmd === "python3" && args?.length === 7) return {
+                    exitCode: 1, stdout: async () => "", logs: async function* () {
+                        yield { stream: "stderr", data: "only the approved regular file may change" };
+                    }
+                };
+                return { exitCode: 0, stdout: async () => observation };
+            });
+            await expect(f.provider.execute(f.binding, { title: "review", rationale: "" }, f.signal)).rejects.toThrow(
+                new Error("The independent sandbox collector rejected the canary result. exit=1 check=change-set recheck=" +
+                    reported + " tools=unavailable"));
+            await f.provider.dispose(f.binding);
+            expect(f.vm.stop).toHaveBeenCalledOnce();
+        });
 
     it("uses one exact patch for rehearsal without changing the signed worker invocation", async () => {
         const workerArgs = async (rehearsal: boolean) => {
@@ -898,5 +921,5 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
     expect(collectorInvocation.length).toBeGreaterThan(0);
     const unchanged = guest(collectorCwd, ...collectorInvocation);
     expect(unchanged.status).toBe(1);
-    expect(unchanged.stderr.trim()).toBe("working tree is unchanged");
+    expect(unchanged.stderr.trim()).toBe("only the approved regular file may change");
 }, 120_000);
