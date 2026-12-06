@@ -58,7 +58,7 @@ function setup(missionId: PlaybookMb03MissionId = "MB03-MISSION-001", imageTest?
         updateNetworkPolicy: vi.fn(async () => undefined),
         runCommand: vi.fn(async (command: { cmd: string; args?: string[]; sudo?: boolean; cwd?: string }) => ({
             exitCode: command.cmd === "curl" ? 6 : 0,
-            stdout: async () => Buffer.from(after).toString("base64")
+            stdout: async () => Buffer.from(target.after).toString("base64")
         }))
     };
     const api = { create: vi.fn(async (params: { name: string }) => Object.assign(vm, { name: params.name })), get: vi.fn(async (params: { name: string }) => Object.assign(vm, { name: params.name })) };
@@ -141,6 +141,10 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
                     if (scenario === "stale checkout") git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                         "commit", "--allow-empty", "-qm", "Later revision");
                 }
+                if (cmd === "python3" && args?.length === 5) {
+                    const value = execFileSync(cmd, [...args.slice(0, 3), checkout, path], { env, encoding: "utf8" });
+                    return { exitCode: 0, stdout: async () => value };
+                }
                 if (cmd === "python3" && args?.length === 7) {
                     // Execute the provider's collector, substituting only the disposable VM mount.
                     expect(args.slice(4)).toEqual([path, revision, after]);
@@ -158,7 +162,8 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
             const result = f.provider.execute(f.binding, { title: "Fixture", rationale: "Collect scoped edit" }, f.signal);
             if (reason) {
                 const check = reason === "source revision changed" ? "revision"
-                    : reason === "unexpected canary output" ? "content" : "change-set";
+                    : reason === "unexpected canary output" ? "content"
+                    : "change-set recheck=" + (scenario === "empty edit" ? "no-edit" : "unexpected-changes");
                 await expect(result).rejects.toThrow(new Error(
                     `The independent sandbox collector rejected the canary result. exit=1 check=${check} tools=unavailable`));
             }
@@ -174,6 +179,25 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
             rmSync(checkout, { recursive: true, force: true });
         }
     });
+
+    it.each([["expected-change", "expected-change"], ["untrusted private data", "unavailable"]])(
+        "keeps a rejected edit closed when the follow-up observation reports %s", async (observation, reported) => {
+            const f = setup("MB03-MISSION-001", undefined, true);
+            await f.provider.provision(f.binding, f.signal);
+            f.vm.runCommand.mockImplementation(async ({ cmd, args }) => {
+                if (cmd === "python3" && args?.length === 7) return {
+                    exitCode: 1, stdout: async () => "", logs: async function* () {
+                        yield { stream: "stderr", data: "only the approved regular file may change" };
+                    }
+                };
+                return { exitCode: 0, stdout: async () => observation };
+            });
+            await expect(f.provider.execute(f.binding, { title: "review", rationale: "" }, f.signal)).rejects.toThrow(
+                new Error("The independent sandbox collector rejected the canary result. exit=1 check=change-set recheck=" +
+                    reported + " tools=unavailable"));
+            await f.provider.dispose(f.binding);
+            expect(f.vm.stop).toHaveBeenCalledOnce();
+        });
 
     it("uses one exact patch for rehearsal without changing the signed worker invocation", async () => {
         const workerArgs = async (rehearsal: boolean) => {
@@ -199,6 +223,23 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
         ].join("\n"));
     });
 
+    it("passes Markdown quotes and shell metacharacters as one literal patch argument", async () => {
+        const content = "It's `code` with $HOME and a blank line.\n\nLast line.\n";
+        const f = setup("MB03-MISSION-001", { sourceSha, before, after: content,
+            codexBinaryDigest: "a".repeat(64), modelOrigin: "https://broker.example.invalid" });
+        await f.provider.provision(f.binding, f.signal);
+        await f.provider.execute(f.binding, { title: "review", rationale: "one file" }, f.signal);
+        const call = f.vm.runCommand.mock.calls.find(([cmd]) => cmd.cmd === "runuser" && cmd.args?.includes("exec"));
+        const prompt = call?.[0].args?.at(-1) ?? "";
+        const command = prompt.split("run this exact command once:\n\n")[1].split("\n\nDo not inspect")[0];
+        // The POSIX shell parses the same command the fixture gives Codex. Capture argv only.
+        const output = execFileSync("/bin/sh", ["-c", "apply_patch() { test \"$#\" = 1 && printf '%s' \"$1\"; }\n" + command],
+            { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: "must remain literal" } });
+        expect(output).toBe(["*** Begin Patch", "*** Update File: " + playbookRemotePath("MB03-MISSION-001"),
+            "@@", "-" + before.trimEnd(), "+It's `code` with $HOME and a blank line.", "+", "+Last line.", "*** End Patch"].join("\n"));
+        await f.provider.dispose(f.binding);
+    });
+
     it.each([true, false])("keeps a failed rehearsal closed and records only safe tool and collection outcomes (%s)", async exact => {
         const f = setup("MB03-MISSION-001", undefined, true);
         await f.provider.provision(f.binding, f.signal);
@@ -207,7 +248,7 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
             if (command.cmd === "runuser" && command.args?.includes("exec")) {
                 return { exitCode: 1, cmdId: "cmd_123abc", stdout, logs: async function* () {
                     const item = { type: "command_execution", status: "failed", command: "private value",
-                        aggregated_output: "private value" };
+                        exit_code: 127, aggregated_output: "private value: command not found" };
                     yield { stream: "stdout", data: JSON.stringify({ type: "item.completed", item }) + "\n" };
                     yield { stream: "stderr", data: "private value" };
                 } };
@@ -216,7 +257,7 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
         });
         await expect(f.provider.execute(f.binding, { title: "fixture", rationale: "" }, f.signal)).rejects
             .toThrow(new Error("The Vercel Codex canary exited unsuccessfully. exit=1 command=cmd_123abc " +
-                "tools=command-failed finalEdit=" + (exact ? "exact" : "unverified")));
+                "tools=command-failed-exit-127-command-missing finalEdit=" + (exact ? "exact" : "unverified")));
         await f.provider.dispose(f.binding);
         expect(f.vm.stop).toHaveBeenCalledTimes(1);
         expect(f.policy.modelLeases.revoke).toHaveBeenCalledTimes(1);
@@ -749,7 +790,8 @@ it.skipIf(process.env.MB03_OFFLINE_IMAGE_TEST !== "1")("rehearses the provider c
     // The fixture supplies a tool call. Only the unprivileged Codex process may make the edit.
     run("python3", "-I", "-c",
         "import subprocess,sys; subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)",
-        "python3", "-I", "/tmp/mb03-tool-fixture.py", path, Buffer.from(after).toString("base64"), Buffer.from(f.target.before).toString("base64"));
+        "python3", "-I", "/tmp/mb03-tool-fixture.py", path, Buffer.from(after).toString("base64"), Buffer.from(f.target.before).toString("base64"),
+        ...(missionProfile ? [] : ["--verify-rehearsal-prompt"]));
     run("python3", "-I", "-c", [
         "import pathlib, subprocess, sys, time",
         "with open('/root/mb03-broker.log', 'w') as log:",

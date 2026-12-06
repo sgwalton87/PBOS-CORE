@@ -102,9 +102,14 @@ export class CodexCanonPhaseImplementationAgent implements CanonPhaseImplementat
                 const patch = ["*** Begin Patch", `*** Update File: ${allowedPaths[0]}`, "@@",
                     ...before.slice(0, -1).split("\n").map(line => "-" + line),
                     ...after.slice(0, -1).split("\n").map(line => "+" + line), "*** End Patch"].join("\n");
+                // POSIX single quoting keeps Markdown, substitutions and newlines in one literal argument.
+                const shellCommand = "apply_patch '" + patch.replaceAll("'", `'"'"'`) + "'";
                 const prompt = `You are the bounded PBOS disposable rehearsal worker for ${request.repository}@${request.revision}.
 The controller already verified the exact tracked preimage for ${request.missionId}. Apply the supplied patch verbatim.
-Make apply_patch your first and only tool call. If apply_patch is available as a command, use one shell tool call to run it with the supplied patch.
+Make apply_patch your first and only tool call. Use the patch below as the named tool input. If only a shell tool is available, run this exact command once:
+
+${shellCommand}
+
 Do not inspect files, plan, run tests, or modify any other path. After apply_patch returns, finish with a brief summary of its result. The controller checks the exact file contents.
 
 ${patch}`;

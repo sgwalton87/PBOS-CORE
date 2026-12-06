@@ -195,7 +195,20 @@ async function rehearsalToolOutcomes(command: Awaited<ReturnType<Vm["runCommand"
             const item = event.item;
             if (!["command_execution", "file_change"].includes(item?.type)) continue;
             const status = ["completed", "failed", "declined"].includes(item.status) ? item.status : "unknown";
-            events.push((item.type === "file_change" ? "patch" : "command") + "-" + status);
+            // Codex can exit zero after a failed shell call. Retain its nested exit status
+            // and a fixed diagnostic category before Sandbox disposal makes the logs unavailable.
+            let detail = "";
+            if (item.type === "command_execution" && status === "failed") {
+                if (Number.isInteger(item.exit_code) && item.exit_code >= 0 && item.exit_code <= 255) {
+                    detail = "-exit-" + item.exit_code;
+                }
+                const output = typeof item.aggregated_output === "string" ? item.aggregated_output : "";
+                if (/failed to find expected lines|apply_patch verification failed/i.test(output)) detail += "-patch-context";
+                else if (/invalid patch|invalid hunk|apply_patch accepts exactly one argument/i.test(output)) detail += "-patch-input";
+                else if (/command not found|apply_patch: not found/i.test(output)) detail += "-command-missing";
+                else if (/permission denied|operation not permitted|read-only file system/i.test(output)) detail += "-access-denied";
+            }
+            events.push((item.type === "file_change" ? "patch" : "command") + "-" + status + detail);
             if (events.length === 5) return events.join(",") + ",bounded";
         }
         return events.join(",") || "none-recorded";
@@ -217,6 +230,26 @@ async function rehearsalCollectorReason(command: Awaited<ReturnType<Vm["runComma
             stderr += entry.data;
         }
         return reasons.get(stderr.trim()) ?? "unavailable";
+    } catch { return "unavailable"; }
+}
+
+// The collector bytes are part of the signed isolation profile. After rejection, take a
+// separate observation. Reduce Git output inside the VM so paths never enter the log.
+async function recheckChangeSet(vm: Vm, path: string, signal: AbortSignal) {
+    const script = String.raw`
+import os, subprocess, sys
+root, relative = sys.argv[1:]
+status = subprocess.check_output(["git", "-c", "safe.directory="+root, "-C", root, "status",
+    "--porcelain=v1", "-z", "--untracked-files=all", "--ignored"], env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+expected = b" M " + os.fsencode(relative) + b"\0"
+print("no-edit" if not status else "expected-change" if status == expected else "unexpected-changes")
+`;
+    try {
+        const observed = await vm.runCommand({ cmd: "python3", sudo: true, signal, timeoutMs: 1500,
+            args: ["-I", "-c", script, WORKTREE, path] });
+        if (observed.exitCode !== 0) return "unavailable";
+        const result = (await observed.stdout()).trim();
+        return ["no-edit", "expected-change", "unexpected-changes"].includes(result) ? result : "unavailable";
     } catch { return "unavailable"; }
 }
 
@@ -273,7 +306,8 @@ async function editAndCollect(vm: Vm, target: RemoteSandboxTarget, missionId: st
             rehearsalCollectorReason(collected, bounded),
             editCommand ? rehearsalToolOutcomes(editCommand, bounded) : "unavailable",
         ]);
-        throw new Error(failure + ` exit=${collected.exitCode} check=${reason} tools=${tools}`);
+        const recheck = reason === "change-set" ? " recheck=" + await recheckChangeSet(vm, target.path, bounded) : "";
+        throw new Error(failure + ` exit=${collected.exitCode} check=${reason}${recheck} tools=${tools}`);
     }
     const contentBase64 = (await collected.stdout()).trim();
     if (contentBase64 !== Buffer.from(target.after).toString("base64") || time() <= 0) {

@@ -7,7 +7,8 @@ import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-target, encoded, original = sys.argv[1:]
+target, encoded, original = sys.argv[1:4]
+verify_prompt = sys.argv[4:] == ["--verify-rehearsal-prompt"]
 call_id = "call_mb03_fixture"
 before, after = (base64.b64decode(value, validate=True).decode().splitlines() for value in (original, encoded))
 patch = "\n".join(["*** Begin Patch", "*** Update File: " + target, "@@",
@@ -64,15 +65,25 @@ class Fixture(BaseHTTPRequestHandler):
             capture.write_bytes(request_bytes)
             tools = {tool.get("name") for tool in body["tools"] if tool["type"] == "function"}
             custom = any(tool.get("name") == "apply_patch" and tool["type"] == "custom" for tool in body["tools"])
+            shell_command = command
+            if verify_prompt:
+                prompts = [part["text"] for entry in body["input"] if entry.get("role") == "user"
+                           for part in entry.get("content", []) if part.get("type") == "input_text"
+                           and "run this exact command once:" in part.get("text", "")]
+                if len(prompts) != 1:
+                    return self.send_error(400, "Missing rehearsal edit instruction")
+                shell_command = prompts[0].split("run this exact command once:\n\n")[-1].split("\n\nDo not inspect", 1)[0]
+                if shell_command != command or not prompts[0].endswith("\n\n" + patch):
+                    return self.send_error(400, "Rehearsal prompt differs from the expected literal edit")
             if custom:
                 item = {"type": "custom_tool_call", "id": "ctc_1", "call_id": call_id,
                         "name": "apply_patch", "input": patch, "status": "completed"}
             elif "exec_command" in tools:
-                name, args = "exec_command", {"cmd": command}
+                name, args = "exec_command", {"cmd": shell_command}
             elif "shell" in tools:
-                name, args = "shell", {"command": ["/bin/sh", "-c", command]}
+                name, args = "shell", {"command": ["/bin/sh", "-c", shell_command]}
             elif "shell_command" in tools:
-                name, args = "shell_command", {"command": command}
+                name, args = "shell_command", {"command": shell_command}
             else:
                 return self.send_error(400, "No shell tool in CLI request")
             if not custom:
