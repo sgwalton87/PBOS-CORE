@@ -188,7 +188,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         const { input, adapters } = f.composition;
         const admission = { ...adapters.admission, durableStateVerified: vi.fn(async () => scenario !== "unverified durable state") };
         const approval = f.fixtureApproval({ ...input.approval.payload, schema: "pbos.hosted-disposable-rehearsal.v1",
-            scopeDigest: hostedRehearsalScopeDigest(input.scope, adapters.admission.disposableNamespace, rehearsalOutput.writerBotId) });
+            scopeDigest: hostedRehearsalScopeDigest(input.scope, "mb03-rehearsal-" + input.approval.payload.nonce, rehearsalOutput.writerBotId) });
         const live = new Set<Awaited<ReturnType<typeof adapters.admission.acquireFencedLease>>>();
         vi.mocked(adapters.admission.acquireFencedLease).mockImplementation(async (resource, ownerId) => {
             const lease = { resource, ownerId, fencingToken: resource.includes("mb03-staging-rehearsal") ? 2n : 1n };
@@ -197,7 +197,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         });
         vi.mocked(adapters.admission.assertFencedLease).mockImplementation(async lease => live.has(lease));
         vi.mocked(adapters.admission.releaseFencedLease).mockImplementation(async lease => { live.delete(lease); });
-        const github = rehearsalGithub(scenario === "lost draft acknowledgment");
+        const github = rehearsalGithub(scenario === "lost draft acknowledgment", `pbos/rehearsal/${input.approval.payload.nonce}/full`);
         let installationReads = 0;
         const githubRequest: typeof fetch = async (url, init) => {
             const path = new URL(String(url)).pathname;
@@ -231,9 +231,9 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
             if (path.endsWith("/pulls") && init?.method === "GET" && scenario === "previous draft") {
                 return Response.json([{ number: 6, state: "closed" }]);
             }
-            if (path.endsWith("/git/ref/heads/main") && (scenario === "base already moved" ||
+            if (path.endsWith("/git/ref/heads/rehearsal/v2") && (scenario === "base already moved" ||
                 (scenario === "base moves before publication" && installationReads === 2))) {
-                return Response.json({ref: "refs/heads/main", object: {type: "commit", sha: "a".repeat(40)}});
+                return Response.json({ref: "refs/heads/rehearsal/v2", object: {type: "commit", sha: "a".repeat(40)}});
             }
             return github.request(url, init);
         };

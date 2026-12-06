@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from urllib.parse import urlencode
 from pathlib import Path
+from typing import NamedTuple
 
 from writer_handoff import HandoffError, REPO, gh_json, require, timestamp, recovery_controller_args
 
@@ -568,13 +569,16 @@ def require_executed_writer(bot, container):
 def controller_publication(result, container, *, ack_drill=False):
     bot, draft = result.get("writerBotId"), result.get("draft")
     require_executed_writer(bot, container)
-    require(isinstance(draft, dict) and type(draft.get("number")) is int and 0 < draft["number"] < 2**53
+    require(isinstance(draft, dict), "Controller result lacks the exact disposable draft publication")
+    destination = recorded_destination(draft.get("baseSha"), result.get("attemptNonce"), ack_drill)
+    require(type(draft.get("number")) is int and 0 < draft["number"] < 2**53
             and draft.get("url") == f"https://github.com/{FIXTURE_REPO}/pull/{draft['number']}"
-            and draft.get("baseSha") == FIXTURE_BASE and draft.get("branch") == (DRILL_BRANCH if ack_drill else FIXTURE_BRANCH)
+            and draft.get("branch") == destination.branch
             and draft.get("fileOperation") == "modified" and isinstance(draft.get("headSha"), str)
-            and re.fullmatch(r"[a-f0-9]{40}", draft["headSha"]) and draft["headSha"] != FIXTURE_BASE,
+            and re.fullmatch(r"[a-f0-9]{40}", draft["headSha"]) and draft["headSha"] != destination.base_sha,
             "Controller result lacks the exact disposable draft publication")
-    return {"writerBotId": bot, "draftNumber": draft["number"], "draftHead": draft["headSha"]}
+    return {"writerBotId": bot, "draftNumber": draft["number"], "draftHead": draft["headSha"],
+            **({"fixtureBaseSha": destination.base_sha} if destination.base_sha != FIXTURE_BASE else {})}
 
 
 def prepare_broker_stream_proof(result, execution, worker_archive, logs, revision):
@@ -653,7 +657,8 @@ def check_broker_stream_receipt(receipt):
             and digest(proof) == receipt["checks"]["brokerStream"]["evidenceSha256"],
             "Rehearsal broker stream proof is missing, changed or unrelated")
     publication = proof["publication"]
-    require(isinstance(publication, dict) and set(publication) == {"writerBotId", "draftNumber", "draftHead"}
+    require(isinstance(publication, dict) and set(publication) - {"fixtureBaseSha"} == {"writerBotId", "draftNumber", "draftHead"}
+            and ("fixtureBaseSha" not in publication or publication["fixtureBaseSha"] == V2_FIXTURE["baseSha"])
             and exact_integer(publication["writerBotId"], REHEARSAL_WRITER_BOT_ID)
             and all(exact_integer(publication[key], receipt.get(key)) and 0 < publication[key] < 2**53
                     for key in ("writerBotId", "draftNumber"))
@@ -1039,6 +1044,35 @@ DRILL_BRANCH = "pbos/mission-MB03-MISSION-001-ack-drill"
 CI_WORKFLOW_ID = 439358392
 
 
+class FixtureDestination(NamedTuple):
+    branch: str
+    base_ref: str
+    base_sha: str
+    output_tree: str
+    workflow_blob: str
+
+
+V2_FIXTURE = json.loads((Path(__file__).resolve().parents[2] / "pbos/production-runtime/rehearsal-fixture.json").read_text())
+
+
+def attempt_destination(attempt, ack_drill=False):
+    require(isinstance(attempt, str) and re.fullmatch(ATTEMPT_ID, attempt), "Invalid disposable publication attempt")
+    require(V2_FIXTURE["repository"] == FIXTURE_REPO and exact_integer(V2_FIXTURE["repositoryId"], FIXTURE_ID),
+            "Disposable fixture repository pin mismatch")
+    mode = "ack-drill" if ack_drill else "full"
+    return FixtureDestination(f"pbos/rehearsal/{attempt}/{mode}", V2_FIXTURE["baseRef"], V2_FIXTURE["baseSha"],
+                              V2_FIXTURE["outputTree"], V2_FIXTURE["workflowBlob"])
+
+
+# Prior receipts retain their original branch, tree and workflow. Never use these pins for new writes.
+def recorded_destination(base_sha, attempt, ack_drill=False):
+    if base_sha == FIXTURE_BASE:
+        return FixtureDestination(DRILL_BRANCH if ack_drill else FIXTURE_BRANCH, "main", FIXTURE_BASE, FIXTURE_OUTPUT_TREE, CI_BLOB)
+    destination = attempt_destination(attempt, ack_drill)
+    require(base_sha == destination.base_sha, "Unreviewed disposable publication base")
+    return destination
+
+
 def verify_fixture_ref(root, branch, expected, api):
     ref = api(f"{root}/git/ref/heads/{branch}")
     target = ref.get("object") if isinstance(ref, dict) else None
@@ -1047,8 +1081,8 @@ def verify_fixture_ref(root, branch, expected, api):
             f"Disposable Git ref changed or is malformed: {branch}")
 
 
-def read_fixture_draft(execution, worker_digest, bot_id, api, *, ack_drill=False):
-    branch = DRILL_BRANCH if ack_drill else FIXTURE_BRANCH
+def read_fixture_draft(execution, worker_digest, bot_id, api, destination):
+    branch = destination.branch
     require_disposable_execution(execution)
     require(exact_integer(bot_id, REHEARSAL_WRITER_BOT_ID) and isinstance(worker_digest, str)
             and re.fullmatch(HASH, worker_digest), "Invalid disposable publication identity")
@@ -1063,7 +1097,7 @@ def read_fixture_draft(execution, worker_digest, bot_id, api, *, ack_drill=False
     head = pr["head"]["sha"]
     require(type(pr["number"]) is int and pr["number"] > 0 and pr["draft"] is True and pr["state"] == "open"
             and pr["head"]["repo"]["id"] == pr["base"]["repo"]["id"] == FIXTURE_ID
-            and pr["base"]["ref"] == "main" and pr["base"]["sha"] == FIXTURE_BASE
+            and pr["base"]["ref"] == destination.base_ref and pr["base"]["sha"] == destination.base_sha
             and pr["head"]["ref"] == branch and re.fullmatch(r"[a-f0-9]{40}", head),
             "Disposable draft lineage changed")
     expected_body = f"Disposable rehearsal execution {execution}\nWorker evidence SHA-256 {worker_digest}"
@@ -1071,29 +1105,29 @@ def read_fixture_draft(execution, worker_digest, bot_id, api, *, ack_drill=False
     require(author.get("id") == bot_id and author.get("type") == "Bot" and pr.get("body") == expected_body,
             "Disposable draft writer, execution or worker evidence mismatch")
     commit = api(f"{root}/git/commits/{head}")
-    require(commit["sha"] == head and [parent["sha"] for parent in commit["parents"]] == [FIXTURE_BASE]
-            and commit["tree"]["sha"] == FIXTURE_OUTPUT_TREE, "Disposable head tree or parent differs from reviewed edit")
-    verify_fixture_ref(root, "main", FIXTURE_BASE, api)
+    require(commit["sha"] == head and [parent["sha"] for parent in commit["parents"]] == [destination.base_sha]
+            and commit["tree"]["sha"] == destination.output_tree, "Disposable head tree or parent differs from reviewed edit")
+    verify_fixture_ref(root, destination.base_ref, destination.base_sha, api)
     verify_fixture_ref(root, branch, head, api)
     return pr["number"], head
 
 
-def verify_fixture_workflow(head, api):
+def verify_fixture_workflow(head, api, destination):
     root = f"repos/{FIXTURE_REPO}"
     workflow = api(f"{root}/actions/workflows/{CI_WORKFLOW_ID}")
     require(isinstance(workflow, dict) and workflow.get("id") == CI_WORKFLOW_ID
             and workflow.get("path") == CI_FILE and workflow.get("state") == "active",
             "Pinned disposable workflow is missing, changed or inactive")
-    for commit in (FIXTURE_BASE, head):
+    for commit in (destination.base_sha, head):
         file = api(f"{root}/contents/{CI_FILE}?ref={commit}")
         require(isinstance(file, dict) and file.get("type") == "file"
-                and file.get("path") == CI_FILE and file.get("sha") == CI_BLOB,
+                and file.get("path") == CI_FILE and file.get("sha") == destination.workflow_blob,
                 "Disposable checkout workflow changed")
 
 
-def find_fixture_ci(head, api):
+def find_fixture_ci(head, api, destination):
     root = f"repos/{FIXTURE_REPO}"
-    query = urlencode({"head_sha": head, "branch": FIXTURE_BRANCH, "event": "workflow_dispatch", "per_page": 2})
+    query = urlencode({"head_sha": head, "branch": destination.branch, "event": "workflow_dispatch", "per_page": 2})
     listing = api(f"{root}/actions/workflows/{CI_WORKFLOW_ID}/runs?{query}")
     runs = listing["workflow_runs"]
     require(type(listing["total_count"]) is int and isinstance(runs, list)
@@ -1102,23 +1136,29 @@ def find_fixture_ci(head, api):
         return None
     run, = runs
     require(type(run["id"]) is int and run["id"] > 0 and run["repository"]["id"] == FIXTURE_ID
-            and run["head_sha"] == head and run["head_branch"] == FIXTURE_BRANCH and run["workflow_id"] == CI_WORKFLOW_ID
+            and run["head_sha"] == head and run["head_branch"] == destination.branch and run["workflow_id"] == CI_WORKFLOW_ID
             and run["event"] == "workflow_dispatch" and run["path"] == CI_FILE, "Unrelated CI candidate")
     return run
 
 
-def inspect_fixture_ci(execution, worker_digest, bot_id, api=gh_json):
+def inspect_fixture_ci(execution, worker_digest, bot_id, api=gh_json, *, destination=None):
     """Recover a candidate run ID by reading GitHub when a dispatch acknowledgment is unavailable."""
     execution = canonical_rehearsal_execution(execution)
-    number, head = read_fixture_draft(execution, worker_digest, bot_id, api)
-    verify_fixture_workflow(head, api)
-    run = find_fixture_ci(head, api)
-    require(read_fixture_draft(execution, worker_digest, bot_id, api) == (number, head),
+    if destination is None:
+        destination = recorded_destination(FIXTURE_BASE, None)
+    number, head = read_fixture_draft(execution, worker_digest, bot_id, api, destination)
+    verify_fixture_workflow(head, api, destination)
+    run = find_fixture_ci(head, api, destination)
+    require(read_fixture_draft(execution, worker_digest, bot_id, api, destination) == (number, head),
             "Disposable draft changed during CI discovery")
     if run is None:
+        inputs = {"expected_head": head, "expected_base": destination.base_sha}
+        if destination.base_sha != FIXTURE_BASE:
+            _, _, attempt, mode = destination.branch.split("/")
+            inputs.update(expected_attempt=attempt, rehearsal_mode=mode)
         return {"status": "NO_CI_RUN_VISIBLE", "draftNumber": number, "draftHead": head,
-                "workflow": {"repository": FIXTURE_REPO, "id": CI_WORKFLOW_ID, "ref": FIXTURE_BRANCH,
-                             "inputs": {"expected_head": head, "expected_base": FIXTURE_BASE}}}
+                "workflow": {"repository": FIXTURE_REPO, "id": CI_WORKFLOW_ID, "ref": destination.branch,
+                             "inputs": inputs}}
     return {"status": "CI_RUN_LOCATED", "draftNumber": number, "draftHead": head, "ciRunId": run["id"],
             "runStatus": run["status"], "conclusion": run["conclusion"]}
 
@@ -1145,15 +1185,17 @@ def verify_github(receipt, api=gh_json):
     require(type(run_id) is int and run_id > 0 and receipt["observedContract"]["repositoryId"] == str(FIXTURE_ID)
             and receipt["missionContract"]["repositoryId"] == "1273877600", "GitHub rehearsal target mismatch")
     identity = (receipt["execution"], receipt["checks"]["workerEdit"]["evidenceSha256"], receipt["writerBotId"])
-    published = read_fixture_draft(*identity, api)
+    base = receipt["brokerStreamProof"]["publication"].get("fixtureBaseSha", FIXTURE_BASE)
+    destination = recorded_destination(base, receipt["attemptNonce"])
+    published = read_fixture_draft(*identity, api, destination)
     require(exact_integer(receipt["draftNumber"], published[0]) and published[1] == head, "Disposable draft lineage changed")
-    verify_fixture_workflow(head, api)
+    verify_fixture_workflow(head, api, destination)
     root = f"repos/{FIXTURE_REPO}"
     endpoint = f"{root}/actions/runs/{run_id}"
     run = api(endpoint)
     require(exact_integer(run["id"], run_id) and exact_integer(run["repository"]["id"], FIXTURE_ID) and run["event"] == "workflow_dispatch"
             and run["workflow_id"] == CI_WORKFLOW_ID and run["path"] == CI_FILE and run["head_sha"] == head
-            and run["head_branch"] == FIXTURE_BRANCH and run["status"] == "completed" and run["conclusion"] == "success"
+            and run["head_branch"] == destination.branch and run["status"] == "completed" and run["conclusion"] == "success"
             and exact_integer(receipt["ciRunAttempt"], run["run_attempt"]) and run["run_attempt"] > 0, "Disposable exact-head CI mismatch")
     jobs = api(f"{root}/actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs")
     require(exact_integer(jobs["total_count"], 1) and len(jobs["jobs"]) == 1 and jobs["jobs"][0]["name"] == "Verify exact disposable proposal"
@@ -1166,13 +1208,13 @@ def verify_github(receipt, api=gh_json):
             and evidence_time(receipt["executionStartedAt"]) <= evidence_time(created) <= evidence_time(completed) <= evidence_time(receipt["verifiedAt"]),
             "Disposable exact-head CI is outside the rehearsal receipt window")
     fields = ("id", "head_sha", "run_attempt", "status", "conclusion", "created_at")
-    discovered = find_fixture_ci(head, api)
+    discovered = find_fixture_ci(head, api, destination)
     require(discovered is not None and all(type(discovered.get(k)) is type(run[k]) and discovered[k] == run[k] for k in fields),
             "Reviewed CI attempt differs from exact-head inventory")
     latest = api(endpoint)
     require(all(type(latest.get(k)) is type(run[k]) and latest[k] == run[k] for k in fields),
             "Disposable CI attempt changed during verification")
-    require(read_fixture_draft(*identity, api) == published, "Disposable draft changed during CI verification")
+    require(read_fixture_draft(*identity, api, destination) == published, "Disposable draft changed during CI verification")
 
 
 def drill_stdout(execution, obj, *, timeout=25):
@@ -1227,7 +1269,8 @@ def inspect_draft_ack(resource, *, read=describe_execution, logs=drill_stdout, a
     resource = canonical_rehearsal_execution(resource)
     obj = read(resource.rsplit("/", 1)[-1])
     proof = draft_ack_proof(resource, obj, logs(resource, obj))
-    number, head = read_fixture_draft(resource, proof["workerEvidenceSha256"], proof["writerBotId"], api, ack_drill=True)
+    destination = recorded_destination(proof.get("fixtureBaseSha", FIXTURE_BASE), proof["attemptNonce"], ack_drill=True)
+    number, head = read_fixture_draft(resource, proof["workerEvidenceSha256"], proof["writerBotId"], api, destination)
     require((number, head) == (proof["draftNumber"], proof["draftHead"]),
             "Independent GitHub inventory differs from the recovered draft")
     return proof
@@ -1311,6 +1354,7 @@ if __name__ == "__main__":
     commands = parser.add_subparsers(dest="operation", required=True)
     inspect = commands.add_parser("inspect-ci", help="Locate the CI run for an existing reviewed disposable draft")
     inspect.add_argument("--execution", required=True)
+    inspect.add_argument("--attempt", help="Signed full rehearsal UUID; omit only for the historical fixed branch")
     inspect.add_argument("--worker-sha256", required=True)
     inspect.add_argument("--writer-bot-id", required=True, type=int)
     ack = commands.add_parser("inspect-draft-ack", help="Read an existing disposable loss drill from Cloud Run and GitHub")
@@ -1358,7 +1402,8 @@ if __name__ == "__main__":
             print(json.dumps(verify_deployment_exports("--" + args.controller_mode, read_review_export(args.controller_job),
                 read_review_export(args.broker_service), read_review_export(args.broker_revision_export))))
         elif args.operation == "inspect-ci":
-            print(json.dumps(inspect_fixture_ci(args.execution, args.worker_sha256, args.writer_bot_id)))
+            destination = attempt_destination(args.attempt) if args.attempt is not None else recorded_destination(FIXTURE_BASE, None)
+            print(json.dumps(inspect_fixture_ci(args.execution, args.worker_sha256, args.writer_bot_id, destination=destination)))
         elif args.operation == "verify-broker-stream":
             proof = prepare_broker_stream_proof(read_review_export(args.controller_result),
                 read_review_export(args.execution_export), read_evidence_export(args.worker_archive, MAX_WORKER_ARCHIVE),

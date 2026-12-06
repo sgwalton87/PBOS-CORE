@@ -167,9 +167,22 @@ class RehearsalGateTest(unittest.TestCase):
         api = Mock()
         with patch.object(gate, "read_fixture_draft", return_value=(2, proof["draftHead"])) as read_draft:
             self.assertEqual(gate.inspect_draft_ack(numeric_resource, read=lambda _: obj, logs=lambda *_: [entry], api=api), proof)
-            read_draft.assert_called_once_with(resource, proof["workerEvidenceSha256"], proof["writerBotId"], api, ack_drill=True)
+            read_draft.assert_called_once_with(resource, proof["workerEvidenceSha256"], proof["writerBotId"], api,
+                                               gate.recorded_destination(gate.FIXTURE_BASE, None, True))
         with self.assertRaisesRegex(gate.HandoffError, "controller result identity"):
             gate.draft_ack_proof(numeric_resource, obj, [entry])
+
+    def test_attempt_scoped_drill_binds_signed_nonce_mode_and_pinned_base(self):
+        result, obj, entry, _ = self.ack_fixture()
+        destination = gate.attempt_destination(result["attemptNonce"], ack_drill=True)
+        result["draft"].update(baseSha=destination.base_sha, branch=destination.branch)
+        result["draftAckDrill"]["recovered"] = dict(result["draft"])
+        proof = gate.draft_ack_proof(result["execution"], obj, [entry])
+        self.assertEqual(proof["fixtureBaseSha"], destination.base_sha)
+        for branch in (gate.DRILL_BRANCH, destination.branch.replace("ack-drill", "full"),
+                       gate.attempt_destination("3b7f8248-63c4-4a35-ae12-190ca22543d6", True).branch):
+            with self.subTest(branch=branch), patch.dict(result["draft"], branch=branch), self.assertRaises(gate.HandoffError):
+                gate.draft_ack_proof(result["execution"], obj, [entry])
 
     def test_ack_drill_rechecks_provider_record_and_candidate_image(self):
         result, obj, entry, proof = self.ack_fixture()
@@ -246,7 +259,7 @@ class RehearsalGateTest(unittest.TestCase):
                     gate.prepare_broker_stream_proof(result, execution, archive, logs, revision)
                 with self.assertRaisesRegex(gate.HandoffError, "publication identity"):
                     gate.read_fixture_draft(self.receipt["execution"], "b" * 64, wrong_id,
-                                            lambda *_: self.fail("Unexpected GitHub request"))
+                                            lambda *_: self.fail("Unexpected GitHub request"), gate.recorded_destination(gate.FIXTURE_BASE, None))
 
     def test_controller_publication_and_executed_bot_must_match_the_reviewed_draft(self):
         result, execution, archive, logs, revision = self.broker_exports()
@@ -846,13 +859,39 @@ class RehearsalGateTest(unittest.TestCase):
         github[f"{root}/git/ref/heads/{gate.DRILL_BRANCH}"] = dict(head_ref, ref="refs/heads/" + gate.DRILL_BRANCH)
         def read_drill():
             return gate.read_fixture_draft(drill["execution"], drill["workerEvidenceSha256"], gate.REHEARSAL_WRITER_BOT_ID,
-                                           github.__getitem__, ack_drill=True)
+                                           github.__getitem__, gate.recorded_destination(gate.FIXTURE_BASE, None, True))
         self.assertEqual(read_drill(), (2, head))
         with patch.dict(github, {drill_query: [drill_pr, drill_pr]}), self.assertRaisesRegex(gate.HandoffError, "exactly one"):
             read_drill()
         with patch.dict(github, {drill_query: [pr]}), self.assertRaisesRegex(gate.HandoffError, "lineage"):
             read_drill()
         gate.verify_github(receipt, github.__getitem__)
+        # Replay the verified provider read path with the new pins, holding the v1 draft open.
+        destination = gate.attempt_destination(receipt["attemptNonce"])
+        encoded = gate.urlencode({"branch": destination.branch}).split("=", 1)[1]
+        v2_draft_url = draft_url.replace("pbos%2Fmission-MB03-MISSION-001", encoded)
+        v2_list_url = list_url.replace("pbos%2Fmission-MB03-MISSION-001", encoded)
+        v2_run = dict(run, head_branch=destination.branch)
+        v2 = {**github,
+              v2_draft_url: [dict(pr, head=dict(pr["head"], ref=destination.branch),
+                                  base=dict(pr["base"], ref=destination.base_ref, sha=destination.base_sha))],
+              commit_url: dict(commit, parents=[{"sha": destination.base_sha}], tree={"sha": destination.output_tree}),
+              f"{root}/git/ref/heads/{destination.base_ref}": {"ref": "refs/heads/" + destination.base_ref,
+                                                               "object": {"type": "commit", "sha": destination.base_sha}},
+              f"{root}/git/ref/heads/{destination.branch}": dict(head_ref, ref="refs/heads/" + destination.branch),
+              root + f"/contents/{gate.CI_FILE}?ref={destination.base_sha}": dict(workflow_file, sha=destination.workflow_blob),
+              workflow_url: dict(workflow_file, sha=destination.workflow_blob), run_url: v2_run,
+              v2_list_url: {"total_count": 1, "workflow_runs": [v2_run]}}
+        with patch.dict(receipt["brokerStreamProof"]["publication"], fixtureBaseSha=destination.base_sha):
+            gate.verify_github(receipt, v2.__getitem__)
+            with patch.dict(v2, {v2_draft_url: [pr]}), self.assertRaisesRegex(gate.HandoffError, "lineage"):
+                gate.verify_github(receipt, v2.__getitem__)
+        with patch.dict(v2, {v2_list_url: {"total_count": 0, "workflow_runs": []}}):
+            ci = gate.inspect_fixture_ci(receipt["execution"], receipt["checks"]["workerEdit"]["evidenceSha256"],
+                                         gate.REHEARSAL_WRITER_BOT_ID, v2.__getitem__, destination=destination)
+            self.assertEqual(ci["workflow"]["ref"], destination.branch)
+            self.assertEqual(ci["workflow"]["inputs"], {"expected_head": head, "expected_base": destination.base_sha,
+                                                        "expected_attempt": receipt["attemptNonce"], "rehearsal_mode": "full"})
         for steps in ([], [checkout], [dict(checkout, conclusion="skipped"), check_edit],
                       [checkout, dict(check_edit, status="in_progress")], [checkout, dict(check_edit, conclusion="skipped")],
                       [checkout, check_edit, check_edit], [checkout, dict(check_edit, number=1)]):

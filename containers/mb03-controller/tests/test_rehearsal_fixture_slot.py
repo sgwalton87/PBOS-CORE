@@ -10,24 +10,26 @@ import rehearsal_gate as gate
 
 class RehearsalFixtureSlotTest(unittest.TestCase):
     def test_pre_sign_fixture_slot(self):
+        attempt = "964d9946-79c8-4185-bbdf-3594d0a735b5"
+        destination = gate.attempt_destination(attempt)
         root = f"repos/{gate.FIXTURE_REPO}"
         repository = {"id": gate.FIXTURE_ID, "full_name": gate.FIXTURE_REPO, "private": True, "default_branch": "main",
                       "archived": False, "disabled": False, "has_pull_requests": True}
         path = "docs/pbos-missions/MB03-MISSION-001.md"
         doc = {"path": path, "mode": "100644", "type": "blob", "sha": "7e046b0a3b1526a8a683eef2e3a9991c40325094"}
         def ref(branch):
-            return {"ref": "refs/heads/" + branch, "object": {"type": "commit", "sha": gate.FIXTURE_BASE}}
-        main = root + "/git/ref/heads/main"
-        tree = root + f"/git/trees/{gate.FIXTURE_BASE}?recursive=1"
+            return {"ref": "refs/heads/" + branch, "object": {"type": "commit", "sha": destination.base_sha}}
+        main = root + "/git/ref/heads/" + destination.base_ref
+        tree = root + f"/git/trees/{destination.base_sha}?recursive=1"
         workflow = root + f"/actions/workflows/{gate.CI_WORKFLOW_ID}"
-        file = root + f"/contents/{gate.CI_FILE}?ref={gate.FIXTURE_BASE}"
+        file = root + f"/contents/{gate.CI_FILE}?ref={destination.base_sha}"
         refs = root + "/git/matching-refs/heads/pbos?per_page=100"
-        for drill, branch, other in [(True, gate.DRILL_BRANCH, gate.FIXTURE_BRANCH),
-                                     (False, gate.FIXTURE_BRANCH, gate.DRILL_BRANCH)]:
+        for drill, branch, other in [(True, gate.attempt_destination(attempt, True).branch, destination.branch),
+                                     (False, destination.branch, gate.attempt_destination(attempt, True).branch)]:
             prs = root + "/pulls?" + urlencode({"state": "all", "head": "sgwalton87:" + branch, "per_page": 1})
-            responses = {root: repository, main: ref("main"), tree: {"truncated": False, "tree": [doc]},
+            responses = {root: repository, main: ref(destination.base_ref), tree: {"truncated": False, "tree": [doc]},
                          workflow: {"id": gate.CI_WORKFLOW_ID, "path": gate.CI_FILE, "state": "active"},
-                         file: {"type": "file", "path": gate.CI_FILE, "sha": gate.CI_BLOB}, refs: [[ref(other)]], prs: []}
+                         file: {"type": "file", "path": gate.CI_FILE, "sha": destination.workflow_blob}, refs: [[ref(other)]], prs: []}
 
             def inspect(overrides, *, drift=False):
                 calls = []
@@ -37,7 +39,7 @@ class RehearsalFixtureSlotTest(unittest.TestCase):
                         return ref("unrelated")
                     calls.append(endpoint)
                     return {**responses, **overrides}[endpoint]
-                return slot.inspect_fixture_slot(ack_drill=drill, api=read)
+                return slot.inspect_fixture_slot(attempt=attempt, ack_drill=drill, api=read)
 
             with self.subTest(branch=branch):
                 result = inspect({})

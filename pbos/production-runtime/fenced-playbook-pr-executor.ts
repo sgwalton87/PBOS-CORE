@@ -5,7 +5,7 @@
  * GitHub itself does not support fencing tokens: stale workers are checked before
  * each call and must be prevented from concurrent mutation by the lease service.
  */
-import { rehearsalDrillBranch } from "./hosted-signed-mission-approval";
+import { rehearsalBranch, rehearsalFixture } from "./rehearsal-destination";
 import { createHash } from "node:crypto";
 import type { HostedExecutionLease } from "./hosted-approved-mission";
 
@@ -37,10 +37,11 @@ export interface FencedPrResult extends GithubDraftReference {
   readonly creationAcknowledgment?: "RECOVERED_BY_READ_BACK";
 }
 export const rehearsalRepository = "sgwalton87/mb03-staging-rehearsal";
-export const rehearsalRepositoryId = 1481857849;
-export const rehearsalBase = "9546f69fc79905f636958fd6f6d96b0a1925bd1a";
+export const rehearsalRepositoryId = rehearsalFixture.repositoryId;
+export const rehearsalBase = rehearsalFixture.baseSha;
 export const rehearsalInputBlob = "7e046b0a3b1526a8a683eef2e3a9991c40325094";
 export interface FencedPrInput {
+  readonly rehearsal?: {attempt: string; ackDrill: boolean};
   readonly repository: "sgwalton87/playbook-platform" | typeof rehearsalRepository;
   readonly baseSha: string;
   readonly missionId: string;
@@ -73,8 +74,10 @@ export function createFencedRehearsalPr(api: GitHubPrApi, lease: HostedExecution
 }
 
 export function matchesPublicationBranch(input: FencedPrInput): boolean {
-  return input.branch === `pbos/mission-${input.missionId}` ||
-    (input.repository === rehearsalRepository && input.missionId === "MB03-MISSION-001" && input.branch === rehearsalDrillBranch);
+  if (input.repository === rehearsalRepository) {
+    return input.rehearsal !== undefined && input.branch === rehearsalBranch(input.rehearsal.attempt, input.rehearsal.ackDrill);
+  }
+  return input.branch === `pbos/mission-${input.missionId}`;
 }
 
 async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
@@ -95,8 +98,9 @@ async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
     if (!(await assertLease(lease))) throw new Error("Fenced lease lost: refusing GitHub mutation.");
   };
   await fence();
-  const base = await api.getBranchSha(input.repository,"main");
-  if (base !== input.baseSha) throw new Error("Playbook main advanced: mission requires new signed approval.");
+  const baseRef = input.repository === rehearsalRepository ? rehearsalFixture.baseRef : "main";
+  const base = await api.getBranchSha(input.repository,baseRef);
+  if (base !== input.baseSha) throw new Error(`Playbook ${baseRef} advanced: mission requires new signed approval.`);
   const tracked = /^MB03-MISSION-(001|002)$/.test(input.missionId);
   const bytes = Buffer.from(input.content, "utf8");
   const outputBlob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
@@ -124,9 +128,9 @@ async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
     if (tracked) {
       await fence();
       const [currentBase, currentHead, currentDraft] = await Promise.all([
-        api.getBranchSha(input.repository, "main"),
+        api.getBranchSha(input.repository, baseRef),
         api.getBranchSha(input.repository, input.branch),
-        api.findPullRequest(input.repository, input.branch, "main")
+        api.findPullRequest(input.repository, input.branch, baseRef)
       ]);
       if (currentBase !== base || currentHead !== existing.headSha || !currentDraft ||
           currentDraft.number !== existing.number || currentDraft.url !== existing.url ||
@@ -138,7 +142,7 @@ async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
     return {...existing, branch: input.branch, fileOperation: tracked ? "modified" : "added"};
   };
   await fence();
-  const existing = await api.findPullRequest(input.repository,input.branch,"main");
+  const existing = await api.findPullRequest(input.repository,input.branch,baseRef);
   if (existing) {
     if (successor) throw Error("SUCCESSOR_EXISTING_PR");
     return verifyExistingDraft(existing);
@@ -166,18 +170,18 @@ async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
   const verifiedHead = tracked ? await verifyHead() : undefined;
   if (tracked && verifiedHead !== writtenHead) throw new Error("Mission branch moved after conditional commit.");
   if (successor && verifiedHead) await successor.verifyHeadTree(verifiedHead);
-  if (tracked && await api.getBranchSha(input.repository, "main") !== base) {
-    throw new Error("Playbook main advanced before draft creation; reconcile the existing branch.");
+  if (tracked && await api.getBranchSha(input.repository, baseRef) !== base) {
+    throw new Error(`Playbook ${baseRef} advanced before draft creation; reconcile the existing branch.`);
   }
   await fence();
   let pr: GithubDraftReference;
   try {
-    pr = await api.createPullRequest(input.repository,input.branch,"main",input.title,input.body);
+    pr = await api.createPullRequest(input.repository,input.branch,baseRef,input.title,input.body);
   } catch (error) {
     if (input.repository !== rehearsalRepository || !(error instanceof MissingDraftAcknowledgment)) throw error;
     // The disposable draft may already exist. Recover only the exact draft while both leases remain current.
     await fence();
-    const observed = await api.findPullRequest(input.repository,input.branch,"main");
+    const observed = await api.findPullRequest(input.repository,input.branch,baseRef);
     if (!observed) throw error;
     return { ...await verifyExistingDraft(observed, verifiedHead), creationAcknowledgment: "RECOVERED_BY_READ_BACK" };
   }

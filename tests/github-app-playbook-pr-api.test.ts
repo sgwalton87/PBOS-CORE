@@ -51,13 +51,14 @@ describe("GitHub App Playbook transport",()=>{
 
 describe("disposable rehearsal publication preflight", () => {
   const repo = {private: true, id: 1481857849, full_name: "sgwalton87/mb03-staging-rehearsal"};
+  const attempt = "964d9946-79c8-4185-bbdf-3594d0a735b5";
   const missionRepo = {id: 1273877600, full_name: "sgwalton87/playbook-platform"};
   const approvedUntil = () => new Date(Date.now() + 60_000).toISOString();
   const grant = (expiresAt: string) => ({token: "fixture-rehearsal-writer", expires_at: expiresAt,
     repositories: [repo], permissions: {contents: "write", pull_requests: "write", metadata: "read"}});
 
   it.each([
-    ["ready", undefined], ["sibling ref", undefined], ["parent exists", "branch or proposal"],
+    ["ready", undefined], ["sibling ref", undefined], ["parent exists", "branch or proposal"], ["occupied second page", "branch or proposal"],
     ["child exists", "branch or proposal"], ["archived", "archived"], ["disabled", "disabled"],
     ["PRs off", "pull requests"], ["missing PR setting", "pull requests"], ["default moved", "default branch"],
     ["wrong full repository", "repository identity"], ["public fixture", "REHEARSAL_WRITER_VISIBILITY"],
@@ -67,15 +68,15 @@ describe("disposable rehearsal publication preflight", () => {
   ] as const)("checks the exact fixture by GET before returning readiness when %s", async (scenario, error) => {
     const until = approvedUntil();
     const root = "/repos/" + repo.full_name;
-    const branch = "pbos/mission-MB03-MISSION-001";
+    const branch = `pbos/rehearsal/${attempt}/full`;
     const request = vi.fn<typeof fetch>(async input => {
       const url = new URL(String(input));
       if (url.pathname === "/installation/repositories") return Response.json({total_count: 1, repositories: [{...repo, private: scenario !== "public fixture"}]});
       if (url.pathname === root) return Response.json({...repo, id: scenario === "wrong full repository" ? 1 : repo.id,
         archived: scenario === "archived", disabled: scenario === "disabled", default_branch: scenario === "default moved" ? "trunk" : "main",
         has_pull_requests: scenario === "missing PR setting" ? undefined : scenario !== "PRs off"});
-      if (url.pathname === root + "/git/ref/heads/main") {
-        return Response.json({ref: scenario === "wrong ref" ? "refs/heads/other" : "refs/heads/main",
+      if (url.pathname === root + "/git/ref/heads/rehearsal/v2") {
+        return Response.json({ref: scenario === "wrong ref" ? "refs/heads/other" : "refs/heads/rehearsal/v2",
           object: {type: scenario === "noncommit ref" ? "tag" : "commit", sha: scenario === "base moved" ? "a".repeat(40) : rehearsalBase}});
       }
       if (url.pathname === root + "/git/trees/" + rehearsalBase) {
@@ -83,6 +84,12 @@ describe("disposable rehearsal publication preflight", () => {
           type: "blob", mode: "100644", sha: scenario === "input changed" ? "b".repeat(40) : rehearsalInputBlob}]});
       }
       if (url.pathname === root + "/git/matching-refs/heads/pbos") {
+        if (scenario === "occupied second page") {
+          if (url.searchParams.get("page") === "1") return Response.json([
+            {ref: "refs/heads/pbos/mission-MB03-MISSION-001", object: {type: "commit", sha: rehearsalBase}}
+          ], {headers: {Link: '<https://api.github.com>; rel="next"'}});
+          return Response.json([{ref: "refs/heads/" + branch, object: {type: "commit", sha: rehearsalBase}}]);
+        }
         if (scenario === "parent exists" || scenario === "child exists") {
           const name = scenario === "parent exists" ? "pbos" : branch + "/preview";
           return Response.json([{ref: "refs/heads/" + name, object: {type: "commit", sha: rehearsalBase}}]);
@@ -97,7 +104,7 @@ describe("disposable rehearsal publication preflight", () => {
       expect(url.searchParams.get("head")).toBe("sgwalton87:" + branch);
       return Response.json(scenario === "closed draft exists" ? [{number: 7, state: "closed"}] : []);
     });
-    const result = GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(JSON.stringify(grant(until)), until, request);
+    const result = GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(JSON.stringify(grant(until)), until, attempt, request);
     if (error) await expect(result).rejects.toThrow(error);
     else await expect(result).resolves.toBeUndefined();
     expect(request).toHaveBeenNthCalledWith(1, "https://api.github.com/installation/repositories?per_page=2",
@@ -105,7 +112,8 @@ describe("disposable rehearsal publication preflight", () => {
         headers: expect.objectContaining({Authorization: "Bearer fixture-rehearsal-writer"})}));
     expect(request.mock.calls).toHaveLength(scenario === "public fixture" ? 1 :
       ["archived", "disabled", "PRs off", "missing PR setting", "default moved", "wrong full repository"].includes(scenario) ? 2 :
-      ["base moved", "wrong ref", "noncommit ref"].includes(scenario) ? 3 : scenario === "input changed" ? 4 : 6);
+      ["base moved", "wrong ref", "noncommit ref"].includes(scenario) ? 3 : scenario === "input changed" ? 4 :
+      ["parent exists", "child exists", "unrelated inventory", "branch exists", "invalid refs"].includes(scenario) ? 5 : 6);
     for (const [, init] of request.mock.calls) expect(init).toMatchObject({method: "GET", body: undefined});
   });
 
@@ -114,7 +122,7 @@ describe("disposable rehearsal publication preflight", () => {
     const request = vi.fn<typeof fetch>();
     for (const raw of ["{", JSON.stringify(grant(new Date(0).toISOString())),
       JSON.stringify({...grant(until), repositories: [missionRepo]})]) {
-      await expect(GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(raw, until, request))
+      await expect(GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(raw, until, attempt, request))
         .rejects.toThrow("RECOVERY_WRITER_GRANT");
     }
     expect(request).not.toHaveBeenCalled();
@@ -123,7 +131,7 @@ describe("disposable rehearsal publication preflight", () => {
   it("rejects a rehearsal grant whose live installation can access the Mission repository", async () => {
     const until = approvedUntil();
     const request = vi.fn<typeof fetch>(async () => Response.json({total_count: 1, repositories: [missionRepo]}));
-    await expect(GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(JSON.stringify(grant(until)), until, request))
+    await expect(GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(JSON.stringify(grant(until)), until, attempt, request))
       .rejects.toThrow("RECOVERY_WRITER_REPOSITORY");
     expect(request).toHaveBeenCalledOnce();
   });

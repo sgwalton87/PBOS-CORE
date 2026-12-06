@@ -127,7 +127,7 @@ export async function executeHostedRemoteWorkerRehearsal(
                 }),
         {
             ackDrill: publication.ackDrill,
-            verifyPublication: () => GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(writerGrant, approval.payload.expiresAt, request, publication.ackDrill),
+            verifyPublication: () => GitHubAppPlaybookPrApi.verifyRehearsalPublicationReadiness(writerGrant, approval.payload.expiresAt, approval.payload.nonce, request, publication.ackDrill),
             async finish(result, lease, current) {
                 if (result.stopReason !== "INDEPENDENT_VERIFICATION_REQUIRED" || result.runs.length !== 1 || !output ||
                     !result.runs[0].evidenceIds.includes(output.evidenceId) ||

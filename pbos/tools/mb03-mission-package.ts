@@ -17,7 +17,8 @@ import type { GitHubAppPlaybookPrApi } from "../production-runtime/github-app-pl
 import { rehearsalRepository } from "../production-runtime/fenced-playbook-pr-executor";
 import type { ProductionMissionRequest } from "../production-runtime/production-mission-runner";
 import type { HostedMissionLineage, HostedMissionScope, SignedHostedMissionApproval, SignedHostedRehearsalApproval } from "../production-runtime/hosted-signed-mission-approval";
-import { rehearsalDraftBranch, rehearsalDrillBranch, hostedApprovalSigningBytes, hostedMissionScopeDigest, hostedRehearsalScopeDigest,
+import { rehearsalBranch, rehearsalFixture } from "../production-runtime/rehearsal-destination";
+import { hostedApprovalSigningBytes, hostedMissionScopeDigest, hostedRehearsalScopeDigest,
     verifyHostedMissionApproval, verifyHostedRehearsalApproval } from "../production-runtime/hosted-signed-mission-approval";
 import storageRoutes from "../genesis-state/mb03-storage-routes.json";
 import { createRemotePlaybookMission, assertPlaybookRemoteTarget, isApprovedPlaybookMissionBranch, isPlaybookRehearsalScope, type PlaybookRemoteTarget } from "../master-builder/playbook-remote-mission";
@@ -265,7 +266,9 @@ export function previewProtectedRehearsalApproval(operatorId: string, bindings: 
         issuedAt: now.toISOString(), expiresAt: new Date(now.getTime() + 15 * 60_000).toISOString(), nonce: storageId
     };
     return { status: "REHEARSAL_APPROVAL_PREVIEW", payload, scope: REHEARSAL_SCOPE, stateNamespace,
-        job: storageRoutes.rehearsalJob, publicationRepository: rehearsalRepository, publicationBranch: bindings.ackDrill ? rehearsalDrillBranch : rehearsalDraftBranch, writerBotId, testPublicKeySha256,
+        job: storageRoutes.rehearsalJob, publicationRepository: rehearsalRepository,
+        publicationBaseRef: rehearsalFixture.baseRef, publicationBaseSha: rehearsalFixture.baseSha,
+        publicationBranch: rehearsalBranch(storageId, bindings.ackDrill), writerBotId, testPublicKeySha256,
         signingBytesBase64: hostedApprovalSigningBytes(payload).toString("base64"),
         rehearsalExecutionAuthorized: false, missionExecutionAuthorized: false } as const;
 }

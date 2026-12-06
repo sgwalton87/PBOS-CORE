@@ -168,11 +168,26 @@ describe("MB-03 disposable rehearsal package", () => {
         }
     });
 
+    it("rejects the former fixed-branch signature for a new publication", () => {
+        const { approval, before, bindings, keys, now } = rehearsalFixture();
+        const preview = previewProtectedRehearsalApproval(approval.payload.operatorId, bindings, now);
+        expect(preview).toMatchObject({publicationBaseRef: "rehearsal/v2",
+            publicationBaseSha: "9647a8695ab46878040b839a2216612bd1625d1c",
+            publicationBranch: `pbos/rehearsal/${bindings.storageId}/full`});
+        const priorDigest = createHash("sha256").update(JSON.stringify([
+            preview.job, preview.publicationRepository, preview.stateNamespace, bindings.writerBotId,
+            hostedMissionScopeDigest(preview.scope)
+        ])).digest("hex");
+        const payload = {...approval.payload, scopeDigest: priorDigest};
+        const historical = {payload, signatureBase64: sign(null, hostedApprovalSigningBytes(payload), keys.privateKey).toString("base64")};
+        expect(() => buildProtectedRehearsalFile(historical, before, bindings, now)).toThrow("signature or lineage");
+    });
+
     it("binds a drill signature to its separate draft branch in both directions", () => {
         const { approval, before, bindings, now, keys } = rehearsalFixture();
         const drillBindings = { ...bindings, ackDrill: true };
         const preview = previewProtectedRehearsalApproval(approval.payload.operatorId, drillBindings, now);
-        expect(preview.publicationBranch).toBe("pbos/mission-MB03-MISSION-001-ack-drill");
+        expect(preview.publicationBranch).toBe(`pbos/rehearsal/${bindings.storageId}/ack-drill`);
         const signed = { payload: preview.payload, signatureBase64: sign(null, Buffer.from(preview.signingBytesBase64, "base64"), keys.privateKey).toString("base64") };
         expect(buildProtectedRehearsalFile(signed, before, drillBindings, now).approval).toEqual(signed);
         expect(() => buildProtectedRehearsalFile(signed, before, bindings, now)).toThrow("signature or lineage");
