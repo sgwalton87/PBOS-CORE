@@ -1,5 +1,26 @@
 # MB-03 engineering continuity · 2026-12-06 Pacific
 
+## Start here from a phone · generation 49
+
+Signed staging reached generation 49 at count 34. The disposable job reached generation 21 Ready at count 17, then completed one bindings-only check at count 18. Broker revision `pbos-mb03-model-broker-00006-jp7` served the reviewed configuration. The next decision is independent acceptance of the bindings receipt. Missions delivered: 0/2. The older publication and rollout commands below are historical. Begin by reading subsequent issue comments for intervening actions.
+
+1. Open the [receipt in issue #95](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7455767362) and [Cloud Run execution](https://console.cloud.google.com/run/jobs/executions/details/us-west1/pbos-mb03-playbook-rehearsal-2wmsn?project=pbos-genesis-staging) using your existing signed-in accounts. PlaybookNoReply reviews the receipt independently. Expected execution UID `55178a9c-521c-4401-b18a-d42c610712d3`, receipt SHA-256 `281bc114fc954a9c8e7602f63d65407eb0af622a51fd748ec8aa2cab95607a7d`.
+2. For read-only Terminal checks from a phone, open [Google Cloud Shell](https://shell.cloud.google.com/?project=pbos-genesis-staging) with an already authorized identity and run the block below. Compare both job rows with this checkpoint. If the counts moved, reconcile the newer execution and its evidence first.
+3. Open [the reviewed setup packet](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7455653115). Both seeds, both namespace rows and three IAM transfers are complete. The drill seed generation is `1796552103980819`; the full seed generation is `1796552116505005`. Drill UUID `a5e0658c-d0ab-4689-b93c-84f31983fbbd`; full rehearsal UUID `866885ed-4049-4c22-8f09-a1301688bfce`. The bindings check did not exercise the worker, broker inference or publisher.
+4. After receipt review, prepare the exact drill execution configuration against the current live job, obtain its scoped approval, and run the disposable lost-ack drill once. Verify recovery of exactly one draft on the same head. Repeat the full-chain rehearsal on the final configuration, verify exact-head CI, Sandbox shutdown and credential retirement, and have its receipt independently accepted. The signing helper runs on Viveca’s authenticated Mac with her encrypted volume. A phone can review and approve through GitHub; keep private keys on that Mac. Record new run-specific commands on #95 before starting a timed handoff.
+5. Gate 20 closes only on final configuration parity and independent acceptance. Then use the reservation disposition, fresh preflight, reviewer approval, custodian signature and exact owner nonce for Mission 001. Verify the real draft, exact-head CI, shutdown and independent execution receipt. Mission 002 requires its own package and approvals. Certify MB03 after both sets of mission evidence pass the acceptance ledger below.
+
+```sh
+for job in pbos-mb03-playbook-codex pbos-mb03-playbook-rehearsal; do
+  gcloud run jobs describe "$job" --project=pbos-genesis-staging --region=us-west1 --format='value(metadata.generation,status.executionCount,status.latestCreatedExecution.name)'
+done
+gcloud run jobs executions describe pbos-mb03-playbook-rehearsal-2wmsn --project=pbos-genesis-staging --region=us-west1 --format='yaml(metadata.uid,status.conditions,status.completionTime)'
+```
+
+Operator checkout `/Users/bulletproof/PBOSv2/mb03-closing-controller-plan` at `ca17250`; repository integration checkpoint `48a48bda0ff4e245e7238df75127daf613a8d02b`. Evidence directory `/Users/bulletproof/PBOSv2/audit-evidence/mb03-certification-gate/2026-12-06-generation49-setup`. The [checkpoint](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7455734847) and subsequent receipt preserve the partial setup and its successful continuation. If ChatGPT loses context, give it the receipt link and this document and ask it to reconcile later comments before any write. Personal Codex allowance is separate from hosted worker API billing; current personal quota has not been verified.
+
+## Historical checkpoint and operating procedures
+
 **Resume at image publication for the bounded closing-turn fix. Mission 001 and Mission 002 are on hold.** This is a restart point for an engineer using ChatGPT and Terminal. A new chat does not inherit access to the Mac, cloud, private repos, approvals or the custodian. Preserve the original issue, object generations, branches, locks and execution reservations.
 
 ## Checkpoint and evidence
