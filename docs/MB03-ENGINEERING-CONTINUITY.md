@@ -1,6 +1,12 @@
 # MB-03 engineering continuity · 2026-12-06 Pacific
 
-## Start here from a phone · generation 49
+## Current checkpoint · generation 23 at count 20
+
+The [lost-ack drill was independently accepted](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7456024084). The [full rehearsal bindings receipt was independently accepted](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7456091045). Preserve both results. On version-13 credential setup, the Mac ran out of writable storage. The setup stopped before the job replacement. The full worker rehearsal and both missions remain pending. [Version-13 reconciliation](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7456185343)
+
+For a future separately approved setup, stage the reviewed `containers/mb03-controller/rehearsal_local_handoff.py` as `handoff.py` in the new private helper directory alongside its attempt-specific custody, setup admission, configuration and private dialog adapters. Keep `rehearsal_receipt_storage.py` importable from the same reviewed source. Run the normal `start_setup.py` entry point only after confirming the new approved packet and empty version slots. The repaired helper allocates and syncs cleanup space before presenting the token prompt, atomically publishes the time window before storing either secret, and releases its reserve before cleanup. A zero-byte file cannot serve as an expiry receipt. A new executable manifest must reflect the next unused secret versions; confirm its digest and independent review before changing anything live.
+
+## Earlier phone checkpoint · signed generation 49
 
 Signed staging reached generation 49 at count 34. The disposable job reached generation 21 Ready at count 17, then completed one bindings-only check at count 18. Broker revision `pbos-mb03-model-broker-00006-jp7` served the reviewed configuration. PlaybookNoReply accepted the bindings receipt. The next step is to render the lost-acknowledgment drill against generation 21 at count 18 and compare it to the accepted receipt. Missions delivered: 0/2. The older publication and rollout commands below are historical. Begin by reading subsequent issue comments for intervening actions.
 
