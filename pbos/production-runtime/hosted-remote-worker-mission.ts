@@ -25,6 +25,20 @@ import type {
 } from "../master-builder/trusted-remote-worker";
 import { isApprovedPlaybookMissionBranch, playbookRemotePath } from "../master-builder/playbook-remote-mission";
 import reviewed from "../../infra/mb03/mission-001-continuation-review.json";
+import forwardCandidate from "../../infra/mb03/mission-001-forward-candidate.json";
+import {
+    assertForwardExecutionAuthorized,
+    assertForwardCustodianKey,
+    assertForwardProviderKey,
+    expectedForwardClaim,
+    forwardCandidateDigest
+} from "./mission-forward-claim";
+import {
+    verifyForwardContinuationApproval,
+    type SignedForwardContinuationApproval
+} from "./hosted-signed-mission-approval";
+import { successorLineage } from "./terminal-successor-admission";
+
 
 export interface HostedRemoteWorkerInput<Approval = SignedHostedMissionApproval> {
     readonly request: ProductionMissionRequest;
@@ -167,10 +181,104 @@ export function terminalWorkerExecutor(input: HostedRemoteWorkerInput, adapters:
     return remoteExecutor(input, adapters, lease, undefined, committed, successor);
 }
 
+/**
+ * Forward worker integration. Live authority remains
+ * disabled pending the final reviewed execution decision.
+ */
+export function forwardCandidateWorkerExecutor(
+    input: HostedRemoteWorkerInput,
+    adapters: HostedRemoteWorkerAdapters,
+    lease: HostedExecutionLease,
+    approval: SignedForwardContinuationApproval,
+    committed: (bytes: Uint8Array) => void,
+    claim: import("./mission-forward-admission").ForwardCandidateSubmission
+) {
+    assertForwardExecutionAuthorized();
+    assertBoundedInput(input, adapters);
+
+    const signed = structuredClone(approval);
+    const reservation = structuredClone(claim);
+    const c = forwardCandidate;
+    const pins = c.deployment;
+
+    function authorize() {
+        assertForwardExecutionAuthorized();
+        assertForwardCustodianKey(adapters.admission.trustedPublicKeyPem);
+        expectedForwardClaim(signed.payload.nonce);
+        assertForwardProviderKey(adapters.trust.publicKey);
+
+        if (
+            reservation.nonce !== signed.payload.nonce ||
+            reservation.decisionSha256 !== forwardCandidateDigest ||
+            !/^[1-9][0-9]*$/.test(reservation.generation) ||
+            [c.originalGeneration, c.parentGeneration,
+                c.spentGeneration].includes(reservation.generation)
+        ) throw Error("FORWARD_WORKER_CLAIM");
+
+        if (!verifyForwardContinuationApproval(
+            signed, successorLineage,
+            adapters.admission.trustedPublicKeyPem,
+            new Date(), forwardCandidateDigest
+        )) throw Error("FORWARD_WORKER_AUTHORITY");
+
+        if (
+            input.mission.missionId !== c.missionId ||
+            input.mission.repository !== c.repository ||
+            input.mission.sourceSha !== c.originalSource ||
+            input.mission.workerId !== "vercel-pbos-canary-01" ||
+            input.mission.stateNamespace !== "mb03-stage4-synthetic-20261125" ||
+            input.scope.branch !== c.publication.branch ||
+            input.scope.path !== c.publication.path ||
+            input.scope.contentSha256 !== c.publication.contentSha256 ||
+            adapters.trust.providerId !== pins.providerId ||
+            adapters.trust.authorityId !== pins.providerAuthorityId ||
+            adapters.trust.isolationProfile !== c.missionIsolationProfile ||
+            lease.resource !== "pbos:mission:" + c.repository + ":" + c.missionId ||
+            lease.fencingToken < 1n
+        ) throw Error("FORWARD_WORKER_BINDINGS");
+    }
+
+    authorize();
+
+    const guardedAdapters = {
+        ...adapters,
+        admission: {
+            ...adapters.admission,
+            assertFencedLease: async (current: HostedExecutionLease) => {
+                authorize();
+
+                if (
+                    current.resource !== lease.resource ||
+                    current.ownerId !== lease.ownerId ||
+                    current.fencingToken !== lease.fencingToken
+                ) throw Error("FORWARD_WORKER_FENCE");
+
+                const valid =
+                    await adapters.admission.assertFencedLease(current);
+                authorize();
+                return valid;
+            }
+        }
+    };
+
+    const execute = remoteExecutor(
+        input, guardedAdapters, lease,
+        undefined, committed, signed
+    );
+
+    return async (
+        context: Parameters<ProductionMissionExecutor>[0]
+    ) => {
+        authorize();
+        return execute(context);
+    };
+}
+
 function remoteExecutor(input: WorkerInput, adapters: HostedRemoteWorkerAdapters, lease: HostedExecutionLease,
     recovery?: PlanReadyRecoveryAuthorization, committed?: (plaintext: Uint8Array, binding: RemoteWorkerBinding,
-        evidenceId: string, version: bigint) => void, successor?: SignedTerminalSuccessorApproval): ProductionMissionExecutor {
+        evidenceId: string, version: bigint) => void, successor?: SignedTerminalSuccessorApproval | SignedForwardContinuationApproval): ProductionMissionExecutor {
     const authority = successor ?? recovery?.approval ?? input.approval;
+    const forward = successor?.payload.schema === "pbos.hosted-forward-continuation.v1";
     const rehearsal = authority.payload.schema === "pbos.hosted-disposable-rehearsal.v1";
     const checkpointMissionId = rehearsal ? rehearsalCheckpointMissionId(authority.payload.nonce) : input.mission.missionId;
     return async ({ mission: candidate }) => {
@@ -236,7 +344,9 @@ function remoteExecutor(input: WorkerInput, adapters: HostedRemoteWorkerAdapters
             controller.signal.throwIfAborted();
             if (!(await adapters.admission.assertFencedLease(lease))) throw new Error("Remote worker lease lost.");
             const evidenceId = await adapters.trust.archive.preserve({
-                schema: "pbos.mb03.hosted-remote-worker.v1",
+                schema: forward
+                    ? "pbos.mb03.hosted-forward-worker.v1"
+                    : "pbos.mb03.hosted-remote-worker.v1",
                 binding, provision: provisionEnvelope, receipt: delivered.receipt,
                 disposal: disposalEnvelope, manifest, ...(recovery ? { recovery } : {}), ...(successor ? { successor } : {})
             });

@@ -1,3 +1,7 @@
+import {
+    forwardCandidateWorkerExecutor
+} from "../pbos/production-runtime/hosted-remote-worker-mission";
+
 import { generateKeyPairSync, sign } from "node:crypto";
 import {
     hostedApprovalSigningBytes,
@@ -386,5 +390,19 @@ describe("forward cryptographic admission", () => {
         ).rejects.toThrow();
 
         expect(f.posts()).toBe(0);
+    });
+});
+
+
+describe("protected forward worker entry", () => {
+    it("refuses execution before reading worker dependencies", () => {
+        expect(() => forwardCandidateWorkerExecutor(
+            undefined as never,
+            undefined as never,
+            undefined as never,
+            undefined as never,
+            undefined as never,
+            undefined as never
+        )).toThrow("FORWARD_EXECUTION_NOT_AUTHORIZED");
     });
 });
