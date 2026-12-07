@@ -36,6 +36,15 @@ export function verifyForwardClaimReadback(nonce: string, generation: string,
         candidate.parentGeneration,
         candidate.spentGeneration
     ].includes(generation));
+    verifyForwardParentReadback(read);
+    const uri = predecessor.decision.reservation;
+    assert.deepEqual(read(uri + ".successor-3#" + generation), expected);
+}
+
+
+export function verifyForwardParentReadback(
+    read: (uri: string) => unknown
+): void {
     const decision = predecessor.decision;
     const uri = decision.reservation;
     assert.deepEqual(read(uri + "#" + candidate.originalGeneration),
@@ -46,5 +55,16 @@ export function verifyForwardClaimReadback(nonce: string, generation: string,
     assert.deepEqual(read(uri + ".successor-2#" + candidate.spentGeneration),
         {decisionSha256: predecessor.decisionSha256, originalGeneration: candidate.originalGeneration,
             parentGeneration: candidate.parentGeneration, nonce: candidate.spentNonce});
-    assert.deepEqual(read(uri + ".successor-3#" + generation), expected);
+}
+
+export function expectedForwardObservation() {
+    return structuredClone({
+        deployment: candidate.deployment,
+        publication: candidate.publication,
+        originalSource: candidate.originalSource,
+        missionIsolationProfile: candidate.missionIsolationProfile,
+        executionCount: candidate.baselineCount,
+        latestExecution: candidate.latestExecution,
+        executionAuthorized: false
+    });
 }

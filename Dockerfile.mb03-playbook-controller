@@ -14,6 +14,7 @@ RUN npm ci --ignore-scripts --no-audit --no-fund \
 COPY pbos ./pbos
 COPY infra/mb03/mission-001-terminal-review.json ./infra/mb03/mission-001-terminal-review.json
 COPY infra/mb03/mission-001-continuation-review.json ./infra/mb03/mission-001-continuation-review.json
+COPY infra/mb03/mission-001-forward-candidate.json ./infra/mb03/mission-001-forward-candidate.json
 COPY tsconfig.json tsconfig.cloud-run.json ./
 
 # Admission and worker both refuse any missing identity/approval. The image
