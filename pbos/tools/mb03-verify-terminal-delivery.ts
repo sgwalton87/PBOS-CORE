@@ -13,7 +13,12 @@ import type { RemoteWorkerBinding, RemoteProvision, RemoteReturn, RemoteDisposal
 import type { SignedRemoteEvidence } from "../master-builder/remote-attestation";
 import { vercelIsolationProfile } from "../master-builder/vercel-remote-provider";
 import { createRemotePlaybookMission } from "../master-builder/playbook-remote-mission";
-import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "../production-runtime/hosted-signed-mission-approval";
+import {
+    verifyTerminalSuccessorApproval,
+    type SignedTerminalSuccessorApproval,
+    verifyForwardContinuationApproval,
+    type SignedForwardContinuationApproval
+} from "../production-runtime/hosted-signed-mission-approval";
 import { isFreshTerminalNonce, isNewTerminalExecution, policyDigest, successorLineage } from "../production-runtime/terminal-successor-admission";
 
 import forwardCandidate from "../../infra/mb03/mission-001-forward-candidate.json";
@@ -34,15 +39,62 @@ interface WorkerEvidence {
     manifest: { path: string; digest: string }[];
 }
 
+type ForwardWorkerEvidence = Omit<WorkerEvidence, "successor"> & {
+    successor: SignedForwardContinuationApproval;
+};
+
 export function verifySuccessorWorkerEvidence(worker: WorkerEvidence, nonce: string, operatorPem: string,
     trust: {providerId: string; authorityId: string; publicKey: KeyObject; isolationProfile: string},
     mission: RemoteWorkerBinding["mission"], start: number, end: number, expectedDigest = policyDigest) {
-    assert.equal(worker.schema, "pbos.mb03.hosted-remote-worker.v1");
+
+    return verifyWorkerLifecycle(
+        worker, nonce, trust, mission, start, end,
+        "pbos.mb03.hosted-remote-worker.v1",
+        issued => verifyTerminalSuccessorApproval(
+            worker.successor, successorLineage,
+            operatorPem, new Date(issued), expectedDigest
+        )
+    );
+}
+
+export function verifyForwardCandidateWorkerLifecycle(
+    worker: ForwardWorkerEvidence,
+    nonce: string,
+    operatorPem: string,
+    trust: {providerId: string; authorityId: string; publicKey: KeyObject; isolationProfile: string},
+    mission: RemoteWorkerBinding["mission"],
+    start: number,
+    end: number
+) {
+    expectedForwardClaim(nonce);
+    assert.equal(forwardCandidate.executionAuthorized, false);
+
+    return verifyWorkerLifecycle(
+        worker, nonce, trust, mission, start, end,
+        "pbos.mb03.hosted-forward-worker.v1",
+        issued => verifyForwardContinuationApproval(
+            worker.successor, successorLineage,
+            operatorPem, new Date(issued), forwardCandidateDigest
+        )
+    );
+}
+
+function verifyWorkerLifecycle(worker: WorkerEvidence | ForwardWorkerEvidence, nonce: string,
+    trust: {providerId: string; authorityId: string; publicKey: KeyObject; isolationProfile: string},
+    mission: RemoteWorkerBinding["mission"],
+    start: number,
+    end: number,
+    expectedSchema: string,
+    verifyApproval: (issued: number) => boolean
+) {
+    assert.equal(worker.schema, expectedSchema);
+    assert.ok(Number.isFinite(start) && Number.isFinite(end));
+    assert.ok(start < end);
     const {binding, successor} = worker;
     const issued = Date.parse(worker.provision.payload.issuedAt);
     const completed = Date.parse(worker.receipt.payload.completedAt);
     assert.ok(start <= issued && issued <= completed && completed <= end);
-    assert.ok(verifyTerminalSuccessorApproval(successor, successorLineage, operatorPem, new Date(issued), expectedDigest));
+    assert.ok(verifyApproval(issued));
     assert.equal(successor.payload.nonce, nonce);
     assert.equal(binding.approvalDigest, evidenceDigest(successor.signatureBase64));
     assert.equal(binding.authorityId, trust.authorityId);
@@ -222,7 +274,7 @@ export function deriveForwardCandidateIsolationProfile(
 // Forward candidate evidence verification only.
 // Live admission and certification remain disabled.
 export function verifyForwardCandidateWorkerEvidence(
-    worker: WorkerEvidence,
+    worker: ForwardWorkerEvidence,
     nonce: string,
     operatorPem: string,
     providerPem: string,
@@ -265,7 +317,7 @@ export function verifyForwardCandidateWorkerEvidence(
         }
     );
 
-    const cleanup = verifySuccessorWorkerEvidence(
+    const cleanup = verifyForwardCandidateWorkerLifecycle(
         worker,
         nonce,
         operatorPem,
@@ -277,8 +329,7 @@ export function verifyForwardCandidateWorkerEvidence(
         },
         mission,
         start,
-        end,
-        forwardCandidateDigest
+        end
     );
 
     return {

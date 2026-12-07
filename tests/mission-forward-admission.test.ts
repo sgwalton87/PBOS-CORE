@@ -1,3 +1,9 @@
+import { generateKeyPairSync, sign } from "node:crypto";
+import {
+    hostedApprovalSigningBytes,
+    type SignedForwardContinuationApproval
+} from "../pbos/production-runtime/hosted-signed-mission-approval";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 import candidate from "../infra/mb03/mission-001-forward-candidate.json";
 import previous from "../infra/mb03/mission-001-continuation-review.json";
@@ -19,12 +25,51 @@ const uri = d.reservation;
 const name = uri.slice(("gs://" + bucket + "/").length)
     + ".successor-3";
 
+const keys = generateKeyPairSync("ed25519");
+const publicPem = keys.publicKey.export({
+    type: "spki", format: "pem"
+}).toString();
+
+function signed(
+    attempt = nonce,
+    overrides: Partial<SignedForwardContinuationApproval["payload"]> = {}
+): SignedForwardContinuationApproval {
+    const now = Date.now();
+    const payload: SignedForwardContinuationApproval["payload"] = {
+        schema: "pbos.hosted-forward-continuation.v1",
+        missionId: candidate.missionId,
+        repository: candidate.repository,
+        commit: candidate.originalSource,
+        operatorId: "viveca-walton",
+        scopeDigest: forward.forwardCandidateDigest,
+        issuedAt: new Date(now - 1000).toISOString(),
+        expiresAt: new Date(now + 120000).toISOString(),
+        nonce: attempt,
+        ...overrides
+    };
+
+    return {
+        payload,
+        signatureBase64: sign(
+            null,
+            hostedApprovalSigningBytes(payload),
+            keys.privateKey
+        ).toString("base64")
+    };
+}
+
 function fixture(enableOffline = true, loseClaimAck = false) {
     // ONLY the test substitutes the disabled authority guard.
     // The journal uses a process-local HTTP transport.
     if (enableOffline) {
         vi.spyOn(
             forward, "assertForwardExecutionAuthorized"
+        ).mockImplementation(() => {});
+
+        // Test-only custody substitution. Actual signature
+        // verification still runs with the generated key.
+        vi.spyOn(
+            forward, "assertForwardCustodianKey"
         ).mockImplementation(() => {});
     }
 
@@ -104,6 +149,8 @@ function fixture(enableOffline = true, loseClaimAck = false) {
     const input = {
         nonce,
         ownerConfirmedNonce: nonce,
+        approval: signed(),
+        registeredPublicKey: publicPem,
         signal: new AbortController().signal,
         journal,
         inspect: vi.fn(async () =>
@@ -161,7 +208,8 @@ describe("forward one-shot admission (offline)", () => {
             submitForwardCandidateOnce({
                 ...f.input,
                 nonce: otherNonce,
-                ownerConfirmedNonce: otherNonce
+                ownerConfirmedNonce: otherNonce,
+                approval: signed(otherNonce)
             })
         ]);
 
@@ -251,5 +299,92 @@ describe("forward one-shot admission (offline)", () => {
 
         expect(f.posts()).toBe(1);
         expect(f.input.submitOnce).not.toHaveBeenCalled();
+    });
+});
+
+
+describe("forward cryptographic admission", () => {
+    it("rejects forged signatures before reservation", async () => {
+        const f = fixture();
+
+        f.input.approval = {
+            ...signed(),
+            signatureBase64: Buffer.alloc(64).toString("base64")
+        };
+
+        await expect(
+            submitForwardCandidateOnce(f.input)
+        ).rejects.toThrow("FORWARD_SIGNATURE_REJECTED");
+
+        expect(f.posts()).toBe(0);
+    });
+
+    it("rejects historical recovery signature schemas", async () => {
+        const f = fixture();
+
+        f.input.approval = signed(nonce, {
+            schema: "pbos.hosted-terminal-successor.v1" as never
+        });
+
+        await expect(
+            submitForwardCandidateOnce(f.input)
+        ).rejects.toThrow("FORWARD_SIGNATURE_REJECTED");
+
+        expect(f.posts()).toBe(0);
+    });
+
+    it("rejects a changed decision digest", async () => {
+        const f = fixture();
+
+        f.input.approval = signed(nonce, {
+            scopeDigest: "0".repeat(64)
+        });
+
+        await expect(
+            submitForwardCandidateOnce(f.input)
+        ).rejects.toThrow("FORWARD_SIGNATURE_REJECTED");
+
+        expect(f.posts()).toBe(0);
+    });
+
+    it("rejects an expired custodian signature", async () => {
+        const f = fixture();
+        const now = Date.now();
+
+        f.input.approval = signed(nonce, {
+            issuedAt: new Date(now - 120000).toISOString(),
+            expiresAt: new Date(now - 1000).toISOString()
+        });
+
+        await expect(
+            submitForwardCandidateOnce(f.input)
+        ).rejects.toThrow("FORWARD_SIGNATURE_REJECTED");
+
+        expect(f.posts()).toBe(0);
+    });
+
+    it("rejects a signature belonging to another nonce", async () => {
+        const f = fixture();
+        f.input.approval = signed(otherNonce);
+
+        await expect(
+            submitForwardCandidateOnce(f.input)
+        ).rejects.toThrow();
+
+        expect(f.posts()).toBe(0);
+    });
+
+    it("rejects unregistered custody keys", async () => {
+        const f = fixture();
+
+        vi.mocked(
+            forward.assertForwardCustodianKey
+        ).mockRestore();
+
+        await expect(
+            submitForwardCandidateOnce(f.input)
+        ).rejects.toThrow();
+
+        expect(f.posts()).toBe(0);
     });
 });

@@ -4,6 +4,7 @@ import {
 
 import {
     verifyForwardCandidateWorkerEvidence,
+    verifyForwardCandidateWorkerLifecycle,
     verifySuccessorWorkerEvidence
 } from "../pbos/tools/mb03-verify-terminal-delivery";
 
@@ -300,10 +301,10 @@ describe("forward signed worker evidence", () => {
     }
 
     function fixtureEvidence():
-        Parameters<typeof verifySuccessorWorkerEvidence>[0] {
+        Parameters<typeof verifyForwardCandidateWorkerLifecycle>[0] {
 
         const payload = {
-            schema: "pbos.hosted-terminal-successor.v1" as const,
+            schema: "pbos.hosted-forward-continuation.v1" as const,
             missionId: candidate.missionId,
             repository: candidate.repository,
             commit: candidate.originalSource,
@@ -344,7 +345,7 @@ describe("forward signed worker evidence", () => {
         }];
 
         return {
-            schema: "pbos.mb03.hosted-remote-worker.v1",
+            schema: "pbos.mb03.hosted-forward-worker.v1",
             binding,
             successor,
             manifest,
@@ -373,9 +374,9 @@ describe("forward signed worker evidence", () => {
         worker = fixtureEvidence(),
         policy = trust
     ) {
-        return verifySuccessorWorkerEvidence(
+        return verifyForwardCandidateWorkerLifecycle(
             worker, nonce, operatorPem, policy,
-            mission, start, end, forwardCandidateDigest
+            mission, start, end
         );
     }
 
@@ -435,9 +436,46 @@ describe("forward signed worker evidence", () => {
     it("rejects a different signed decision digest", () => {
         const w = fixtureEvidence();
 
+        const payload = {
+            ...w.successor.payload,
+            scopeDigest: "0".repeat(64)
+        };
+
+        expect(() => verifyFixture({
+            ...w,
+            successor: {
+                payload,
+                signatureBase64: sign(
+                    null,
+                    hostedApprovalSigningBytes(payload),
+                    operator.privateKey
+                ).toString("base64")
+            }
+        })).toThrow();
+    });
+
+    it("rejects historical authorization in a forward archive", () => {
+        const w = fixtureEvidence();
+
+        expect(() => verifyFixture({
+            ...w,
+            successor: {
+                ...w.successor,
+                payload: {
+                    ...w.successor.payload,
+                    schema: "pbos.hosted-terminal-successor.v1" as never
+                }
+            }
+        })).toThrow();
+    });
+
+    it("rejects forward archives in the historical verifier", () => {
+        const w = fixtureEvidence();
+
         expect(() => verifySuccessorWorkerEvidence(
-            w, nonce, operatorPem, trust, mission,
-            start, end, "0".repeat(64)
+            w as unknown as Parameters<typeof verifySuccessorWorkerEvidence>[0],
+            nonce, operatorPem, trust, mission,
+            start, end
         )).toThrow();
     });
 

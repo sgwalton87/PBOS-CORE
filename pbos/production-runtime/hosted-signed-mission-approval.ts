@@ -93,6 +93,27 @@ export interface SignedTerminalSuccessorApproval {
   readonly signatureBase64: string;
 }
 
+export interface SignedForwardContinuationApproval {
+  readonly payload: Omit<SignedHostedMissionApproval["payload"], "schema"> & {
+    readonly schema: "pbos.hosted-forward-continuation.v1";
+  };
+  readonly signatureBase64: string;
+}
+
+export function verifyForwardContinuationApproval(
+  approval: SignedForwardContinuationApproval,
+  expected: HostedMissionLineage,
+  key: string,
+  now: Date,
+  reviewedDecisionDigest: string
+): boolean {
+  return verifyEnvelope(
+    approval, expected, key, now,
+    "pbos.hosted-forward-continuation.v1",
+    reviewedDecisionDigest
+  );
+}
+
 export interface SignedHostedRehearsalApproval {
   readonly payload: Omit<SignedHostedMissionApproval["payload"], "schema"> & {
     readonly schema: "pbos.hosted-disposable-rehearsal.v1";
@@ -118,7 +139,7 @@ export function verifyHostedRehearsalApproval(approval: SignedHostedRehearsalApp
     hostedRehearsalScopeDigest(expected.scope, namespace, writerBotId, ackDrill));
 }
 
-type HostedApproval = SignedHostedMissionApproval | SignedPlanReadyApproval | SignedTerminalSuccessorApproval | SignedHostedRehearsalApproval;
+type HostedApproval = SignedForwardContinuationApproval | SignedHostedMissionApproval | SignedPlanReadyApproval | SignedTerminalSuccessorApproval | SignedHostedRehearsalApproval;
 
 export function verifyTerminalSuccessorApproval(approval: SignedTerminalSuccessorApproval,
   expected: HostedMissionLineage, key: string, now: Date, reviewedDecisionDigest: string): boolean {

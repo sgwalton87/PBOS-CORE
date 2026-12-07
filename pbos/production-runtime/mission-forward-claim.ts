@@ -3,7 +3,7 @@
 import { strict as assert } from "node:assert";
 import candidate from "../../infra/mb03/mission-001-forward-candidate.json";
 import predecessor from "../../infra/mb03/mission-001-continuation-review.json";
-import { evidenceDigest, evidenceJson } from "../master-builder/remote-attestation";
+import { ed25519PublicPemFingerprint, evidenceDigest, evidenceJson } from "../master-builder/remote-attestation";
 import { interruptedPlan } from "./hosted-plan-ready-inspection";
 
 export const forwardCandidateDigest = evidenceDigest(evidenceJson(candidate));
@@ -67,4 +67,12 @@ export function expectedForwardObservation() {
         latestExecution: candidate.latestExecution,
         executionAuthorized: false
     });
+}
+
+
+export function assertForwardCustodianKey(pem: string): void {
+    assert.equal(
+        ed25519PublicPemFingerprint(pem),
+        "44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a"
+    );
 }

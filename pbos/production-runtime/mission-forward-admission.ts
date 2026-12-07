@@ -4,10 +4,16 @@
  * decision and protected host integration are reviewed.
  */
 import { strict as assert } from "node:assert";
+import {
+    verifyForwardContinuationApproval,
+    type SignedForwardContinuationApproval
+} from "./hosted-signed-mission-approval";
+import { successorLineage } from "./terminal-successor-admission";
 import type { GcsRemoteDispatchJournal }
     from "../master-builder/remote-dispatch-journal";
 import {
     assertForwardExecutionAuthorized,
+    assertForwardCustodianKey,
     expectedForwardClaim,
     expectedForwardObservation,
     forwardCandidateDigest,
@@ -24,6 +30,8 @@ export interface ForwardCandidateSubmission {
 export async function submitForwardCandidateOnce<T>(input: {
     nonce: string;
     ownerConfirmedNonce: string;
+    approval: SignedForwardContinuationApproval;
+    registeredPublicKey: string;
     inspect: () => Promise<unknown>;
     verifyAuthority: () => Promise<void>;
     readObject: (uri: string) => unknown;
@@ -41,10 +49,26 @@ export async function submitForwardCandidateOnce<T>(input: {
 
     assert.equal(input.nonce, input.ownerConfirmedNonce);
 
+    const approval = structuredClone(input.approval);
+    const key = input.registeredPublicKey;
+
+    function verifySignature() {
+        assertForwardCustodianKey(key);
+        assert.equal(approval.payload.nonce, input.nonce);
+        assert.equal(input.nonce, input.ownerConfirmedNonce);
+
+        assert.ok(verifyForwardContinuationApproval(
+            approval, successorLineage, key,
+            new Date(), forwardCandidateDigest
+        ), "FORWARD_SIGNATURE_REJECTED");
+    }
+
     async function authority() {
         input.signal.throwIfAborted();
+        verifySignature();
         await input.verifyAuthority();
         input.signal.throwIfAborted();
+        verifySignature();
     }
 
     async function inspect() {
