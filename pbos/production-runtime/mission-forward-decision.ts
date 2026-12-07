@@ -1,0 +1,137 @@
+/**
+ * External deployment decision construction.
+ * No embedded future image digest, signature issuance,
+ * credential access, or execution authority.
+ */
+import { strict as assert } from "node:assert";
+import candidate from "../../infra/mb03/mission-001-forward-candidate.json";
+import {
+    evidenceDigest, evidenceJson
+} from "../master-builder/remote-attestation";
+import {
+    expectedForwardClaim, forwardCandidateDigest
+} from "./mission-forward-claim";
+
+type Deployment = typeof candidate.deployment;
+
+const controllerFields = [
+    "controllerImage",
+    "controllerEntrypoint",
+    "rehearsalControllerEntrypoint",
+    "jobGeneration",
+    "jobSpecSha256"
+] as const;
+
+export interface ForwardDecisionInputs {
+    coreCommit: string;
+    deployment: Deployment;
+    observedDeployment: Deployment;
+    executionCount: number;
+    latestExecution: string;
+    nonce: string;
+    rehearsalReceiptSha256: string;
+    rehearsalReviewComment: number;
+}
+
+export function constructForwardDeploymentDecision(
+    input: ForwardDecisionInputs
+) {
+    assert.match(input.coreCommit, /^[a-f0-9]{40}$/);
+    expectedForwardClaim(input.nonce);
+
+    assert.match(
+        input.rehearsalReceiptSha256,
+        /^[a-f0-9]{64}$/
+    );
+
+    assert.ok(
+        Number.isSafeInteger(input.rehearsalReviewComment) &&
+        input.rehearsalReviewComment > 0
+    );
+
+    assert.equal(input.executionCount, candidate.baselineCount);
+    assert.equal(input.latestExecution, candidate.latestExecution);
+
+    const deployment = structuredClone(input.deployment);
+
+    assert.deepEqual(
+        deployment, input.observedDeployment,
+        "FORWARD_DEPLOYMENT_DRIFT"
+    );
+
+    assert.deepEqual(
+        Object.keys(deployment).sort(),
+        Object.keys(candidate.deployment).sort()
+    );
+
+    // Only controller-specific changes are permitted
+    // under this proposed image-transition contract.
+    for (const key of Object.keys(
+        candidate.deployment
+    ) as (keyof Deployment)[]) {
+        if (!(controllerFields as readonly string[]).includes(key)) {
+            assert.deepEqual(
+                deployment[key],
+                candidate.deployment[key],
+                "FORWARD_UNREVIEWED_CHANGE:" + key
+            );
+        }
+    }
+
+    assert.match(
+        deployment.controllerImage,
+        /^us-west1-docker\.pkg\.dev\/pbos-genesis-staging\/pbos-executor\/mb03-playbook-controller@sha256:[a-f0-9]{64}$/
+    );
+
+    assert.notEqual(
+        deployment.controllerImage,
+        candidate.deployment.controllerImage
+    );
+
+    assert.match(deployment.jobGeneration, /^[1-9][0-9]*$/);
+
+    assert.ok(
+        BigInt(deployment.jobGeneration) >
+        BigInt(candidate.deployment.jobGeneration)
+    );
+
+    for (const field of [
+        "controllerEntrypoint",
+        "rehearsalControllerEntrypoint",
+        "jobSpecSha256"
+    ] as const) {
+        assert.match(deployment[field], /^[a-f0-9]{64}$/);
+    }
+
+    assert.notEqual(
+        deployment.jobSpecSha256,
+        candidate.deployment.jobSpecSha256
+    );
+
+    const decision = {
+        schema: "pbos.mb03.forward-deployment-decision.v1",
+        historicalCandidateSha256: forwardCandidateDigest,
+        coreCommit: input.coreCommit,
+        missionId: candidate.missionId,
+        repository: candidate.repository,
+        originalSource: candidate.originalSource,
+        publication: structuredClone(candidate.publication),
+        originalGeneration: candidate.originalGeneration,
+        predecessorGeneration: candidate.parentGeneration,
+        parentGeneration: candidate.spentGeneration,
+        nonce: input.nonce,
+        executionCount: input.executionCount,
+        latestExecution: input.latestExecution,
+        deployment,
+        missionIsolationProfile: candidate.missionIsolationProfile,
+        rehearsalReceiptSha256: input.rehearsalReceiptSha256,
+        rehearsalReviewComment: input.rehearsalReviewComment,
+        executionAuthorized: false
+    };
+
+    return {
+        decision,
+        decisionSha256: evidenceDigest(evidenceJson(decision)),
+        status: "READY_FOR_INDEPENDENT_DECISION_REVIEW"
+    };
+}

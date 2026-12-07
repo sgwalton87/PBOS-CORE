@@ -1,0 +1,123 @@
+import { describe, expect, it } from "vitest";
+import candidate from "../infra/mb03/mission-001-forward-candidate.json";
+import {
+    constructForwardDeploymentDecision,
+    type ForwardDecisionInputs
+} from "../pbos/production-runtime/mission-forward-decision";
+import {
+    evidenceDigest, evidenceJson
+} from "../pbos/master-builder/remote-attestation";
+
+function fixture(): ForwardDecisionInputs {
+    // Synthetic deployment only.
+    const deployment = {
+        ...structuredClone(candidate.deployment),
+        controllerImage:
+            "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:" +
+            "a".repeat(64),
+        controllerEntrypoint: "b".repeat(64),
+        jobGeneration: "50",
+        jobSpecSha256: "c".repeat(64)
+    };
+
+    return {
+        coreCommit: "d".repeat(40),
+        deployment,
+        observedDeployment: structuredClone(deployment),
+        executionCount: candidate.baselineCount,
+        latestExecution: candidate.latestExecution,
+        nonce: "8b72d9a3-5b00-48f9-9893-677baf225252",
+        rehearsalReceiptSha256: "e".repeat(64),
+        rehearsalReviewComment: 123
+    };
+}
+
+describe("external forward deployment decision", () => {
+    it("binds an immutable external decision without authorizing execution", () => {
+        const result =
+            constructForwardDeploymentDecision(fixture());
+
+        expect(result.decision.executionAuthorized).toBe(false);
+
+        expect(result.decisionSha256).toBe(
+            evidenceDigest(evidenceJson(result.decision))
+        );
+
+        expect(result.decision.parentGeneration)
+            .toBe(candidate.spentGeneration);
+    });
+
+    it("rejects disagreement between planned and observed deployment", () => {
+        const input = fixture();
+
+        input.observedDeployment.jobGeneration = "51";
+
+        expect(() =>
+            constructForwardDeploymentDecision(input)
+        ).toThrow("FORWARD_DEPLOYMENT_DRIFT");
+    });
+
+    it("rejects changes outside the controller transition", () => {
+        for (const field of [
+            "workerImage", "model",
+            "providerPublicKeySha256",
+            "brokerRevision", "sandboxProject"
+        ] as const) {
+            const input = fixture();
+
+            input.deployment[field] = "unreviewed";
+            input.observedDeployment[field] = "unreviewed";
+
+            expect(() =>
+                constructForwardDeploymentDecision(input)
+            ).toThrow("FORWARD_UNREVIEWED_CHANGE");
+        }
+    });
+
+    it("rejects historical controller deployment reuse", () => {
+        const input = fixture();
+
+        input.deployment = structuredClone(candidate.deployment);
+        input.observedDeployment =
+            structuredClone(candidate.deployment);
+
+        expect(() =>
+            constructForwardDeploymentDecision(input)
+        ).toThrow();
+    });
+
+    it("rejects execution history drift", () => {
+        const input = fixture();
+
+        input.executionCount++;
+
+        expect(() =>
+            constructForwardDeploymentDecision(input)
+        ).toThrow();
+    });
+
+    it("rejects spent nonces", () => {
+        const input = fixture();
+
+        input.nonce = candidate.spentNonce;
+
+        expect(() =>
+            constructForwardDeploymentDecision(input)
+        ).toThrow();
+    });
+
+    it("changes the decision digest when receipt evidence changes", () => {
+        const input = fixture();
+
+        const first =
+            constructForwardDeploymentDecision(input);
+
+        input.rehearsalReceiptSha256 = "f".repeat(64);
+
+        const second =
+            constructForwardDeploymentDecision(input);
+
+        expect(first.decisionSha256)
+            .not.toBe(second.decisionSha256);
+    });
+});
