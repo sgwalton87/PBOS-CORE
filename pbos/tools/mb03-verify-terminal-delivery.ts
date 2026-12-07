@@ -19,6 +19,7 @@ import { isFreshTerminalNonce, isNewTerminalExecution, policyDigest, successorLi
 import forwardCandidate from "../../infra/mb03/mission-001-forward-candidate.json";
 import {
     forwardCandidateDigest,
+    expectedForwardClaim,
     verifyForwardClaimReadback
 } from "../production-runtime/mission-forward-claim";
 
@@ -216,6 +217,76 @@ export function deriveForwardCandidateIsolationProfile(
 
     assert.equal(profile, c.missionIsolationProfile);
     return profile;
+}
+
+// Forward candidate evidence verification only.
+// Live admission and certification remain disabled.
+export function verifyForwardCandidateWorkerEvidence(
+    worker: WorkerEvidence,
+    nonce: string,
+    operatorPem: string,
+    providerPem: string,
+    before: string,
+    after: string,
+    start: number,
+    end: number
+) {
+    const c = forwardCandidate;
+    const pins = c.deployment;
+
+    expectedForwardClaim(nonce);
+
+    assert.ok(Number.isFinite(start));
+    assert.ok(Number.isFinite(end));
+    assert.ok(start < end);
+
+    assert.equal(
+        ed25519PublicPemFingerprint(operatorPem),
+        "44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a"
+    );
+
+    assert.equal(
+        ed25519PublicPemFingerprint(providerPem),
+        pins.providerPublicKeySha256
+    );
+
+    const isolationProfile =
+        deriveForwardCandidateIsolationProfile(before, after);
+
+    const mission = createRemotePlaybookMission(
+        c.originalSource,
+        "vercel-pbos-canary-01",
+        "mb03-stage4-synthetic-20261125",
+        nonce,
+        {
+            missionId: "MB03-MISSION-001",
+            before,
+            after
+        }
+    );
+
+    const cleanup = verifySuccessorWorkerEvidence(
+        worker,
+        nonce,
+        operatorPem,
+        {
+            providerId: pins.providerId,
+            authorityId: pins.providerAuthorityId,
+            publicKey: createPublicKey(providerPem),
+            isolationProfile
+        },
+        mission,
+        start,
+        end,
+        forwardCandidateDigest
+    );
+
+    return {
+        status: "FORWARD_CANDIDATE_WORKER_VERIFIED",
+        cleanup,
+        missionExecutionAuthorized: false,
+        certificationGranted: false
+    };
 }
 
 interface ExecutionOutcome {

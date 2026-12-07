@@ -1,3 +1,32 @@
+import {
+    generateKeyPairSync, sign
+} from "node:crypto";
+
+import {
+    verifyForwardCandidateWorkerEvidence,
+    verifySuccessorWorkerEvidence
+} from "../pbos/tools/mb03-verify-terminal-delivery";
+
+import {
+    evidenceDigest,
+    evidenceJson,
+    evidenceSignatureInput
+} from "../pbos/master-builder/remote-attestation";
+
+import {
+    REMOTE_PROVISION_DOMAIN,
+    REMOTE_RETURN_DOMAIN,
+    REMOTE_DISPOSAL_DOMAIN
+} from "../pbos/master-builder/trusted-remote-worker";
+
+import {
+    hostedApprovalSigningBytes
+} from "../pbos/production-runtime/hosted-signed-mission-approval";
+
+import {
+    createRemotePlaybookMission
+} from "../pbos/master-builder/playbook-remote-mission";
+
 import { readFileSync } from "node:fs";
 import {
     deriveForwardCandidateIsolationProfile
@@ -214,5 +243,209 @@ describe("forward worker isolation policy", () => {
         expect(() =>
             deriveForwardCandidateIsolationProfile(after, before)
         ).toThrow();
+    });
+});
+
+
+describe("forward signed worker evidence", () => {
+    const operator = generateKeyPairSync("ed25519");
+    const provider = generateKeyPairSync("ed25519");
+
+    const operatorPem = operator.publicKey.export({
+        type: "spki", format: "pem"
+    }).toString();
+
+    const providerPem = provider.publicKey.export({
+        type: "spki", format: "pem"
+    }).toString();
+
+    const fixture = "pbos/production-runtime/tests/fixtures/";
+    const before = readFileSync(
+        fixture + "mission-001-reviewed-input.md", "utf8"
+    );
+    const after = readFileSync(
+        fixture + "mission-001-reviewed-output.md", "utf8"
+    );
+
+    const start = Date.parse("2026-01-01T00:00:00Z");
+    const end = start + 50000;
+    const at = (offset: number) =>
+        new Date(start + offset).toISOString();
+
+    const mission = createRemotePlaybookMission(
+        candidate.originalSource,
+        "vercel-pbos-canary-01",
+        "mb03-stage4-synthetic-20261125",
+        nonce,
+        {missionId: "MB03-MISSION-001", before, after}
+    );
+
+    const trust = {
+        providerId: candidate.deployment.providerId,
+        authorityId: candidate.deployment.providerAuthorityId,
+        publicKey: provider.publicKey,
+        isolationProfile:
+            deriveForwardCandidateIsolationProfile(before, after)
+    };
+
+    function attest<T>(domain: string, payload: T) {
+        return {
+            payload,
+            signature: sign(
+                null,
+                evidenceSignatureInput(domain, payload),
+                provider.privateKey
+            ).toString("hex")
+        };
+    }
+
+    function fixtureEvidence():
+        Parameters<typeof verifySuccessorWorkerEvidence>[0] {
+
+        const payload = {
+            schema: "pbos.hosted-terminal-successor.v1" as const,
+            missionId: candidate.missionId,
+            repository: candidate.repository,
+            commit: candidate.originalSource,
+            operatorId: "viveca-walton",
+            scopeDigest: forwardCandidateDigest,
+            issuedAt: at(0),
+            expiresAt: at(90000),
+            nonce
+        };
+
+        const successor = {
+            payload,
+            signatureBase64: sign(
+                null,
+                hostedApprovalSigningBytes(payload),
+                operator.privateKey
+            ).toString("base64")
+        };
+
+        const binding = {
+            authorityId: trust.authorityId,
+            fence: nonce,
+            approvalDigest:
+                evidenceDigest(successor.signatureBase64),
+            mission,
+            deadline: at(80000)
+        };
+
+        const common = {
+            providerId: trust.providerId,
+            bindingDigest: evidenceDigest(evidenceJson(binding)),
+            sandboxId: "offline-forward-fixture"
+        };
+
+        const manifest = [{
+            path: candidate.publication.path,
+            digest: candidate.publication.contentSha256
+        }];
+
+        return {
+            schema: "pbos.mb03.hosted-remote-worker.v1",
+            binding,
+            successor,
+            manifest,
+            provision: attest(REMOTE_PROVISION_DOMAIN, {
+                ...common,
+                isolationProfile: trust.isolationProfile,
+                issuedAt: at(1000),
+                expiresAt: at(70000),
+                credentialExpiresAt: at(60000)
+            }),
+            receipt: attest(REMOTE_RETURN_DOMAIN, {
+                ...common,
+                completedAt: at(20000),
+                outputsDigest: evidenceDigest(evidenceJson(manifest)),
+                status: "SUCCEEDED" as const
+            }),
+            disposal: attest(REMOTE_DISPOSAL_DOMAIN, {
+                ...common,
+                disposedAt: at(30000),
+                status: "STOPPED_AND_REVOKED" as const
+            })
+        };
+    }
+
+    function verifyFixture(
+        worker = fixtureEvidence(),
+        policy = trust
+    ) {
+        return verifySuccessorWorkerEvidence(
+            worker, nonce, operatorPem, policy,
+            mission, start, end, forwardCandidateDigest
+        );
+    }
+
+    it("verifies a complete signed offline worker lifecycle", () => {
+        expect(verifyFixture().status)
+            .toBe("STOPPED_AND_REVOKED");
+    });
+
+    it("rejects forged operator and provider signatures", () => {
+        const w = fixtureEvidence();
+
+        expect(() => verifyFixture({
+            ...w,
+            successor: {
+                ...w.successor,
+                signatureBase64: Buffer.alloc(64).toString("base64")
+            }
+        })).toThrow();
+
+        expect(() => verifyFixture({
+            ...w,
+            provision: {
+                ...w.provision, signature: "0".repeat(128)
+            }
+        })).toThrow();
+    });
+
+    it("rejects a different worker isolation profile", () => {
+        expect(() => verifyFixture(fixtureEvidence(), {
+            ...trust, isolationProfile: "0".repeat(64)
+        })).toThrow();
+    });
+
+    it("rejects a modified output manifest", () => {
+        const w = fixtureEvidence();
+
+        expect(() => verifyFixture({
+            ...w,
+            manifest: [{
+                path: candidate.publication.path,
+                digest: "0".repeat(64)
+            }]
+        })).toThrow();
+    });
+
+    it("rejects invalid or missing shutdown evidence", () => {
+        const w = fixtureEvidence();
+
+        expect(() => verifyFixture({
+            ...w,
+            disposal: {
+                ...w.disposal, signature: "0".repeat(128)
+            }
+        })).toThrow();
+    });
+
+    it("rejects a different signed decision digest", () => {
+        const w = fixtureEvidence();
+
+        expect(() => verifySuccessorWorkerEvidence(
+            w, nonce, operatorPem, trust, mission,
+            start, end, "0".repeat(64)
+        )).toThrow();
+    });
+
+    it("never accepts fixture keys as registered custody keys", () => {
+        expect(() => verifyForwardCandidateWorkerEvidence(
+            fixtureEvidence(), nonce,
+            operatorPem, providerPem,
+            before, after, start, end
+        )).toThrow();
     });
 });
