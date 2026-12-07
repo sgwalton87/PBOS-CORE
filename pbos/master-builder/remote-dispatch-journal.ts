@@ -1,6 +1,7 @@
 import { evidenceDigest, evidenceJson } from "./remote-attestation";
 import type { RemoteWorkerBinding } from "./trusted-remote-worker";
 import { isPlaybookRehearsalScope } from "./playbook-remote-mission";
+import { expectedForwardClaim, assertForwardExecutionAuthorized } from "../production-runtime/mission-forward-claim";
 import storagePolicy from "../genesis-state/mb03-storage-routes.json";
 
 type AccessToken = (signal: AbortSignal) => Promise<string>;
@@ -129,6 +130,19 @@ export class GcsRemoteDispatchJournal {
         if (this.bucket !== "pbos-genesis-staging-mb03-dispatch-journal") throw Error("SUCCESSOR_JOURNAL_BUCKET");
         const name = this.reservationName("sgwalton87/playbook-platform", "MB03-MISSION-001") + ".successor-2";
         const response = await this.createOnly(name, evidence, signal);
+        if (response.status !== 200) {
+            await response.body?.cancel();
+            throw Error(response.status === 412 ? "SUCCESSOR_ALREADY_RESERVED" : "SUCCESSOR_CLAIM_UNCONFIRMED");
+        }
+        return this.confirmedGeneration(await response.json(), name, "SUCCESSOR_CLAIM_UNCONFIRMED");
+    }
+
+    /** No workflow entrypoint until a forward decision receives separate execution approval. */
+    async claimMission001Forward(nonce: string, signal: AbortSignal): Promise<string> {
+        assertForwardExecutionAuthorized();
+        if (this.bucket !== "pbos-genesis-staging-mb03-dispatch-journal") throw Error("SUCCESSOR_JOURNAL_BUCKET");
+        const name = this.reservationName("sgwalton87/playbook-platform", "MB03-MISSION-001") + ".successor-3";
+        const response = await this.createOnly(name, expectedForwardClaim(nonce), signal);
         if (response.status !== 200) {
             await response.body?.cancel();
             throw Error(response.status === 412 ? "SUCCESSOR_ALREADY_RESERVED" : "SUCCESSOR_CLAIM_UNCONFIRMED");

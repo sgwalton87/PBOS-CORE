@@ -1,7 +1,7 @@
 // Read-only independent read-back. Run from the reviewed Core checkout with the verifier's own gcloud/gh identity.
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { createPublicKey, type KeyObject } from "node:crypto";
+import { createHash, createPublicKey, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import historical from "../../infra/mb03/mission-001-terminal-review.json";
@@ -15,6 +15,12 @@ import { vercelIsolationProfile } from "../master-builder/vercel-remote-provider
 import { createRemotePlaybookMission } from "../master-builder/playbook-remote-mission";
 import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "../production-runtime/hosted-signed-mission-approval";
 import { isFreshTerminalNonce, isNewTerminalExecution, policyDigest, successorLineage } from "../production-runtime/terminal-successor-admission";
+
+import forwardCandidate from "../../infra/mb03/mission-001-forward-candidate.json";
+import {
+    forwardCandidateDigest,
+    verifyForwardClaimReadback
+} from "../production-runtime/mission-forward-claim";
 
 const d = reviewed.decision;
 interface WorkerEvidence {
@@ -102,6 +108,114 @@ export function verifyTerminalClaims(generation: string, result: ClaimReceipt, r
             nonce: result.nonce, decisionSha256: expectedDigest});
     }
     return expectedDigest;
+}
+
+// Engineering-only verification. This is not live delivery
+// certification and grants no authority to execute.
+export function verifyForwardCandidateDeliveryClaims(
+    observation: unknown,
+    receipt: unknown,
+    nonce: string,
+    claimGeneration: string,
+    readObject: (uri: string) => unknown
+) {
+    const c = forwardCandidate;
+
+    assert.equal(c.executionAuthorized, false);
+    assert.equal(c.missionId, d.missionId);
+    assert.equal(c.repository, d.repository);
+    assert.equal(c.originalSource, d.originalSource);
+    assert.equal(c.originalGeneration, d.reservationGeneration);
+    assert.equal(c.parentGeneration, d.predecessorGeneration);
+
+    assert.deepEqual(c.publication, {
+        branch: d.branch,
+        path: d.path,
+        candidatePublicationBase: d.candidatePublicationBase,
+        expectedHeadTree: d.expectedHeadTree,
+        contentSha256: d.contentSha256
+    });
+
+    assert.equal(
+        evidenceDigest(evidenceJson(c)),
+        forwardCandidateDigest
+    );
+
+    assert.deepEqual(observation, {
+        deployment: c.deployment,
+        publication: c.publication,
+        originalSource: c.originalSource,
+        missionIsolationProfile: c.missionIsolationProfile,
+        executionCount: c.baselineCount,
+        latestExecution: c.latestExecution,
+        executionAuthorized: false
+    });
+
+    assert.deepEqual(receipt, {
+        schema: "pbos.mb03.forward-candidate-receipt.v1",
+        decisionSha256: forwardCandidateDigest,
+        originalGeneration: c.originalGeneration,
+        predecessorGeneration: c.parentGeneration,
+        parentGeneration: c.spentGeneration,
+        claimGeneration,
+        nonce
+    });
+
+    verifyForwardClaimReadback(
+        nonce, claimGeneration, readObject
+    );
+
+    return {
+        status: "FORWARD_CANDIDATE_CLAIMS_VERIFIED",
+        decisionSha256: forwardCandidateDigest,
+        missionExecutionAuthorized: false,
+        certificationGranted: false
+    };
+}
+
+// Reconstruct the forward worker policy from exact
+// reviewed file contents. No worker execution or cloud write.
+export function deriveForwardCandidateIsolationProfile(
+    before: string,
+    after: string
+): string {
+    const c = forwardCandidate;
+    const pins = c.deployment;
+
+    assert.equal(c.executionAuthorized, false);
+    assert.equal(c.originalSource, d.originalSource);
+    assert.equal(pins.playbookSource, c.originalSource);
+    assert.equal(c.publication.path, d.path);
+    assert.equal(c.publication.contentSha256, d.contentSha256);
+
+    const bytes = Buffer.from(before, "utf8");
+    const blob = createHash("sha1")
+        .update("blob " + bytes.length)
+        .update(Buffer.from([0]))
+        .update(bytes)
+        .digest("hex");
+
+    assert.equal(blob, d.beforeBlob);
+    assert.equal(evidenceDigest(after), c.publication.contentSha256);
+
+    const target = {
+        missionId: "MB03-MISSION-001" as const,
+        before,
+        after
+    };
+
+    const profile = vercelIsolationProfile({
+        image: pins.workerImage,
+        sourceSha: c.originalSource,
+        teamId: pins.sandboxTeam,
+        projectId: pins.sandboxProject,
+        codexBinaryDigest: pins.codexBinary,
+        model: pins.model,
+        playbook: target
+    }, pins.modelOrigin);
+
+    assert.equal(profile, c.missionIsolationProfile);
+    return profile;
 }
 
 interface ExecutionOutcome {

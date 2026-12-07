@@ -1,0 +1,50 @@
+// Offline proposal and independent claim-body validation. Live admission must also
+// bind a separately approved decision, signature, owner nonce and current readbacks.
+import { strict as assert } from "node:assert";
+import candidate from "../../infra/mb03/mission-001-forward-candidate.json";
+import predecessor from "../../infra/mb03/mission-001-continuation-review.json";
+import { evidenceDigest, evidenceJson } from "../master-builder/remote-attestation";
+import { interruptedPlan } from "./hosted-plan-ready-inspection";
+
+export const forwardCandidateDigest = evidenceDigest(evidenceJson(candidate));
+
+// Engineering candidate only. Live admission requires
+// a separately reviewed and implemented authorization path.
+export function assertForwardExecutionAuthorized(): void {
+    throw Error("FORWARD_EXECUTION_NOT_AUTHORIZED");
+}
+
+export function expectedForwardClaim(nonce: string) {
+    assert.match(nonce, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    assert.ok(![candidate.spentNonce, predecessor.decision.predecessorNonce, interruptedPlan.nonce].includes(nonce));
+    return {
+        schema: "pbos.mb03.forward-claim.v1",
+        decisionSha256: forwardCandidateDigest,
+        originalGeneration: candidate.originalGeneration,
+        predecessorGeneration: candidate.parentGeneration,
+        parentGeneration: candidate.spentGeneration,
+        nonce
+    };
+}
+
+export function verifyForwardClaimReadback(nonce: string, generation: string,
+    read: (uri: string) => unknown) {
+    const expected = expectedForwardClaim(nonce);
+    assert.match(generation, /^[1-9][0-9]*$/);
+    assert.ok(![
+        candidate.originalGeneration,
+        candidate.parentGeneration,
+        candidate.spentGeneration
+    ].includes(generation));
+    const decision = predecessor.decision;
+    const uri = decision.reservation;
+    assert.deepEqual(read(uri + "#" + candidate.originalGeneration),
+        {sourceSha: candidate.originalSource, bindingDigest: decision.reservationBinding});
+    assert.deepEqual(read(decision.predecessorReservation + "#" + candidate.parentGeneration),
+        {decisionSha256: decision.predecessorDecisionSha256, nonce: decision.predecessorNonce,
+            parentGeneration: candidate.originalGeneration});
+    assert.deepEqual(read(uri + ".successor-2#" + candidate.spentGeneration),
+        {decisionSha256: predecessor.decisionSha256, originalGeneration: candidate.originalGeneration,
+            parentGeneration: candidate.parentGeneration, nonce: candidate.spentNonce});
+    assert.deepEqual(read(uri + ".successor-3#" + generation), expected);
+}
