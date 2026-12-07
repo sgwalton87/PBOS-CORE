@@ -14,12 +14,16 @@ export function assertForwardExecutionAuthorized(): void {
     throw Error("FORWARD_EXECUTION_NOT_AUTHORIZED");
 }
 
-export function expectedForwardClaim(nonce: string) {
+export function expectedForwardClaim(
+    nonce: string,
+    decisionSha256: string = forwardCandidateDigest
+) {
+    assert.match(decisionSha256, /^[a-f0-9]{64}$/);
     assert.match(nonce, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     assert.ok(![candidate.spentNonce, predecessor.decision.predecessorNonce, interruptedPlan.nonce].includes(nonce));
     return {
         schema: "pbos.mb03.forward-claim.v1",
-        decisionSha256: forwardCandidateDigest,
+        decisionSha256,
         originalGeneration: candidate.originalGeneration,
         predecessorGeneration: candidate.parentGeneration,
         parentGeneration: candidate.spentGeneration,
@@ -28,8 +32,9 @@ export function expectedForwardClaim(nonce: string) {
 }
 
 export function verifyForwardClaimReadback(nonce: string, generation: string,
-    read: (uri: string) => unknown) {
-    const expected = expectedForwardClaim(nonce);
+    read: (uri: string) => unknown,
+    decisionSha256: string = forwardCandidateDigest) {
+    const expected = expectedForwardClaim(nonce, decisionSha256);
     assert.match(generation, /^[1-9][0-9]*$/);
     assert.ok(![
         candidate.originalGeneration,
