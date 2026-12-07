@@ -1,3 +1,13 @@
+
+import {
+    verifyForwardContinuationApproval,
+    type SignedForwardContinuationApproval
+} from "./hosted-signed-mission-approval";
+import { successorLineage }
+    from "./terminal-successor-admission";
+import { assertForwardCustodianKey }
+    from "./mission-forward-claim";
+
 /**
  * External deployment decision construction.
  * No embedded future image digest, signature issuance,
@@ -134,4 +144,101 @@ export function constructForwardDeploymentDecision(
         decisionSha256: evidenceDigest(evidenceJson(decision)),
         status: "READY_FOR_INDEPENDENT_DECISION_REVIEW"
     };
+}
+
+/**
+ * Validate an external decision against independently
+ * observed inputs and its expected reviewed digest.
+ * This does not grant execution authority.
+ */
+export function verifyForwardDeploymentDecision(
+    supplied: ReturnType<
+        typeof constructForwardDeploymentDecision
+    >,
+    observed: ForwardDecisionInputs,
+    reviewedDigest: string
+): void {
+    assert.match(reviewedDigest, /^[a-f0-9]{64}$/);
+
+    const expected =
+        constructForwardDeploymentDecision(observed);
+
+    assert.equal(
+        supplied.decisionSha256,
+        reviewedDigest,
+        "FORWARD_REVIEW_DIGEST_MISMATCH"
+    );
+
+    assert.equal(
+        evidenceDigest(evidenceJson(supplied.decision)),
+        reviewedDigest,
+        "FORWARD_DECISION_INTEGRITY_FAILURE"
+    );
+
+    assert.equal(
+        expected.decisionSha256,
+        reviewedDigest,
+        "FORWARD_OBSERVED_DECISION_MISMATCH"
+    );
+
+    assert.deepEqual(supplied.decision, expected.decision);
+
+    assert.equal(
+        supplied.decision.executionAuthorized,
+        false
+    );
+}
+
+/**
+ * Cryptographic verification of an external forward decision.
+ * Verification alone does not authorize execution.
+ */
+export function verifyAuthenticatedForwardDecision(input: {
+    supplied: ReturnType<
+        typeof constructForwardDeploymentDecision
+    >;
+    observed: ForwardDecisionInputs;
+    approval: SignedForwardContinuationApproval;
+    registeredPublicKey: string;
+    ownerConfirmedNonce: string;
+    now: Date;
+}): void {
+    const supplied = structuredClone(input.supplied);
+    const approval = structuredClone(input.approval);
+
+    assertForwardCustodianKey(input.registeredPublicKey);
+
+    verifyForwardDeploymentDecision(
+        supplied,
+        input.observed,
+        approval.payload.scopeDigest
+    );
+
+    assert.equal(
+        supplied.decision.nonce,
+        input.ownerConfirmedNonce,
+        "FORWARD_OWNER_NONCE_MISMATCH"
+    );
+
+    assert.equal(
+        approval.payload.nonce,
+        supplied.decision.nonce,
+        "FORWARD_SIGNATURE_NONCE_MISMATCH"
+    );
+
+    assert.ok(
+        verifyForwardContinuationApproval(
+            approval,
+            successorLineage,
+            input.registeredPublicKey,
+            input.now,
+            supplied.decisionSha256
+        ),
+        "FORWARD_SIGNATURE_REJECTED"
+    );
+
+    assert.equal(
+        supplied.decision.executionAuthorized,
+        false
+    );
 }

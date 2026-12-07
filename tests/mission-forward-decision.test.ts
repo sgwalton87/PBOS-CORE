@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import candidate from "../infra/mb03/mission-001-forward-candidate.json";
 import {
     constructForwardDeploymentDecision,
+    verifyForwardDeploymentDecision,
     type ForwardDecisionInputs
 } from "../pbos/production-runtime/mission-forward-decision";
 import {
@@ -119,5 +120,77 @@ describe("external forward deployment decision", () => {
 
         expect(first.decisionSha256)
             .not.toBe(second.decisionSha256);
+    });
+});
+
+
+describe("external decision integrity", () => {
+    it("accepts an exact reviewed decision", () => {
+        const input = fixture();
+        const supplied =
+            constructForwardDeploymentDecision(input);
+
+        expect(() => verifyForwardDeploymentDecision(
+            supplied, input, supplied.decisionSha256
+        )).not.toThrow();
+    });
+
+    it("rejects a substituted reviewed digest", () => {
+        const input = fixture();
+        const supplied =
+            constructForwardDeploymentDecision(input);
+
+        expect(() => verifyForwardDeploymentDecision(
+            supplied, input, "0".repeat(64)
+        )).toThrow("FORWARD_REVIEW_DIGEST_MISMATCH");
+    });
+
+    it("rejects a tampered decision body", () => {
+        const input = fixture();
+        const supplied =
+            constructForwardDeploymentDecision(input);
+
+        supplied.decision.coreCommit = "f".repeat(40);
+
+        expect(() => verifyForwardDeploymentDecision(
+            supplied, input, supplied.decisionSha256
+        )).toThrow("FORWARD_DECISION_INTEGRITY_FAILURE");
+    });
+
+    it("rejects independently observed deployment drift", () => {
+        const input = fixture();
+        const supplied =
+            constructForwardDeploymentDecision(input);
+
+        input.deployment.jobGeneration = "51";
+        input.observedDeployment.jobGeneration = "51";
+
+        expect(() => verifyForwardDeploymentDecision(
+            supplied, input, supplied.decisionSha256
+        )).toThrow("FORWARD_OBSERVED_DECISION_MISMATCH");
+    });
+
+    it("rejects substituted rehearsal evidence", () => {
+        const input = fixture();
+        const supplied =
+            constructForwardDeploymentDecision(input);
+
+        input.rehearsalReceiptSha256 = "f".repeat(64);
+
+        expect(() => verifyForwardDeploymentDecision(
+            supplied, input, supplied.decisionSha256
+        )).toThrow("FORWARD_OBSERVED_DECISION_MISMATCH");
+    });
+
+    it("rejects unauthorized execution flag changes", () => {
+        const input = fixture();
+        const supplied =
+            constructForwardDeploymentDecision(input);
+
+        supplied.decision.executionAuthorized = true;
+
+        expect(() => verifyForwardDeploymentDecision(
+            supplied, input, supplied.decisionSha256
+        )).toThrow();
     });
 });
