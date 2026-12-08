@@ -60,9 +60,16 @@ function literal(container: Json, name: string): string {
     assert.ok(typeof entry.value === "string" && entry.value && entry.value === entry.value.trim(), "FORWARD_ENV:" + name);
     return entry.value;
 }
+function forwardArgs(value: unknown): string[] {
+    assert.ok(Array.isArray(value) && value.length >= 2 && value.every((arg: unknown) => typeof arg === "string" && arg) &&
+        ["--recover-plan-ready", "--forward-continuation"].includes(value.at(-1)), "FORWARD_CONTROLLER_MODE");
+    // Match writer_handoff.recovery_controller_args. The effective execution
+    // mode may be overridden while the stored Job.spec remains independently pinned.
+    return [...value.slice(0, -1), "--forward-continuation"];
+}
 // Match rehearsal_gate.digest's Python ensure_ascii=True serialization.
 function digest(value: unknown): string {
-    return evidenceDigest(evidenceJson(value).replace(/[\u0080-\uffff]/g,
+    return evidenceDigest(evidenceJson(value).replace(/[\u007f-\uffff]/g,
         character => "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0")));
 }
 function resource(value: unknown, kind: string, name: string, ready = true): Json {
@@ -146,7 +153,7 @@ export function deriveForwardHostDeployment(jobValue: unknown, serviceValue: unk
     const task = job.spec.template.spec.template.spec;
     const container = one<Json>(task.containers, "FORWARD_CONTROLLER_CONTAINER");
     assert.ok(Array.isArray(container.command) && container.command.length > 0 && container.command.every((x: unknown) => typeof x === "string" && x), "FORWARD_CONTROLLER_COMMAND");
-    assert.ok(Array.isArray(container.args) && container.args.length >= 2 && container.args.every((x: unknown) => typeof x === "string" && x) && container.args.at(-1) === "--forward-continuation", "FORWARD_CONTROLLER_MODE");
+    const args = forwardArgs(container.args);
     assert.match(container.image, IMAGE_RE, "FORWARD_CONTROLLER_IMAGE");
     const broker = revision.spec;
     const brokerContainer = one<Json>(broker.containers, "FORWARD_BROKER_CONTAINER");
@@ -187,8 +194,8 @@ export function deriveForwardHostDeployment(jobValue: unknown, serviceValue: unk
     assert.ok(mode === "manual" ? manualCount === "1" : [serviceMax, revisionMax].includes("1"), "FORWARD_BROKER_SINGLE_INSTANCE");
     return {
         ...pins, storageBindings: storage(task, container),
-        controllerEntrypoint: digest({command: container.command, args: container.args}),
-        rehearsalControllerEntrypoint: digest({command: container.command, args: [...container.args.slice(0, -1), "--disposable-rehearsal"]}),
+        controllerEntrypoint: digest({command: container.command, args}),
+        rehearsalControllerEntrypoint: digest({command: container.command, args: [...args.slice(0, -1), "--disposable-rehearsal"]}),
         controllerImage: container.image, controllerIdentity: task.serviceAccountName,
         brokerIdentity: broker.serviceAccountName, upstreamVersion, brokerAdminVersion,
         jobUid: job.metadata.uid, jobGeneration: positive(job.metadata.generation),
@@ -201,7 +208,7 @@ export function deriveForwardHostDeployment(jobValue: unknown, serviceValue: unk
 
 /** The active controller consumes one execution. Prove that it is the sole new
  * execution before reconstructing the independently observed predecessor state. */
-export function deriveForwardPredecessorHistory(job: Json, listing: Json, current: Json, executionName: string, ownerNonce: string) {
+export function deriveForwardPredecessorHistory(job: Json, listing: Json, current: Json, executionName: string, ownerNonce: string, controllerManifest?: Uint8Array) {
     assert.match(executionName, /^pbos-mb03-playbook-codex-[a-z0-9]+$/, "FORWARD_EXECUTION_IDENTITY");
     assert.notEqual(executionName, candidate.latestExecution, "FORWARD_EXECUTION_IDENTITY");
     assert.equal(job.status.executionCount, candidate.baselineCount + 1, "FORWARD_EXECUTION_COUNT");
@@ -237,23 +244,28 @@ export function deriveForwardPredecessorHistory(job: Json, listing: Json, curren
     assert.ok(!current.status.completionTime && ["failedCount", "cancelledCount", "retriedCount", "succeededCount"].every(key => !current.status[key]), "FORWARD_EXECUTION_NOT_ACTIVE");
     const actual = one<Json>(task.containers, "FORWARD_EXECUTION_CONTAINER");
     const expected = one<Json>(job.spec.template.spec.template.spec.containers, "FORWARD_CONTROLLER_CONTAINER");
-    // A platform-resolved child image needs a separately proved index mapping;
-    // until one is supplied, differing image identities fail closed.
-    assert.equal(actual.image, expected.image, "FORWARD_EXECUTION_IMAGE");
+    // Cloud Run may retain the pinned index reference or report its platform
+    // manifest. A supplied publication proof is validated in both cases.
+    const executionImage = resolveForwardControllerExecutionImage(expected.image, controllerManifest);
+    assert.ok(actual.image === expected.image || actual.image === executionImage, "FORWARD_EXECUTION_IMAGE");
     same(actual.command, expected.command, "FORWARD_EXECUTION_COMMAND");
-    same(actual.args, expected.args, "FORWARD_EXECUTION_ARGUMENTS");
+    same(actual.args, forwardArgs(expected.args), "FORWARD_EXECUTION_ARGUMENTS");
     assert.equal(task.serviceAccountName, job.spec.template.spec.template.spec.serviceAccountName, "FORWARD_EXECUTION_SERVICE_ACCOUNT");
     for (const name of Object.values(ENV_PINS)) assert.equal(literal(actual, name), literal(expected, name), "FORWARD_EXECUTION_ENV");
     assert.equal(literal(actual, "PBOS_SUCCESSOR_OWNER_NONCE"), ownerNonce, "FORWARD_EXECUTION_NONCE");
     const ephemeral = new Set(["PBOS_RECOVERY_APPROVAL_JSON", "PBOS_SUCCESSOR_OWNER_NONCE", "PBOS_GITHUB_APP_WRITER_GRANT_JSON"]);
-    const projectTask = (value: Json) => {
+    const projectTask = (value: Json, planned = false) => {
         const projected = structuredClone(value);
         const primary = one<Json>(projected.containers, "FORWARD_EXECUTION_CONTAINER");
+        if (planned) {
+            primary.args = forwardArgs(primary.args);
+            primary.image = actual.image;
+        }
         assert.equal(new Set(primary.env.map((entry: Json) => entry.name)).size, primary.env.length, "FORWARD_EXECUTION_DUPLICATE_ENV");
         primary.env = primary.env.filter((entry: Json) => !ephemeral.has(entry.name)).sort((a: Json, b: Json) => a.name.localeCompare(b.name));
         return projected;
     };
-    same(projectTask(task), projectTask(job.spec.template.spec.template.spec), "FORWARD_EXECUTION_TASK_DRIFT");
+    same(projectTask(task), projectTask(job.spec.template.spec.template.spec, true), "FORWARD_EXECUTION_TASK_DRIFT");
     const runtime = (meta: Json) => Object.fromEntries(["run.googleapis.com/execution-environment", "run.googleapis.com/vpc-access-connector", "run.googleapis.com/vpc-access-egress", "run.googleapis.com/network-interfaces"]
         .filter(key => key in (meta.annotations ?? {})).map(key => [key, meta.annotations[key]]));
     same(runtime(current.metadata), runtime(job.spec.template.metadata), "FORWARD_EXECUTION_NETWORK_DRIFT");
@@ -375,42 +387,93 @@ async function bytes(response: Response, maximum: number, signal: AbortSignal): 
     } finally { await reader.cancel(); }
 }
 
-/** Parse one bounded artifact member in memory; never extract paths to disk. */
-export function readForwardImageArtifact(zip: Buffer): string {
+/** Match the existing Python execution_image_from_index proof: the published
+ * root digest authenticates the original index bytes and its unique Linux/amd64
+ * image descriptor. A direct manifest continues to use the root digest itself.
+ */
+export function resolveForwardControllerExecutionImage(image: string, raw?: Uint8Array): string {
+    assert.match(image, IMAGE_RE, "FORWARD_CONTROLLER_IMAGE");
+    if (raw === undefined) return image;
+    assert.ok(raw.byteLength > 0 && raw.byteLength <= MAX_ARTIFACT, "FORWARD_CONTROLLER_MANIFEST_SIZE");
+    const bytes = Buffer.from(raw);
+    assert.equal(image.slice(image.lastIndexOf("@") + 1), "sha256:" + evidenceDigest(bytes), "FORWARD_CONTROLLER_MANIFEST_DIGEST");
+    const manifest = record(JSON.parse(bytes.toString("utf8")), "FORWARD_CONTROLLER_MANIFEST");
+    assert.equal(manifest.schemaVersion, 2, "FORWARD_CONTROLLER_MANIFEST_VERSION");
+    if (manifest.mediaType === "application/vnd.oci.image.index.v1+json") {
+        assert.ok(Array.isArray(manifest.manifests), "FORWARD_CONTROLLER_MANIFEST_CHILDREN");
+        const child = one<Json>(manifest.manifests.filter((entry: Json) =>
+            entry?.platform?.os === "linux" && entry?.platform?.architecture === "amd64"), "FORWARD_CONTROLLER_AMD64_CHILD");
+        assert.equal(child.mediaType, "application/vnd.oci.image.manifest.v1+json", "FORWARD_CONTROLLER_CHILD_TYPE");
+        assert.match(child.digest, /^sha256:[a-f0-9]{64}$/, "FORWARD_CONTROLLER_CHILD_DIGEST");
+        return image.slice(0, image.lastIndexOf("@") + 1) + child.digest;
+    }
+    assert.ok(["application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"].includes(manifest.mediaType) &&
+        !Object.hasOwn(manifest, "manifests"), "FORWARD_CONTROLLER_MANIFEST_TYPE");
+    return image;
+}
+
+/** Parse the existing readiness artifact in memory; never extract paths to disk.
+ * Older artifacts contain only the YAML. New publications additionally preserve
+ * the raw registry manifest/index needed to verify Cloud Run's resolved image.
+ */
+export function readForwardImagePublication(zip: Buffer): {image: string; controllerManifest?: Buffer} {
     assert.ok(zip.length >= 22 && zip.length <= MAX_ARTIFACT, "FORWARD_IMAGE_ARTIFACT_SIZE");
     const end = zip.length - 22;
     assert.equal(zip.readUInt32LE(end), 0x06054b50, "FORWARD_IMAGE_ARTIFACT_ZIP");
     assert.equal(zip.readUInt16LE(end + 4), 0, "FORWARD_IMAGE_ARTIFACT_DISK");
     assert.equal(zip.readUInt16LE(end + 6), 0, "FORWARD_IMAGE_ARTIFACT_DISK");
-    assert.equal(zip.readUInt16LE(end + 8), 1, "FORWARD_IMAGE_ARTIFACT_MEMBERS");
-    assert.equal(zip.readUInt16LE(end + 10), 1, "FORWARD_IMAGE_ARTIFACT_MEMBERS");
+    const count = zip.readUInt16LE(end + 10);
+    assert.ok(count === 1 || count === 2, "FORWARD_IMAGE_ARTIFACT_MEMBERS");
+    assert.equal(zip.readUInt16LE(end + 8), count, "FORWARD_IMAGE_ARTIFACT_MEMBERS");
     assert.equal(zip.readUInt16LE(end + 20), 0, "FORWARD_IMAGE_ARTIFACT_COMMENT");
     const centralSize = zip.readUInt32LE(end + 12), central = zip.readUInt32LE(end + 16);
     assert.ok(central + centralSize === end && central + 46 <= end, "FORWARD_IMAGE_ARTIFACT_DIRECTORY");
-    assert.equal(zip.readUInt32LE(central), 0x02014b50, "FORWARD_IMAGE_ARTIFACT_DIRECTORY");
-    const flags = zip.readUInt16LE(central + 8), method = zip.readUInt16LE(central + 10);
-    const compressed = zip.readUInt32LE(central + 20), uncompressed = zip.readUInt32LE(central + 24);
-    const nameLength = zip.readUInt16LE(central + 28), extraLength = zip.readUInt16LE(central + 30), commentLength = zip.readUInt16LE(central + 32);
-    assert.ok(!(flags & 1) && [0, 8].includes(method) && uncompressed > 0 && uncompressed < MAX_ARTIFACT, "FORWARD_IMAGE_ARTIFACT_ENCODING");
-    assert.equal(46 + nameLength + extraLength + commentLength, centralSize, "FORWARD_IMAGE_ARTIFACT_DIRECTORY");
-    assert.equal(zip.subarray(central + 46, central + 46 + nameLength).toString("utf8"), "mb03-readiness-pinned.yaml", "FORWARD_IMAGE_ARTIFACT_NAME");
-    const local = zip.readUInt32LE(central + 42);
-    assert.ok(local + 30 < central, "FORWARD_IMAGE_ARTIFACT_OFFSET");
-    assert.equal(zip.readUInt32LE(local), 0x04034b50, "FORWARD_IMAGE_ARTIFACT_HEADER");
-    assert.equal(zip.readUInt16LE(local + 6), flags, "FORWARD_IMAGE_ARTIFACT_HEADER");
-    assert.equal(zip.readUInt16LE(local + 8), method, "FORWARD_IMAGE_ARTIFACT_HEADER");
-    const localName = zip.readUInt16LE(local + 26), localExtra = zip.readUInt16LE(local + 28);
-    assert.equal(localName, nameLength, "FORWARD_IMAGE_ARTIFACT_HEADER");
-    assert.equal(zip.subarray(local + 30, local + 30 + localName).toString("utf8"), "mb03-readiness-pinned.yaml", "FORWARD_IMAGE_ARTIFACT_NAME");
-    const start = local + 30 + localName + localExtra;
-    assert.ok(start + compressed <= central, "FORWARD_IMAGE_ARTIFACT_DATA");
-    const content = method === 8 ? inflateRawSync(zip.subarray(start, start + compressed), {maxOutputLength: MAX_ARTIFACT}) : zip.subarray(start, start + compressed);
-    assert.equal(content.length, uncompressed, "FORWARD_IMAGE_ARTIFACT_SIZE");
-    const images = content.toString("utf8").split(/\r?\n/).filter(line => /^\s*image\s*:/.test(line));
+    const members = new Map<string, Buffer>();
+    const ranges: [number, number][] = [];
+    let offset = central, totalSize = 0;
+    for (let index = 0; index < count; index++) {
+        assert.ok(offset + 46 <= end, "FORWARD_IMAGE_ARTIFACT_DIRECTORY");
+        assert.equal(zip.readUInt32LE(offset), 0x02014b50, "FORWARD_IMAGE_ARTIFACT_DIRECTORY");
+        const flags = zip.readUInt16LE(offset + 8), method = zip.readUInt16LE(offset + 10);
+        const compressed = zip.readUInt32LE(offset + 20), uncompressed = zip.readUInt32LE(offset + 24);
+        const nameLength = zip.readUInt16LE(offset + 28), extraLength = zip.readUInt16LE(offset + 30), commentLength = zip.readUInt16LE(offset + 32);
+        assert.ok(!(flags & 1) && [0, 8].includes(method) && uncompressed > 0 && uncompressed < MAX_ARTIFACT, "FORWARD_IMAGE_ARTIFACT_ENCODING");
+        const next = offset + 46 + nameLength + extraLength + commentLength;
+        assert.ok(next <= end, "FORWARD_IMAGE_ARTIFACT_DIRECTORY");
+        const name = zip.subarray(offset + 46, offset + 46 + nameLength).toString("utf8");
+        assert.ok(["mb03-readiness-pinned.yaml", "mb03-controller-manifest.json"].includes(name) && !members.has(name), "FORWARD_IMAGE_ARTIFACT_NAME");
+        const local = zip.readUInt32LE(offset + 42);
+        assert.ok(local + 30 < central, "FORWARD_IMAGE_ARTIFACT_OFFSET");
+        assert.equal(zip.readUInt32LE(local), 0x04034b50, "FORWARD_IMAGE_ARTIFACT_HEADER");
+        assert.equal(zip.readUInt16LE(local + 6), flags, "FORWARD_IMAGE_ARTIFACT_HEADER");
+        assert.equal(zip.readUInt16LE(local + 8), method, "FORWARD_IMAGE_ARTIFACT_HEADER");
+        const localName = zip.readUInt16LE(local + 26), localExtra = zip.readUInt16LE(local + 28);
+        assert.equal(localName, nameLength, "FORWARD_IMAGE_ARTIFACT_HEADER");
+        assert.equal(zip.subarray(local + 30, local + 30 + localName).toString("utf8"), name, "FORWARD_IMAGE_ARTIFACT_NAME");
+        const start = local + 30 + localName + localExtra;
+        assert.ok(start + compressed <= central && ranges.every(([left, right]) => start + compressed <= left || local >= right), "FORWARD_IMAGE_ARTIFACT_DATA");
+        ranges.push([local, start + compressed]);
+        totalSize += uncompressed;
+        assert.ok(totalSize <= MAX_ARTIFACT, "FORWARD_IMAGE_ARTIFACT_SIZE");
+        const content = method === 8 ? inflateRawSync(zip.subarray(start, start + compressed), {maxOutputLength: MAX_ARTIFACT}) : zip.subarray(start, start + compressed);
+        assert.equal(content.length, uncompressed, "FORWARD_IMAGE_ARTIFACT_SIZE");
+        members.set(name, content);
+        offset = next;
+    }
+    assert.equal(offset, end, "FORWARD_IMAGE_ARTIFACT_DIRECTORY");
+    assert.ok(members.has("mb03-readiness-pinned.yaml"), "FORWARD_IMAGE_ARTIFACT_NAME");
+    const images = members.get("mb03-readiness-pinned.yaml")!.toString("utf8").split(/\r?\n/).filter(line => /^\s*image\s*:/.test(line));
     const line = one(images, "FORWARD_IMAGE_ARTIFACT_IMAGE");
     const image = /^\s*image: (\S+)\s*$/.exec(line)?.[1];
     assert.ok(image && IMAGE_RE.test(image), "FORWARD_IMAGE_ARTIFACT_IMAGE");
-    return image;
+    const controllerManifest = members.get("mb03-controller-manifest.json");
+    if (controllerManifest) resolveForwardControllerExecutionImage(image, controllerManifest);
+    return {image, ...(controllerManifest ? {controllerManifest} : {})};
+}
+
+/** Compatibility accessor for callers which need only the published root image. */
+export function readForwardImageArtifact(zip: Buffer): string {
+    return readForwardImagePublication(zip).image;
 }
 
 export interface ForwardHostObservationOptions {
@@ -509,7 +572,7 @@ export async function observeForwardHost(options: ForwardHostObservationOptions)
     assert.equal(body.status, 200, "FORWARD_IMAGE_ARTIFACT_DOWNLOAD");
     const archive = await bytes(body, MAX_ARTIFACT, signal);
     assert.equal("sha256:" + evidenceDigest(archive), artifact.digest, "FORWARD_IMAGE_ARTIFACT_INTEGRITY");
-    const image = readForwardImageArtifact(archive);
+    const {image, controllerManifest} = readForwardImagePublication(archive);
     assert.ok(image.startsWith(IMAGE), "FORWARD_IMAGE_ARTIFACT_IMAGE");
 
     await verifySourcePolicies(receipt, run.head_sha, get);
@@ -529,7 +592,7 @@ export async function observeForwardHost(options: ForwardHostObservationOptions)
     assert.equal(receipt.observedContract.controllerEntrypoint, deployment.rehearsalControllerEntrypoint, "FORWARD_REHEARSAL_CONTRACT_ENTRYPOINT");
     const listing = await get(RUN_BASE + "/executions?labelSelector=run.googleapis.com%2Fjob%3D" + JOB + "&limit=1000", false);
     const current = await get(RUN_BASE + "/executions/" + options.executionName, false);
-    const history = deriveForwardPredecessorHistory(job, listing, current, options.executionName, options.ownerNonce);
+    const history = deriveForwardPredecessorHistory(job, listing, current, options.executionName, options.ownerNonce, controllerManifest);
     const inputs: ForwardDecisionInputs = {coreCommit: run.head_sha, deployment, observedDeployment: structuredClone(deployment),
         ...history, nonce: options.ownerNonce, rehearsalReceiptSha256: receiptSha256, rehearsalReviewComment: packet.reviewComment};
     // Validate unchanged pins, allowed controller transition and baseline lineage.

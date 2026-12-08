@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import candidate from "../infra/mb03/mission-001-forward-candidate.json";
 import {
     constructForwardDeploymentDecision,
+    validateForwardDecisionDocument,
     verifyForwardDeploymentDecision,
     type ForwardDecisionInputs
 } from "../pbos/production-runtime/mission-forward-decision";
@@ -125,6 +126,33 @@ describe("external forward deployment decision", () => {
 
 
 describe("external decision integrity", () => {
+    it("validates and snapshots the full offline document without granting authority", () => {
+        const supplied = constructForwardDeploymentDecision(fixture());
+        const parsed = validateForwardDecisionDocument(supplied);
+        expect(parsed).toEqual(supplied);
+        expect(parsed).not.toBe(supplied);
+        expect(parsed.decision).not.toBe(supplied.decision);
+        expect(parsed.decision.executionAuthorized).toBe(false);
+        supplied.decision.deployment.jobGeneration = "51";
+        expect(parsed.decision.deployment.jobGeneration).toBe("50");
+    });
+
+    it.each(["status", "extra-wrapper", "missing-wrapper", "extra-decision", "repository", "publication", "parent", "authority"])(
+        "rejects a self-consistent document with an altered %s policy", changed => {
+            const supplied = constructForwardDeploymentDecision(fixture());
+            if (changed === "status") supplied.status = "APPROVED";
+            if (changed === "extra-wrapper") Object.assign(supplied, { approved: true });
+            if (changed === "missing-wrapper") delete (supplied as Partial<typeof supplied>).status;
+            if (changed === "extra-decision") Object.assign(supplied.decision, { approved: true });
+            if (changed === "repository") supplied.decision.repository = "example/other";
+            if (changed === "publication") supplied.decision.publication.path = "docs/other.md";
+            if (changed === "parent") supplied.decision.parentGeneration = "123";
+            if (changed === "authority") supplied.decision.executionAuthorized = true;
+            supplied.decisionSha256 = evidenceDigest(evidenceJson(supplied.decision));
+            expect(() => validateForwardDecisionDocument(supplied)).toThrow();
+            expect(() => verifyForwardDeploymentDecision(supplied, fixture(), supplied.decisionSha256)).toThrow();
+        });
+
     it("accepts an exact reviewed decision", () => {
         const input = fixture();
         const supplied =

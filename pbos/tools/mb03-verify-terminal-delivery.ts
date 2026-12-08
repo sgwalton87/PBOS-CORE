@@ -2,6 +2,7 @@
 import {
     verifyForwardDeploymentDecision,
     verifyAuthenticatedForwardDecision,
+    validateForwardDecisionDocument,
     constructForwardDeploymentDecision,
     type ForwardDecisionInputs
 } from "../production-runtime/mission-forward-decision";
@@ -17,7 +18,7 @@ type ExternalForwardDecision = {
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { createDecipheriv, createHash, createPublicKey, type KeyObject } from "node:crypto";
-import { constants, closeSync, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { constants, closeSync, fstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { neon } from "@neondatabase/serverless";
 import historical from "../../infra/mb03/mission-001-terminal-review.json";
@@ -45,6 +46,7 @@ import {
 } from "../production-runtime/mission-forward-claim";
 import { HOSTED_NEON_DATABASE, MISSION_NEON_BRANCH, MISSION_NEON_ENDPOINT } from "../production-runtime/hosted-neon-readiness";
 import type { NeonLeaseSql } from "../production-runtime/neon-fenced-lease-provider";
+import { resolveForwardControllerExecutionImage, verifyForwardHostParity } from "../production-runtime/forward-host-observation";
 
 const d = reviewed.decision;
 interface WorkerEvidence {
@@ -149,6 +151,109 @@ function read(command: string, args: string[]) {
 }
 const cloud = (...args: string[]) => read("gcloud", [...args, "--project=pbos-genesis-staging"]);
 const gh = (path: string) => JSON.parse(read("gh", ["api", "--hostname", "github.com", "repos/" + d.repository + "/" + path]).toString());
+
+// Match the established Python rehearsal/parity receipt digest, including DEL
+// and UTF-16 surrogate pairs. Decision documents keep their existing UTF-8 hash.
+export function forwardRehearsalReceiptDigest(value: unknown): string {
+    return evidenceDigest(evidenceJson(value).replace(/[\u007f-\uffff]/g,
+        character => "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0")));
+}
+
+function readForwardEvidenceBytes(path: string, maximum: number): Buffer {
+    const canonical = resolve(path);
+    assert.equal(realpathSync(canonical), canonical, "FORWARD_EVIDENCE_FILE_PATH");
+    const descriptor = openSync(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+        const stat = fstatSync(descriptor);
+        assert.ok(stat.isFile() && stat.nlink === 1 && stat.size > 0 && stat.size <= maximum,
+            "FORWARD_EVIDENCE_FILE_BOUNDARY");
+        // Bound the actual read as well as the initial stat, including a file
+        // that grows after the size check. NONBLOCK prevents a substituted FIFO
+        // from hanging before the regular-file check can run.
+        const bytes = Buffer.alloc(maximum + 1);
+        let length = 0;
+        while (length < bytes.length) {
+            const count = readSync(descriptor, bytes, length, bytes.length - length, null);
+            if (count === 0) break;
+            length += count;
+        }
+        assert.ok(length > 0 && length <= maximum, "FORWARD_EVIDENCE_FILE_BOUNDARY");
+        return bytes.subarray(0, length);
+    } finally {
+        closeSync(descriptor);
+    }
+}
+
+function readForwardEvidenceFile(path: string, maximum: number): unknown {
+    return JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(readForwardEvidenceBytes(path, maximum)));
+}
+
+export function verifyForwardDeliveryControllerImage(rootImage: string, executionImage: string, controllerManifest?: Uint8Array): void {
+    // Validate any supplied proof even if this execution retains the root image.
+    const resolved = resolveForwardControllerExecutionImage(rootImage, controllerManifest);
+    assert.ok(executionImage === rootImage || controllerManifest !== undefined && executionImage === resolved,
+        "FORWARD_DELIVERY_CONTROLLER_IMAGE");
+}
+
+interface ForwardRehearsalPacket {
+    receipt: Record<string, unknown> & {
+        schema: string; status: string; missionId: string; verifiedAt: string; expiresAt: string;
+        plannedDeployment: typeof forwardCandidate.deployment;
+    };
+    reviewComment: number;
+}
+
+/** Local parsing proves structure and digest consistency only. Provider and
+ * independent-review authentication still occur separately before success.
+ */
+export function readForwardDeliveryInputs(decisionFile: string, env: NodeJS.ProcessEnv = process.env) {
+    const supplied = validateForwardDecisionDocument(readForwardEvidenceFile(decisionFile, 1024 * 1024));
+    const manifestFile = env.PBOS_FORWARD_IMAGE_MANIFEST_FILE;
+    const controllerManifest = manifestFile === undefined ? undefined : readForwardEvidenceBytes(manifestFile, 1024 * 1024);
+    if (controllerManifest) resolveForwardControllerExecutionImage(supplied.decision.deployment.controllerImage, controllerManifest);
+    const receiptFile = env.PBOS_FORWARD_REHEARSAL_FILE ?? join(__dirname, "../../infra/mb03/mission-001-rehearsal-receipt.json");
+    assert.ok(receiptFile.trim(), "FORWARD_REHEARSAL_FILE_REQUIRED");
+    const packet = readForwardEvidenceFile(receiptFile, 8 * 1024 * 1024) as ForwardRehearsalPacket;
+    assert.ok(packet && typeof packet === "object" && !Array.isArray(packet) &&
+        Object.keys(packet).sort().join(",") === "receipt,reviewComment", "FORWARD_REHEARSAL_PACKET");
+    const receipt = packet.receipt;
+    assert.ok(receipt && typeof receipt === "object" && !Array.isArray(receipt), "FORWARD_REHEARSAL_RECEIPT");
+    assert.equal(receipt.schema, "pbos.mb03.disposable-rehearsal.forward.v2", "FORWARD_REHEARSAL_SCHEMA");
+    assert.equal(receipt.status, "PASS", "FORWARD_REHEARSAL_STATUS");
+    assert.equal(receipt.missionId, forwardCandidate.missionId, "FORWARD_REHEARSAL_MISSION");
+    assert.ok(Number.isSafeInteger(packet.reviewComment) && packet.reviewComment > 0, "FORWARD_REHEARSAL_REVIEW");
+    assert.ok(typeof receipt.verifiedAt === "string" && typeof receipt.expiresAt === "string" &&
+        Number.isFinite(Date.parse(receipt.verifiedAt)) && Number.isFinite(Date.parse(receipt.expiresAt)) &&
+        Date.parse(receipt.verifiedAt) < Date.parse(receipt.expiresAt), "FORWARD_REHEARSAL_WINDOW");
+    const receiptSha256 = forwardRehearsalReceiptDigest(receipt);
+    assert.equal(receiptSha256, supplied.decision.rehearsalReceiptSha256, "FORWARD_REHEARSAL_DIGEST");
+    assert.equal(packet.reviewComment, supplied.decision.rehearsalReviewComment, "FORWARD_REHEARSAL_REVIEW");
+    assert.deepEqual(receipt.plannedDeployment, supplied.decision.deployment, "FORWARD_REHEARSAL_DEPLOYMENT");
+    const parity = verifyForwardHostParity(receipt);
+    return {supplied, packet, receiptSha256, parity, controllerManifest};
+}
+
+export function verifyForwardIndependentReview(review: unknown, id: number, digest: string, kind: "rehearsal" | "parity") {
+    assert.ok(review && typeof review === "object" && !Array.isArray(review), "FORWARD_INDEPENDENT_REVIEW");
+    const item = review as {id?: unknown; user?: {id?: unknown; login?: unknown}; issue_url?: unknown; body?: unknown};
+    assert.ok(Number.isSafeInteger(id) && id > 0 && evidenceSha256(digest), "FORWARD_INDEPENDENT_REVIEW_BINDING");
+    assert.equal(item.id, id, "FORWARD_INDEPENDENT_REVIEW_ID");
+    assert.equal(item.user?.id, 359396399, "FORWARD_INDEPENDENT_REVIEWER");
+    assert.equal(item.user?.login, "PlaybookNoReply", "FORWARD_INDEPENDENT_REVIEWER");
+    assert.equal(item.issue_url, "https://api.github.com/repos/sgwalton87/PBOS-CORE/issues/95", "FORWARD_INDEPENDENT_REVIEW_ISSUE");
+    const prefix = kind === "parity" ? "Independently verified MB-03 forward parity PASS " : "Independently verified MB-03 rehearsal PASS ";
+    assert.ok(typeof item.body === "string" && item.body.trim() === prefix + digest, "FORWARD_INDEPENDENT_REVIEW_DIGEST");
+}
+
+export function verifyForwardRehearsalAdmissionWindow(receipt: Pick<ForwardRehearsalPacket["receipt"], "verifiedAt" | "expiresAt">,
+    executionStartedAt: number, workerIssuedAt?: number): void {
+    const verifiedAt = Date.parse(receipt.verifiedAt), expiresAt = Date.parse(receipt.expiresAt);
+    assert.ok(Number.isFinite(verifiedAt) && Number.isFinite(expiresAt) && Number.isFinite(executionStartedAt) &&
+        verifiedAt <= executionStartedAt && executionStartedAt < expiresAt, "FORWARD_REHEARSAL_ADMISSION_WINDOW");
+    if (workerIssuedAt !== undefined) assert.ok(Number.isFinite(workerIssuedAt) &&
+        executionStartedAt <= workerIssuedAt && workerIssuedAt < expiresAt, "FORWARD_REHEARSAL_PROVISION_WINDOW");
+}
+
 function archive(digest: string) {
     assert.ok(evidenceSha256(digest));
     const bytes = cloud("storage", "cat", "gs://pbos-genesis-staging-mb03-execution-state/synthetic/evidence/" + digest);
@@ -597,14 +702,21 @@ export function verifyTerminalExecutionOutcome(job: ExecutionOutcome): void {
 async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: string[], forwardDecisionFile?: string) {
     assert.ok(!extra.length && isNewTerminalExecution(execution));
     assert.ok(evidenceSha256(receiptSha) && /^sha256:[a-f0-9]{64}$/.test(image) && /^[1-9][0-9]*$/.test(ci));
-    const checkpointReader = forwardDecisionFile ? independentForwardCheckpointReader(process.env) : undefined;
+    const forward = forwardDecisionFile ? readForwardDeliveryInputs(forwardDecisionFile) : undefined;
+    const checkpointReader = forward ? independentForwardCheckpointReader(process.env) : undefined;
     const job = JSON.parse(cloud("run", "jobs", "executions", "describe", execution, "--region=us-west1", "--format=json").toString());
     const labels = job.metadata.labels;
     assert.equal(job.metadata.name, execution);
     assert.equal(labels["run.googleapis.com/jobUid"], "573e3868-7259-4621-bae3-329ebbb44079");
     verifyTerminalExecutionOutcome(job);
+    if (forward) assert.ok(Array.isArray(job.spec.template.spec.containers) && job.spec.template.spec.containers.length === 1,
+        "FORWARD_DELIVERY_SINGLE_CONTAINER");
     const [c] = job.spec.template.spec.containers;
-    assert.equal(c.image, "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@" + image);
+    const rootImage = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@" + image;
+    if (forward) {
+        assert.equal(forward.supplied.decision.deployment.controllerImage, rootImage, "FORWARD_REVIEWED_CONTROLLER_IMAGE");
+        verifyForwardDeliveryControllerImage(rootImage, c.image, forward.controllerManifest);
+    } else assert.equal(c.image, rootImage);
     assert.equal(c.args.at(-1), forwardDecisionFile ? "--forward-continuation" : "--terminal-successor");
     const values = (name: string) => c.env.filter((item: {name: string}) => item.name === name).map((item: {value?: string}) => item.value);
     const result = archive(receiptSha);
@@ -612,14 +724,14 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
     let external: ExternalForwardDecision | undefined;
     let expectedDigest: string;
     let nonce: string;
-    if (forwardDecisionFile) {
-        const supplied = JSON.parse(readFileSync(forwardDecisionFile, "utf8")) as ExternalForwardDecision["supplied"];
+    let recheckForwardReviews = () => {};
+    if (forward) {
+        const {supplied, packet, parity, receiptSha256} = forward;
         const decision = supplied.decision;
         const p = decision.deployment;
         assert.equal(result.schema, "pbos.mb03.forward-candidate-result.v1");
         assert.equal(result.missionExecutionAuthorized, false);
         assert.equal(result.certificationGranted, false);
-        assert.equal(p.controllerImage, c.image);
         assert.equal(labels["run.googleapis.com/jobGeneration"], p.jobGeneration);
         assert.equal(labels["run.googleapis.com/jobUid"], p.jobUid);
         assert.deepEqual(values("PBOS_PLAYBOOK_SOURCE_SHA"), [p.playbookSource]);
@@ -638,18 +750,24 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
         // The reviewed receipt, not a local observation supplied by the caller,
         // binds the historical pre-dispatch deployment. A completed execution
         // cannot be compared against a pre-dispatch execution count.
-        const packet = JSON.parse(readFileSync(join(__dirname, "../../infra/mb03/mission-001-rehearsal-receipt.json"), "utf8"));
-        assert.equal(packet.receipt.schema, "pbos.mb03.disposable-rehearsal.forward.v2");
-        assert.equal(packet.receipt.status, "PASS");
-        assert.equal(evidenceDigest(evidenceJson(packet.receipt)), decision.rehearsalReceiptSha256);
-        assert.equal(packet.reviewComment, decision.rehearsalReviewComment);
-        assert.deepEqual(packet.receipt.plannedDeployment, p);
-        const reviewPath = "repos/sgwalton87/PBOS-CORE/issues/comments/" + packet.reviewComment;
-        const review = JSON.parse(read("gh", ["api", "--hostname", "github.com", reviewPath]).toString());
-        assert.equal(review.id, packet.reviewComment);
-        assert.equal(review.user.id, 359396399);
-        assert.equal(review.issue_url, "https://api.github.com/repos/sgwalton87/PBOS-CORE/issues/95");
-        assert.equal(review.body.trim(), "Independently verified MB-03 rehearsal PASS " + decision.rehearsalReceiptSha256);
+        verifyForwardRehearsalAdmissionWindow(packet.receipt, Date.parse(job.status.startTime));
+        const reviewBindings = [
+            {kind: "rehearsal" as const, id: packet.reviewComment, digest: receiptSha256},
+            {kind: "parity" as const, id: parity.reviewComment, digest: forwardRehearsalReceiptDigest(parity.record)}
+        ].map(binding => {
+            const path = "repos/sgwalton87/PBOS-CORE/issues/comments/" + binding.id;
+            const value = JSON.parse(read("gh", ["api", "--hostname", "github.com", path]).toString());
+            verifyForwardIndependentReview(value, binding.id, binding.digest, binding.kind);
+            return {...binding, path, value};
+        });
+        recheckForwardReviews = () => {
+            for (const binding of reviewBindings) {
+                const latest = JSON.parse(read("gh", ["api", "--hostname", "github.com", binding.path]).toString());
+                verifyForwardIndependentReview(latest, binding.id, binding.digest, binding.kind);
+                assert.deepEqual([latest.body, latest.updated_at], [binding.value.body, binding.value.updated_at],
+                    "FORWARD_INDEPENDENT_REVIEW_CHANGED");
+            }
+        };
         const observed: ForwardDecisionInputs = {
             coreCommit: decision.coreCommit, deployment: packet.receipt.plannedDeployment,
             observedDeployment: packet.receipt.plannedDeployment,
@@ -669,11 +787,7 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
         external, result.claimReceipt.decisionSha256);
         expectedDigest = claims.decisionSha256;
         // Recheck the authenticated review after the immutable reservation reads.
-        const latest = JSON.parse(read("gh", ["api", "--hostname", "github.com", reviewPath]).toString());
-        assert.equal(latest.id, review.id);
-        assert.equal(latest.user.id, review.user.id);
-        assert.equal(latest.issue_url, review.issue_url);
-        assert.equal(latest.body, review.body);
+        recheckForwardReviews();
     } else {
         expectedDigest = verifyTerminalClaims(labels["run.googleapis.com/jobGeneration"], result, readObject);
         nonce = result.nonce;
@@ -725,6 +839,8 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
     assert.equal(ed25519PublicPemFingerprint(providerPem), "e4a807a070776cc37dae41c597a24d88a19c5a5d77feae187d57fec37e83345d");
     assert.equal(ed25519PublicPemFingerprint(operator), "44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a");
     const worker = archive(result.workerEvidenceSha256);
+    if (forward) verifyForwardRehearsalAdmissionWindow(forward.packet.receipt,
+        Date.parse(job.status.startTime), Date.parse(worker.provision.payload.issuedAt));
     const cleanup = external
         ? verifyForwardCandidateWorkerEvidence(worker, nonce, operator, providerPem, before, after,
             Date.parse(job.status.startTime), Date.parse(job.status.completionTime), external).cleanup
@@ -755,6 +871,7 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
         ] });
     verifyCurrentDraft();
     if (checkpointReader) assert.deepEqual(await checkpointReader.read(), checkpointRecord, "FORWARD_CHECKPOINT_CHANGED");
+    recheckForwardReviews();
     return {execution, receiptSha, workerEvidenceSha256: result.workerEvidenceSha256, cleanup, draft: draft.url,
         head: draft.headSha, ciRun: ci, ciRunAttempt: ciEvidence.runAttempt,
         ...(external ? {decisionSha256: expectedDigest, checkpoint, missionExecutionAuthorized: false} : {}),

@@ -25,6 +25,14 @@ on:
       - package.json
   pull_request:
     paths:
+      - package.json
+      - package-lock.json
+      - scripts/verify-mb03-forward.sh
+      - tests/mission-forward-*.test.ts
+      - pbos/production-runtime/mission-forward-*.ts
+      - pbos/production-runtime/forward-host-observation.ts
+      - pbos/production-runtime/hosted-forward-continuation.ts
+      - pbos/tools/mb03-verify-terminal-delivery.ts
       - infra/neon/**
       - pbos/production-runtime/github-app-playbook-pr-api.ts
       - tests/github-app-playbook-pr-api.test.ts
@@ -130,7 +138,8 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --ignore-scripts
-      - run: npm run typecheck
+      - name: Verify the operator forward command on exact PR head
+        run: npm run verify:mb03:forward
       - name: Verify lease contention, checkpoint fencing and restore on isolated PostgreSQL
         run: node --import tsx tests/hosted-postgres-persistence.ts
       - name: Verify the custodian and signer display the same continuation
@@ -141,10 +150,8 @@ jobs:
           set -euo pipefail
           node --import tsx pbos/tools/mb03-sign-mission.ts --preview-terminal-successor |
             python3 -c 'import json, sys; from recovery_custodian import TerminalCustody; TerminalCustody(None, None, None).check_preview(json.load(sys.stdin))'
-      - run: ./node_modules/.bin/vitest run tests/mission-forward-*.test.ts tests/terminal-successor-admission.test.ts pbos/production-runtime/tests/hosted-playbook-codex-composition.test.ts pbos/tools/tests/mb03-sign-mission.test.ts pbos/tools/tests/mb03-mission-package.test.ts pbos/tools/tests/mb03-protected-playbook-codex.test.ts
       - run: ./node_modules/.bin/vitest run pbos/master-builder/tests/mb032-vercel-canary.test.ts pbos/master-builder/tests/mb03-playbook-vercel-provider.test.ts
       - run: ./node_modules/.bin/vitest run pbos/tools/tests/mb03-rehearsal-storage.test.ts pbos/tools/tests/mb03-rehearsal-state.test.ts pbos/tools/tests/mb03-disposable-state-writer.test.ts pbos/master-builder/tests/gcs-hosted-evidence.test.ts
-      - run: python3 -m unittest discover -s containers/mb03-controller/tests
   offline-build:
     name: Build and test protected controller image — no mission
     if: github.repository == 'sgwalton87/PBOS-CORE' && (!inputs.writer_action || inputs.writer_action == 'none') && (!inputs.readiness_manifest_sha256 || inputs.publish_image_source_sha)
@@ -410,6 +417,8 @@ jobs:
           docker push "$IMAGE"
           DIGEST="$(gcloud artifacts docker images describe "$IMAGE" --format='value(image_summary.digest)')"
           PINNED="us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@$DIGEST"
+          docker buildx imagetools inspect --raw "$PINNED" > "$RUNNER_TEMP/mb03-controller-manifest.json"
+          test "sha256:$(sha256sum "$RUNNER_TEMP/mb03-controller-manifest.json" | cut -d ' ' -f 1)" = "$DIGEST"
           sh containers/mb03-controller/pin-readiness.sh "$PINNED" "$RUNNER_TEMP/mb03-readiness-pinned.yaml"
           echo "PINNED=$PINNED" >> "$GITHUB_ENV"
           echo "## MB-03 dedicated controller staging image" >> "$GITHUB_STEP_SUMMARY"
@@ -443,7 +452,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mb03-readiness-pinned-${{ github.sha }}
-          path: ${{ runner.temp }}/mb03-readiness-pinned.yaml
+          path: |
+            ${{ runner.temp }}/mb03-readiness-pinned.yaml
+            ${{ runner.temp }}/mb03-controller-manifest.json
+          if-no-files-found: error
           retention-days: 7
 
   mission-001-continuation:

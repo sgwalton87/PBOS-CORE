@@ -13,7 +13,7 @@ import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
-import { neon } from "@neondatabase/serverless";
+import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 import { disposableStateObject, probeDisposableWriter } from "../genesis-state/gcs-disposable-state";
 import type { GenerationObject } from "../genesis-state/generation-state-store";
 import { GenesisStateRepository } from "../genesis-state";
@@ -44,8 +44,7 @@ import { executeTerminalSuccessor } from "../production-runtime/hosted-terminal-
 import { executeForwardCandidate } from "../production-runtime/hosted-forward-continuation";
 import { assertForwardCustodianKey, assertForwardExecutionAuthorized, expectedForwardClaim } from "../production-runtime/mission-forward-claim";
 import { observeForwardHost } from "../production-runtime/forward-host-observation";
-import { evidenceDigest, evidenceJson } from "../master-builder/remote-attestation";
-import { verifyAuthenticatedForwardDecision, type constructForwardDeploymentDecision, type ForwardDecisionInputs } from "../production-runtime/mission-forward-decision";
+import { validateForwardDecisionDocument, verifyAuthenticatedForwardDecision, type constructForwardDeploymentDecision, type ForwardDecisionInputs } from "../production-runtime/mission-forward-decision";
 import { verifyForwardContinuationApproval, type SignedForwardContinuationApproval } from "../production-runtime/hosted-signed-mission-approval";
 import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "../production-runtime/hosted-signed-mission-approval";
 import { originalPlanReadyPublicKey } from "../production-runtime/hosted-plan-ready-inspection";
@@ -495,14 +494,11 @@ export function readProtectedForwardInputs(env: NodeJS.ProcessEnv, operatorPubli
         !githubReadToken || /\s/.test(githubReadToken) || Buffer.byteLength(githubReadToken) > 16384)
         throw Error("FORWARD_CONTROLLER_INPUTS");
     const approval: SignedForwardContinuationApproval = JSON.parse(raw);
-    const supplied: ReturnType<typeof constructForwardDeploymentDecision> = JSON.parse(
-        readProtectedMb03File(decisionFile, 1024 * 1024, "forward-decision").toString("utf8"));
-    if (!supplied || Object.keys(supplied).sort().join(",") !== "decision,decisionSha256,status" ||
-        supplied.status !== "READY_FOR_INDEPENDENT_DECISION_REVIEW" ||
-        supplied.decision?.schema !== "pbos.mb03.forward-deployment-decision.v1" ||
-        supplied.decision.executionAuthorized !== false || supplied.decision.nonce !== nonce ||
-        !SHA256.test(supplied.decisionSha256) ||
-        evidenceDigest(evidenceJson(supplied.decision)) !== supplied.decisionSha256 ||
+    const decisionBytes = readProtectedMb03File(decisionFile, 1024 * 1024, "forward-decision");
+    let supplied: ReturnType<typeof constructForwardDeploymentDecision>;
+    try { supplied = validateForwardDecisionDocument(JSON.parse(decisionBytes.toString("utf8"))); }
+    catch { throw Error("FORWARD_CONTROLLER_AUTHORITY"); }
+    if (supplied.decision.nonce !== nonce ||
         approval?.payload?.nonce !== nonce ||
         !verifyForwardContinuationApproval(approval, successorLineage, operatorPublicKey,
             new Date(), supplied.decisionSha256)) throw Error("FORWARD_CONTROLLER_AUTHORITY");
@@ -516,11 +512,29 @@ export async function assertProtectedForwardDurableLineage(db: NeonLeaseSql): Pr
     const d = terminalReview.decision;
     const existing = await db.query(
         `SELECT (SELECT count(nonce) FROM pbos_runner.mission_approval_nonce
-            WHERE nonce IN ($1::uuid, $3::uuid)) = 2 AS consumed,
+            WHERE nonce IN ($1::uuid, $3::uuid) AND mission_id=$2 AND repository=$4) = 2 AS consumed,
          NOT EXISTS(SELECT 1 FROM pbos_runner.mission_checkpoint WHERE mission_id=$2) AS clear`,
-        [interruptedPlan.nonce, d.missionId, d.predecessorNonce]);
+        [interruptedPlan.nonce, d.missionId, d.predecessorNonce, d.repository]);
     if (existing.rows.length !== 1 || existing.rows[0].consumed !== true || existing.rows[0].clear !== true)
         throw Error("FORWARD_NEON_LINEAGE");
+}
+
+/** Each forward database operation receives its own deadline, including readiness and lineage reads. */
+export function protectedControllerDatabase(
+    sql: NeonQueryFunction<false, true>,
+    {readOnly, forwardContinuation}: {readOnly: boolean; forwardContinuation: boolean}
+): NeonLeaseSql {
+    return {
+        async query<T extends Record<string, unknown>>(query: string, params: readonly unknown[]) {
+            // A constructor-level signal would expire before later lease and checkpoint operations.
+            // Historical modes retain their existing request options and behavior.
+            const options = forwardContinuation ? {fetchOptions: {signal: AbortSignal.timeout(15_000)}} : undefined;
+            const result = readOnly
+                ? (await sql.transaction(tx => [tx.query(query, [...params])], {readOnly: true, ...options}))[0]
+                : await sql.query(query, [...params], options);
+            return {rows: result.rows as T[]};
+        }
+    };
 }
 
 export async function runProtectedMb03PlaybookCodex(
@@ -614,12 +628,7 @@ export async function runProtectedMb03PlaybookCodex(
     // Read-only database readiness must succeed before the nonce or lease
     // can ever be written. No in-memory fallback is available.
     const sql = neon(config.PBOS_DATABASE_URL, { fullResults: true });
-    const readOnlyDb: NeonLeaseSql = {
-        async query<T extends Record<string, unknown>>(query: string, params: readonly unknown[]) {
-            const [result] = await sql.transaction(tx => [tx.query(query, [...params])], { readOnly: true });
-            return { rows: result.rows as T[] };
-        }
-    };
+    const readOnlyDb = protectedControllerDatabase(sql, {readOnly: true, forwardContinuation: mode === "forward-continuation"});
     const neonVerified = rehearsal
         ? await verifyHostedNeonRehearsalReadiness(readOnlyDb, rehearsal.neonDatabase, config.PBOS_EXPECTED_NEON_ROLE, rehearsal.cleanNeonIdentity)
         : await verifyHostedNeonReadiness(readOnlyDb, HOSTED_NEON_DATABASE, config.PBOS_EXPECTED_NEON_ROLE);
@@ -684,12 +693,7 @@ export async function runProtectedMb03PlaybookCodex(
             config.PBOS_PROVIDER_PUBLIC_KEY_SHA256) {
         throw new Error("Provider signer and independently reviewed public key differ.");
     }
-    const db: NeonLeaseSql = {
-        async query<T extends Record<string, unknown>>(query: string, params: readonly unknown[]) {
-            const result = await sql.query(query, [...params]);
-            return { rows: result.rows as T[] };
-        }
-    };
+    const db = protectedControllerDatabase(sql, {readOnly: false, forwardContinuation: mode === "forward-continuation"});
     const composed = composeHostedNeonExecutor(db, {
         disposableNamespace: config.PBOS_STATE_NAMESPACE,
         trustedPublicKeyPem: operatorPublicKey,

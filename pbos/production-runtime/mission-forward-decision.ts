@@ -147,6 +147,42 @@ export function constructForwardDeploymentDecision(
 }
 
 /**
+ * Validate the offline document's complete policy, shape and canonical digest.
+ * Its deployment fields are supplied data, not independent host observations.
+ * Live callers must still use verifyAuthenticatedForwardDecision with fresh
+ * provider readbacks; this function never grants execution authority.
+ */
+export function validateForwardDecisionDocument(
+    value: unknown
+): ReturnType<typeof constructForwardDeploymentDecision> {
+    assert.ok(value && typeof value === "object" && !Array.isArray(value),
+        "FORWARD_DECISION_DOCUMENT");
+    assert.deepEqual(Object.keys(value).sort(), ["decision", "decisionSha256", "status"],
+        "FORWARD_DECISION_DOCUMENT");
+    const supplied = value as ReturnType<typeof constructForwardDeploymentDecision>;
+    assert.equal(supplied.status, "READY_FOR_INDEPENDENT_DECISION_REVIEW",
+        "FORWARD_DECISION_DOCUMENT");
+    assert.ok(supplied.decision && typeof supplied.decision === "object" && !Array.isArray(supplied.decision),
+        "FORWARD_DECISION_DOCUMENT");
+    assert.match(supplied.decisionSha256, /^[a-f0-9]{64}$/, "FORWARD_DECISION_DOCUMENT");
+    assert.equal(evidenceDigest(evidenceJson(supplied.decision)), supplied.decisionSha256,
+        "FORWARD_DECISION_INTEGRITY_FAILURE");
+    const d = supplied.decision;
+    const expected = constructForwardDeploymentDecision({
+        coreCommit: d.coreCommit,
+        deployment: d.deployment,
+        observedDeployment: d.deployment,
+        executionCount: d.executionCount,
+        latestExecution: d.latestExecution,
+        nonce: d.nonce,
+        rehearsalReceiptSha256: d.rehearsalReceiptSha256,
+        rehearsalReviewComment: d.rehearsalReviewComment
+    });
+    assert.deepEqual(supplied, expected, "FORWARD_DECISION_POLICY_MISMATCH");
+    return expected;
+}
+
+/**
  * Validate an external decision against independently
  * observed inputs and its expected reviewed digest.
  * This does not grant execution authority.
@@ -159,6 +195,8 @@ export function verifyForwardDeploymentDecision(
     reviewedDigest: string
 ): void {
     assert.match(reviewedDigest, /^[a-f0-9]{64}$/);
+
+    validateForwardDecisionDocument(supplied);
 
     const expected =
         constructForwardDeploymentDecision(observed);

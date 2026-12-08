@@ -9,27 +9,34 @@ From the repository root:
 ```bash
 git switch mb03/forward-continuity
 git pull --ff-only origin mb03/forward-continuity
+if [ ! -f scripts/verify-mb03-forward.sh ]; then
+  git restore --source=HEAD --worktree --ignore-skip-worktree-bits -- scripts/verify-mb03-forward.sh
+fi
 npm run verify:mb03:forward
 gh pr checks 317 --repo sgwalton87/PBOS-CORE
 ```
 
-The local command runs TypeScript checking, all forward tests, historical admission and composition regressions, protected-controller tests, and the Python controller suite. It ends with `FORWARD_SOURCE_CHECKS_PASSED` only if every check succeeds. It performs no authenticated cloud operation. If dependencies are absent, run `npm ci --ignore-scripts` first. CI uses Node 22. Python 3 and Ruby are also required; the existing controller tests use Ruby to parse deployment manifests. The command checks these prerequisites before running tests.
+The restore step repairs a missing script from the exact checked-out commit, including when a sparse checkout omitted it. It leaves a present script untouched. The script is tracked as an ordinary file and runs through Bash, so it does not require an executable permission change. If Git reports that the path does not exist in `HEAD`, stop and confirm the checkout and pulled branch instead of recreating the script by hand.
 
-The exact-PR-head controller CI job also includes every `tests/mission-forward-*.test.ts` file. Skipped deployment or mission jobs are not execution evidence.
+The local command runs TypeScript checking, all forward tests, historical admission and composition regressions, signer and mission-package tests, protected-controller tests, and the Python controller suite. It ends with `FORWARD_SOURCE_CHECKS_PASSED` only if every check succeeds. It performs no authenticated cloud operation. If dependencies are absent, run `npm ci --ignore-scripts` first. CI uses Node 22. Python 3 and Ruby are also required; the existing controller tests use Ruby to parse deployment manifests. The command checks these prerequisites and detects omitted tracked forward/Python tests before starting verification.
 
-## 2. Complete the remaining acceptance evidence
+The exact-PR-head controller CI job runs this same `npm run verify:mb03:forward` command, followed by the additional PostgreSQL, custody, provider and storage checks. A missing script or a broken package entry therefore fails CI directly. Skipped deployment or mission jobs are not execution evidence.
 
-The seven implementation areas progress together; evidence for one does not substitute for another.
+## 2. Verify implementation gates 1.06–1.12
 
-| Area | Implemented validation | Evidence needed for final acceptance |
+These are the operator's implementation gates. Keep the 1.01–1.05 decision, contract, integrity, cryptography and authorization checkpoint intact. Record a green implementation result only against the tested commit and its actual CI evidence. The current commit and CI results are recorded in [PR #317](https://github.com/sgwalton87/PBOS-CORE/pull/317); this table defines the pass conditions instead of assuming the status of a later checkout.
+
+| Gate | Implementation and validation mapping | Pass condition |
 | --- | --- | --- |
-| Rehearsal parity | Required external decision, source-derived policies, distinct signed isolation profiles and independent parity review | A current forward rehearsal receipt, independently reconstructed parity and acceptance of the exact digests |
-| Protected admission | Signed external decision and fresh authenticated host observations | Approved final deployment, original mission package, current signature and owner nonce |
-| Immutable journal | Allowlisted authenticated generation reads and a create-only successor claim | Real readbacks of all three spent parents and the separately authorized child |
-| Coordinator | Fresh authority checks, durable fencing, and one consumed worker permit even under concurrent requests | One authorized execution, without resubmission after uncertain acknowledgment |
-| Worker/checkpoint | Signed worker lifecycle, exact output, encrypted checkpoint and receipt-bound fence/version | The actual committed checkpoint, stopped worker and retired credentials |
-| Independent delivery | Independent database read/decryption, signed evidence, exact draft bytes/tree and CI on that draft's head | A real forward result receipt and successful required Platform CI |
-| Final acceptance | Source checks and independent readback commands | Independent review of the final evidence; no certification is issued by these commands |
+| **1.06 Authenticated rehearsal evidence** | Mandatory external decision and observed parity; authenticated independent review; source-derived publication/CI policy; signed scope-specific isolation. Covered by `test_forward*.py` and `mission-forward-host-observation.test.ts`. | Valid evidence passes; altered reviews, source, parity, time bounds and image mappings fail. |
+| **1.07 Protected admission integration** | Protected controller calls the authenticated observer and coordinator while preserving the execution guard. Covered by forward admission, authenticated-decision, authorization, protected-controller, container staging and composition regressions. | The shared decision contract is enforced and the authorization stop runs before secret staging or external access. |
+| **1.08 Reservation journal integration** | Allowlisted authenticated generation reads, retention checks and one create-only claim. Covered by `mission-forward-journal-read.test.ts`, claim and admission tests, including denials and lost responses. | Exact immutable generations pass; drift, denied access and ambiguous responses block without retry. |
+| **1.09 Hosted coordinator integration** | Fresh authority checks, durable fencing, one consumed worker permit under concurrency, and prevention of duplicate submission after uncertain acknowledgment. Covered by composition, admission and isolated PostgreSQL tests. | One admitted worker and proposal at most, with valid authority and fence at every required boundary. |
+| **1.10 Worker and checkpoint propagation** | Signed worker lifecycle and exact output propagate into the encrypted checkpoint and receipt-bound version/fence. Covered by composition, hosted worker and checkpoint verifier regressions. | Decision, nonce, output, worker evidence and durable checkpoint agree; failed disposal or persistence prevents success. |
+| **1.11 Independent delivery verification** | Independent checkpoint read/decryption and cross-binding, signed evidence, authenticated receipt/parity acceptance, exact draft bytes/tree, and required CI on the draft head. Covered by forward independent-delivery/checkpoint and historical delivery regressions. | Read-only verification rejects changed or missing evidence, unsafe database privileges and altered checkpoint contents. |
+| **1.12 Full regression and security testing** | Exact-head operator verification command, full TypeScript/Python suites, typecheck/build, isolated PostgreSQL tests, protected image smoke checks and negative authorization/tampering cases. | All applicable checks pass on the stated commit; skipped live jobs are reported separately. |
+
+Green implementation gates record working code and regression evidence. Live rehearsal acceptance, credential custody, deployment, mission dispatch and certification still require their own artifacts and approvals. The readback commands below validate those artifacts when they exist; source validation does not issue them.
 
 The repository does not contain a fabricated forward rehearsal receipt. The existing gate requires the genuine reviewed packet at `infra/mb03/mission-001-rehearsal-receipt.json`, committed as evidence. Old rehearsal acceptance cannot automatically cover a changed controller image or changed policy bytes.
 
@@ -61,7 +68,7 @@ Alongside the existing mission, custody and scoped Platform writer configuration
 | `PBOS_RECOVERY_APPROVAL_JSON` | Existing custody channel carrying the forward-schema signature |
 | `PBOS_SUCCESSOR_OWNER_NONCE` | Owner-confirmed nonce matching that signature and decision |
 
-The observer uses authenticated GETs and verifies the build artifact's SHA-256 before reading its pinned image. The artifact must still be available. A platform-resolved child image differing from the approved digest is rejected until its mapping is independently supported. The active task's effective configuration must match the approved job; only the signed approval, owner nonce and scoped writer grant are treated as per-execution inputs. Current execution history must prove exactly one new execution after the reviewed baseline.
+The observer uses authenticated GETs and verifies the build artifact's SHA-256 before reading its pinned image. The artifact must still be available. New publications preserve the raw registry manifest in the existing readiness artifact. Its bytes must hash to the approved root image digest; an OCI index must name exactly one Linux/AMD64 child to establish the executed child image. Older artifacts without this proof can establish only the identical root image. The active task's effective configuration must match the approved job, including the existing forward argument override; only the signed approval, owner nonce and scoped writer grant are treated as per-execution inputs. Current execution history must prove exactly one new execution after the reviewed baseline.
 
 These names describe a future reviewed deployment contract. This runbook does not create credentials, widen grants, deploy, sign or dispatch.
 
@@ -69,6 +76,8 @@ These names describe a future reviewed deployment contract. This runbook does no
 
 The independent verifier additionally requires:
 
+- `PBOS_FORWARD_REHEARSAL_FILE`: the exact accepted packet supplied to the protected controller. If omitted, the historical tracked receipt path is used. The verifier checks both independent review records and the receipt's validity at execution time.
+- `PBOS_FORWARD_IMAGE_MANIFEST_FILE` (when needed): the raw `mb03-controller-manifest.json` from the existing image-publication artifact. It is required when Cloud Run reports a child image digest of the approved OCI index. The verifier authenticates the exact bytes against the reviewed root digest and accepts only its unique Linux/AMD64 child. If supplied, invalid bytes block verification even when the execution reports the root image.
 - `PBOS_FORWARD_VERIFIER_DATABASE_URL`: the existing pinned mission database through a separate read-only verifier role.
 - `PBOS_FORWARD_VERIFIER_NEON_ROLE`: that role's name. The verifier checks server-side identity and effective checkpoint privileges.
 - `PBOS_FORWARD_CHECKPOINT_KEY_FILE`: an absolute, canonical path to the existing base64 checkpoint key, held locally by its custodian with owner-only permissions. Do not put the key in chat, command arguments or the repository.

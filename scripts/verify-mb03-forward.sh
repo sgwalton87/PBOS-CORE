@@ -17,12 +17,22 @@ if [ ! -x node_modules/.bin/vitest ] || [ ! -x node_modules/.bin/tsc ]; then
   exit 2
 fi
 
+# Sparse or interrupted checkouts must not silently omit a tracked regression.
+while IFS= read -r -d '' tracked_test; do
+  if [ ! -f "$tracked_test" ]; then
+    printf 'Missing tracked test file: %s\nRestore the file from this checkout before verifying.\n' "$tracked_test" >&2
+    exit 2
+  fi
+done < <(git ls-files -z -- 'tests/mission-forward-*.test.ts' 'containers/mb03-controller/tests/*.py')
+
 printf 'Validating MB-03 forward sources at checkout %s\n' "$(git rev-parse HEAD)"
 npm run typecheck
 ./node_modules/.bin/vitest run \
   tests/mission-forward-*.test.ts \
   tests/terminal-successor-admission.test.ts \
   pbos/production-runtime/tests/hosted-playbook-codex-composition.test.ts \
+  pbos/tools/tests/mb03-sign-mission.test.ts \
+  pbos/tools/tests/mb03-mission-package.test.ts \
   pbos/tools/tests/mb03-protected-playbook-codex.test.ts
 python3 -B -m unittest discover -s containers/mb03-controller/tests
 git diff --check

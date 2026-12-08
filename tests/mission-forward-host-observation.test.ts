@@ -8,7 +8,7 @@ import fixturePins from "../pbos/production-runtime/rehearsal-fixture.json";
 import ciPolicies from "./fixtures/mission-forward-ci-policies.json";
 import { evidenceDigest, evidenceJson } from "../pbos/master-builder/remote-attestation";
 import { deriveForwardHostDeployment, deriveForwardPredecessorHistory, observeForwardHost,
-    readForwardImageArtifact, verifyForwardHostParity } from "../pbos/production-runtime/forward-host-observation";
+    readForwardImageArtifact, readForwardImagePublication, resolveForwardControllerExecutionImage, verifyForwardHostParity } from "../pbos/production-runtime/forward-host-observation";
 import { constructForwardDeploymentDecision } from "../pbos/production-runtime/mission-forward-decision";
 
 // This suite isolates provider observation from the fixed real deployment pins.
@@ -22,7 +22,7 @@ const ownerNonce = "00ed4939-2825-435b-a66c-7e06be662cd7";
 const attempt = "3eed4939-2825-435b-a66c-7e06be662cd7";
 const executionName = "pbos-mb03-playbook-codex-newrun";
 const image = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:" + "a".repeat(64);
-const pd = (value: unknown) => evidenceDigest(evidenceJson(value).replace(/[\u0080-\uffff]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")));
+const pd = (value: unknown) => evidenceDigest(evidenceJson(value).replace(/[\u007f-\uffff]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")));
 
 function providerFixture() {
     const p = candidate.deployment;
@@ -32,7 +32,7 @@ function providerFixture() {
         PBOS_VERCEL_SANDBOX_PROJECT_ID: p.sandboxProject, PBOS_VERCEL_SANDBOX_TEAM_ID: p.sandboxTeam,
         PBOS_PROVIDER_PUBLIC_KEY_SHA256: p.providerPublicKeySha256, PBOS_PROVIDER_ID: p.providerId,
         PBOS_PROVIDER_AUTHORITY_ID: p.providerAuthorityId, PBOS_PLAYBOOK_SOURCE_SHA: p.playbookSource,
-        PBOS_DISPATCH_JOURNAL_BUCKET: "pbos-genesis-staging-mb03-dispatch-journal", TEST_ASCII_HASH_PARITY: "café 🚀"
+        PBOS_DISPATCH_JOURNAL_BUCKET: "pbos-genesis-staging-mb03-dispatch-journal", TEST_ASCII_HASH_PARITY: "café 🚀 \u007f"
     }).map(([name, value]) => ({name, value}));
     const task: Json = {maxRetries: 0, timeoutSeconds: "600", serviceAccountName: p.controllerIdentity,
         containers: [{image, command: ["/usr/local/bin/mb03-stage-secrets"],
@@ -71,15 +71,34 @@ function providerFixture() {
     return {job, service, revision, listing: {metadata: {}, items}, current};
 }
 
+function zipMembers(entries: [string, string | Buffer][]): Buffer {
+    const locals: Buffer[] = [], centrals: Buffer[] = [];
+    let offset = 0;
+    for (const [name, content] of entries) {
+        const raw = Buffer.from(content), compressed = deflateRawSync(raw), nameBytes = Buffer.from(name);
+        const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50); local.writeUInt16LE(20, 4); local.writeUInt16LE(8, 8);
+        local.writeUInt32LE(compressed.length, 18); local.writeUInt32LE(raw.length, 22); local.writeUInt16LE(nameBytes.length, 26);
+        const central = Buffer.alloc(46); central.writeUInt32LE(0x02014b50); central.writeUInt16LE(20, 6); central.writeUInt16LE(8, 10);
+        central.writeUInt32LE(compressed.length, 20); central.writeUInt32LE(raw.length, 24); central.writeUInt16LE(nameBytes.length, 28); central.writeUInt32LE(offset, 42);
+        const member = Buffer.concat([local, nameBytes, compressed]);
+        locals.push(member); centrals.push(Buffer.concat([central, nameBytes])); offset += member.length;
+    }
+    const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
+    end.writeUInt32LE(centrals.reduce((sum, entry) => sum + entry.length, 0), 12); end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...locals, ...centrals, end]);
+}
+
 function zip(content: string, name = "mb03-readiness-pinned.yaml"): Buffer {
-    const raw = Buffer.from(content), compressed = deflateRawSync(raw), nameBytes = Buffer.from(name);
-    const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50); local.writeUInt16LE(20, 4); local.writeUInt16LE(8, 8);
-    local.writeUInt32LE(compressed.length, 18); local.writeUInt32LE(raw.length, 22); local.writeUInt16LE(nameBytes.length, 26);
-    const central = Buffer.alloc(46); central.writeUInt32LE(0x02014b50); central.writeUInt16LE(20, 6); central.writeUInt16LE(8, 10);
-    central.writeUInt32LE(compressed.length, 20); central.writeUInt32LE(raw.length, 24); central.writeUInt16LE(nameBytes.length, 28);
-    const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10);
-    end.writeUInt32LE(central.length + nameBytes.length, 12); end.writeUInt32LE(local.length + nameBytes.length + compressed.length, 16);
-    return Buffer.concat([local, nameBytes, compressed, central, nameBytes, end]);
+    return zipMembers([[name, content]]);
+}
+
+function imageIndex() {
+    const value = {schemaVersion: 2, mediaType: "application/vnd.oci.image.index.v1+json", manifests: [
+        {mediaType: "application/vnd.oci.image.manifest.v1+json", digest: "sha256:" + "b".repeat(64), size: 1234, platform: {os: "linux", architecture: "amd64"}},
+        {mediaType: "application/vnd.oci.image.manifest.v1+json", digest: "sha256:" + "c".repeat(64), size: 567, platform: {os: "unknown", architecture: "unknown"}}
+    ]};
+    const raw = Buffer.from(JSON.stringify(value));
+    return {value, raw, root: image.slice(0, image.lastIndexOf("@") + 1) + "sha256:" + evidenceDigest(raw), child: image.slice(0, image.lastIndexOf("@") + 1) + value.manifests[0].digest};
 }
 
 function sourceResponses(): Record<string, Json> {
@@ -119,26 +138,32 @@ beforeAll(() => {
     ].join("\n")], {input: JSON.stringify({...provider, sources, commit: coreCommit, attempt}), encoding: "utf8"}));
 });
 
-function receiptFixture(): Json {
-    const mission = {...Object.fromEntries(Object.entries(python.deployment).filter(([, value]) => typeof value === "string")),
+function receiptFixture(deployment = python.deployment): Json {
+    const mission = {...Object.fromEntries(Object.entries(deployment).filter(([, value]) => typeof value === "string")),
         ...python.policies.mission, isolationPolicy: candidate.missionIsolationProfile, authorization: "mission-approval", credentialReferences: "mission-credentials",
         inputData: "mission-input", repositoryId: "1273877600", stateDestination: candidate.deployment.storageBindings.stateDestination, evidenceDestination: candidate.deployment.storageBindings.evidenceDestination};
     const rehearsal = {...mission, ...python.policies.rehearsal, isolationPolicy: "b".repeat(64), authorization: "rehearsal-approval", credentialReferences: "rehearsal-credentials",
-        controllerEntrypoint: python.deployment.rehearsalControllerEntrypoint, inputData: "rehearsal-input", repositoryId: String(fixturePins.repositoryId), stateDestination: "rehearsal-state", evidenceDestination: "rehearsal-evidence"};
+        controllerEntrypoint: deployment.rehearsalControllerEntrypoint, inputData: "rehearsal-input", repositoryId: String(fixturePins.repositoryId), stateDestination: "rehearsal-state", evidenceDestination: "rehearsal-evidence"};
     const parity = {schema: "pbos.mb03.scope-aware-parity.v1", missionExecutionAuthorized: false, missionContractSha256: pd(mission), rehearsalContractSha256: pd(rehearsal),
         isolationProfiles: {mission: mission.isolationPolicy, rehearsal: rehearsal.isolationPolicy},
         differences: Object.fromEntries(Object.keys(mission).filter(key => (mission as Json)[key] !== (rehearsal as Json)[key]).map(key => [key, {mission: (mission as Json)[key], rehearsal: (rehearsal as Json)[key]}]))};
     const execution = "projects/pbos-genesis-staging/locations/us-west1/jobs/pbos-mb03-playbook-rehearsal/executions/pbos-mb03-playbook-rehearsal-fixture";
     return {receipt: {schema: "pbos.mb03.disposable-rehearsal.forward.v2", status: "PASS", missionId: candidate.missionId,
-        execution, attemptNonce: attempt, verifiedAt: "2026-12-07T00:00:00Z", expiresAt: "2026-12-09T00:00:00Z", plannedDeployment: python.deployment,
+        execution, attemptNonce: attempt, verifiedAt: "2026-12-07T00:00:00Z", expiresAt: "2026-12-09T00:00:00Z", plannedDeployment: deployment,
         missionContract: mission, observedContract: rehearsal, forwardParity: {record: parity, reviewComment: 2},
         workerShutdownProof: {archive: {value: {provision: {payload: {isolationProfile: rehearsal.isolationPolicy}}}}},
         checks: Object.fromEntries(["workerEdit", "brokerStream", "exactDiff", "draftPublication", "exactHeadCI", "workerShutdown", "credentialRetirement", "independentExecutionReceipt"]
             .map(name => [name, {execution, evidenceSha256: "c".repeat(64)}]))}, reviewComment: 1};
 }
 
-function networkFixture() {
-    const provider = providerFixture(), packet = receiptFixture(), archive = zip(`kind: Job\n  image: ${image}\n`);
+function networkFixture(index?: ReturnType<typeof imageIndex>) {
+    const provider = providerFixture();
+    if (index) {
+        provider.job.spec.template.spec.template.spec.containers[0].image = index.root;
+        provider.current.spec.template.spec.containers[0].image = index.child;
+    }
+    const packet = receiptFixture(deriveForwardHostDeployment(provider.job, provider.service, provider.revision));
+    const archive = index ? zipMembers([["mb03-readiness-pinned.yaml", `kind: Job\n  image: ${index.root}\n`], ["mb03-controller-manifest.json", index.raw]]) : zip(`kind: Job\n  image: ${image}\n`);
     const reviewer = {id: 359396399, login: "PlaybookNoReply"};
     const responses: Record<string, Json> = Object.fromEntries(Object.entries(structuredClone(sources)).map(([path, value]) => ["https://api.github.com/" + path, value]));
     responses[root + "/issues/comments/1"] = {id: 1, issue_url: root + "/issues/95", user: reviewer, body: "Independently verified MB-03 rehearsal PASS " + pd(packet.receipt), updated_at: "2026-12-07T00:01:00Z"};
@@ -178,6 +203,21 @@ describe("authenticated forward host observation", () => {
         expect(deriveForwardHostDeployment(job, service, revision)).toEqual(python.deployment);
     });
 
+    it("matches Python when the stored recovery default is overridden by the forward execution", () => {
+        const f = providerFixture();
+        f.job.spec.template.spec.template.spec.containers[0].args[2] = "--recover-plan-ready";
+        const expected = JSON.parse(execFileSync("python3", ["-B", "-c", [
+            "import json,sys", "sys.path.insert(0,'containers/mb03-controller')", "import rehearsal_gate as gate", "x=json.load(sys.stdin)",
+            "print(json.dumps(gate.verify_deployment_exports('--forward-continuation',x['job'],x['service'],x['revision'])['plannedDeployment']))"
+        ].join("\n")], {input: JSON.stringify(f), encoding: "utf8"}));
+        expect(deriveForwardHostDeployment(f.job, f.service, f.revision)).toEqual(expected);
+        expect(expected.controllerEntrypoint).toBe(python.deployment.controllerEntrypoint);
+        expect(expected.jobSpecSha256).not.toBe(python.deployment.jobSpecSha256);
+        expect(deriveForwardPredecessorHistory(f.job, f.listing, f.current, executionName, ownerNonce)).toMatchObject({executionCount: 34});
+        f.current.spec.template.spec.containers[0].args[2] = "--recover-plan-ready";
+        expect(() => deriveForwardPredecessorHistory(f.job, f.listing, f.current, executionName, ownerNonce)).toThrow("FORWARD_EXECUTION_ARGUMENTS");
+    });
+
     it("reads source-bound policies, approved receipt, current resources and predecessor history without mutations", async () => {
         const f = networkFixture();
         const result = await observeForwardHost(f.options);
@@ -188,6 +228,59 @@ describe("authenticated forward host observation", () => {
         expect(result.observation).toMatchObject({executionAuthorized: false, executionCount: 34});
         expect(constructForwardDeploymentDecision).toHaveBeenCalledWith(result.inputs);
         expect(f.request.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+    });
+
+    it("authenticates the published index before accepting Cloud Run's Linux/amd64 child image", async () => {
+        const index = imageIndex(), f = networkFixture(index);
+        const result = await observeForwardHost(f.options);
+        expect(result.inputs.deployment.controllerImage).toBe(index.root);
+        expect(f.provider.current.spec.template.spec.containers[0].image).toBe(index.child);
+        expect(() => deriveForwardPredecessorHistory(f.provider.job, f.provider.listing, f.provider.current, executionName, ownerNonce)).toThrow("FORWARD_EXECUTION_IMAGE");
+        f.provider.current.spec.template.spec.containers[0].image = image;
+        expect(() => deriveForwardPredecessorHistory(f.provider.job, f.provider.listing, f.provider.current, executionName, ownerNonce, index.raw)).toThrow("FORWARD_EXECUTION_IMAGE");
+    });
+
+    it("accepts a retained root reference while still validating the supplied index proof", async () => {
+        const index = imageIndex(), f = networkFixture(index);
+        f.provider.current.spec.template.spec.containers[0].image = index.root;
+        const result = await observeForwardHost(f.options);
+        expect(result.inputs.deployment.controllerImage).toBe(index.root);
+        expect(result.inputs.executionCount).toBe(34);
+        const corrupt = Buffer.concat([index.raw, Buffer.from(" ")]);
+        expect(() => deriveForwardPredecessorHistory(f.provider.job, f.provider.listing, f.provider.current, executionName, ownerNonce, corrupt))
+            .toThrow("FORWARD_CONTROLLER_MANIFEST_DIGEST");
+    });
+
+    it("uses the existing Python root-to-child proof on a retained real registry index", () => {
+        const raw = readFileSync("infra/mb03/writer-readiness-controller.index.json");
+        const rootImage = image.slice(0, image.lastIndexOf("@") + 1) + "sha256:" + evidenceDigest(raw);
+        const expected = execFileSync("python3", ["-B", "-c", [
+            "import runpy,sys", "sys.path.insert(0,'containers/mb03-controller')",
+            "verify=runpy.run_path('containers/mb03-controller/verify-existing-readiness.py')['execution_image_from_index']",
+            "print(verify(sys.argv[1],sys.stdin.buffer.read()))"
+        ].join("\n"), rootImage], {input: raw, encoding: "utf8"}).trim();
+        expect(resolveForwardControllerExecutionImage(rootImage, raw)).toBe(expected);
+    });
+
+    it.each(["foreign-root", "duplicate-child", "missing-child", "malformed-digest", "wrong-media-type"])("rejects invalid index proof: %s", kind => {
+        const index = imageIndex();
+        if (kind === "duplicate-child") index.value.manifests.push(structuredClone(index.value.manifests[0]));
+        if (kind === "missing-child") index.value.manifests[0].platform.architecture = "arm64";
+        if (kind === "malformed-digest") index.value.manifests[0].digest = "sha256:not-a-digest";
+        if (kind === "wrong-media-type") index.value.manifests[0].mediaType = "application/vnd.oci.image.index.v1+json";
+        const raw = Buffer.from(JSON.stringify(index.value));
+        const rootImage = kind === "foreign-root" ? image : image.slice(0, image.lastIndexOf("@") + 1) + "sha256:" + evidenceDigest(raw);
+        expect(() => resolveForwardControllerExecutionImage(rootImage, raw)).toThrow(/FORWARD_CONTROLLER/);
+    });
+
+    it("retains direct single-manifest image identity and rejects extra artifact members", () => {
+        const raw = Buffer.from(JSON.stringify({schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json", config: {}, layers: []}));
+        const rootImage = image.slice(0, image.lastIndexOf("@") + 1) + "sha256:" + evidenceDigest(raw);
+        const publication = zipMembers([["mb03-readiness-pinned.yaml", `image: ${rootImage}\n`], ["mb03-controller-manifest.json", raw]]);
+        expect(readForwardImagePublication(publication)).toEqual({image: rootImage, controllerManifest: raw});
+        expect(resolveForwardControllerExecutionImage(rootImage, raw)).toBe(rootImage);
+        expect(() => readForwardImagePublication(zipMembers([["mb03-readiness-pinned.yaml", `image: ${image}\n`], ["mb03-readiness-pinned.yaml", `image: ${image}\n`]]))).toThrow("FORWARD_IMAGE_ARTIFACT_NAME");
+        expect(() => readForwardImagePublication(zipMembers([["mb03-readiness-pinned.yaml", `image: ${image}\n`], ["foreign.json", raw]]))).toThrow("FORWARD_IMAGE_ARTIFACT_NAME");
     });
 
     it.each(["missing", "wrong-reviewer", "wrong-digest"])("rejects %s forward parity before provider state is accepted", async kind => {

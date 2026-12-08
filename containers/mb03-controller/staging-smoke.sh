@@ -10,6 +10,17 @@ code=0
 test "$code" -eq 2
 grep -q RECOVERY_JOURNAL_BINDING /tmp/mb03-journal-read.err
 test ! -e /var/lib/pbos-private
+# Forward authorization must be rejected by the image wrapper itself, before
+# secret mounts or a staging destination exist, including malformed extra args.
+for extra in '' unexpected; do
+    code=0
+    /usr/local/bin/mb03-stage-secrets ./node_modules/.bin/tsx pbos/tools/mb03-protected-playbook-codex.ts \
+        --forward-continuation ${extra:+"$extra"} >/tmp/mb03-forward.out 2>/tmp/mb03-forward.err || code=$?
+    test "$code" -eq 2
+    test ! -s /tmp/mb03-forward.out
+    grep -qx 'MB03_SECRET_STAGE:forward-execution-not-authorized' /tmp/mb03-forward.err
+    test ! -e /var/lib/pbos-private
+done
 for directory in operator provider-public provider observation; do
     mkdir -p "/run/secrets/mb03/$directory"
 done

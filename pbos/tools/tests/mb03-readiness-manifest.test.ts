@@ -1,6 +1,7 @@
 import { makeUnsignedMissionPayload } from "../mb03-sign-mission";
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -85,20 +86,35 @@ describe("MB-03 readiness is a non-executing, secret-staged Cloud Run job", () =
     it("exercises every publisher shell step with registry-only fakes and no cloud credentials", () => {
         const dir = mkdtempSync(resolve(tmpdir(), "mb03-publisher-"));
         try {
+            const rawManifestPath = resolve("infra/mb03/writer-readiness-controller.index.json");
+            const rawManifest = readFileSync(rawManifestPath);
+            expect(rawManifest.length).toBeLessThanOrEqual(1024 * 1024);
+            const imageDigest = "sha256:" + createHash("sha256").update(rawManifest).digest("hex");
             const stub = (name: string, script: string) =>
                 writeFileSync(resolve(dir, name), "#!/bin/sh\nset -eu\n" + script, { mode: 0o700 });
-            stub("docker", 'case "$1" in build|push) ;; *) exit 91;; esac');
+            stub("docker", [
+                'case "$1" in',
+                '  build|push) ;;',
+                '  buildx)',
+                '    test "$#" -eq 5',
+                '    test "$2 $3 $4" = "imagetools inspect --raw"',
+                '    test "$5" = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@$MB03_PUBLISH_TEST_DIGEST"',
+                '    cat "$MB03_PUBLISH_TEST_MANIFEST" ;;',
+                '  *) exit 91 ;;',
+                "esac"
+            ].join("\n"));
             stub("gcloud", [
                 'case "$1 $2 $3" in',
                 '  "artifacts repositories describe" | "auth configure-docker us-west1-docker.pkg.dev") ;;',
-                '  "artifacts docker images") test "$4" = describe; printf "sha256:%064d\\n" 1 ;;',
+                '  "artifacts docker images") test "$4" = describe; printf "%s\\n" "$MB03_PUBLISH_TEST_DIGEST" ;;',
                 '  *) echo "Unexpected cloud call: $1 $2" >&2; exit 92 ;;',
                 "esac"
             ].join("\n"));
             const env = {
                 PATH: dir + ":/usr/bin:/bin", HOME: dir, RUNNER_TEMP: dir, GITHUB_REF: "refs/heads/main",
                 GITHUB_SHA: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", timeout: publisherStepTimeoutMs }).trim(),
-                GITHUB_ENV: resolve(dir, "env"), GITHUB_STEP_SUMMARY: resolve(dir, "summary"), PINNED: ""
+                GITHUB_ENV: resolve(dir, "env"), GITHUB_STEP_SUMMARY: resolve(dir, "summary"), PINNED: "",
+                MB03_PUBLISH_TEST_DIGEST: imageDigest, MB03_PUBLISH_TEST_MANIFEST: rawManifestPath
             };
             writeFileSync(env.GITHUB_ENV, "");
             const publisher = workflow.split("\n  publish-staging-image:\n")[1]?.split(/^  [\w-]+:\s*$/m, 1)[0];
@@ -110,8 +126,26 @@ describe("MB-03 readiness is a non-executing, secret-staged Cloud Run job", () =
             }
             expect(env.PINNED).toMatch(/@sha256:[0-9a-f]{64}$/);
             expect(readFileSync(resolve(dir, "mb03-readiness-pinned.yaml"), "utf8")).toContain("image: " + env.PINNED);
+            expect(readFileSync(resolve(dir, "mb03-controller-manifest.json"))).toEqual(rawManifest);
+            expect(publisher).toContain("${{ runner.temp }}/mb03-controller-manifest.json");
+
+            // A registry response that names different bytes must stop before
+            // emitting a usable readiness manifest or passing its pin onward.
+            const buildScript = blocks.find(([, script]) => script.includes("docker push"))?.[1];
+            expect(buildScript).toBeDefined();
+            writeFileSync(env.GITHUB_ENV, "");
+            rmSync(resolve(dir, "mb03-readiness-pinned.yaml"));
+            const rejected = spawnSync("bash", ["-euo", "pipefail", "-c", buildScript!.replace(/^          /gm, "")], {
+                env: {...env, PINNED: "", MB03_PUBLISH_TEST_DIGEST: "sha256:" + "0".repeat(64)},
+                timeout: publisherStepTimeoutMs
+            });
+            expect(rejected.error).toBeUndefined();
+            expect(rejected.status).toBe(1);
+            expect(readFileSync(resolve(dir, "mb03-controller-manifest.json"))).toEqual(rawManifest);
+            expect(existsSync(resolve(dir, "mb03-readiness-pinned.yaml"))).toBe(false);
+            expect(readFileSync(env.GITHUB_ENV, "utf8")).toBe("");
         } finally { rmSync(dir, { recursive: true, force: true }); }
-    }, 4 * publisherStepTimeoutMs + 5_000); // Git lookup, three workflow shell steps, and fixture cleanup.
+    }, 5 * publisherStepTimeoutMs + 5_000); // Git lookup, three shell steps, one rejection, and cleanup.
 
     it("rejects a manual image request for the wrong SHA, branch, attempt or a simultaneous live check", () => {
         const script = workflow.split("      - name: Validate manual image publication scope")[1]

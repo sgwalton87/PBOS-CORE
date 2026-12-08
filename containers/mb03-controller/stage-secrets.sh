@@ -6,6 +6,19 @@ if [ "$(id -u)" -ne 0 ]; then
   echo 'MB03_SECRET_STAGE:wrong-uid' >&2
   exit 2
 fi
+# The image wrapper must honor the same forward authorization stop before
+# staging even a single secret. Run the guard without root privileges; after
+# a separately reviewed authorization change the normal handoff still applies.
+if [ "$#" -ge 3 ] && [ "$1" = "./node_modules/.bin/tsx" ] &&
+   [ "$2" = "pbos/tools/mb03-protected-playbook-codex.ts" ] &&
+   [ "$3" = "--forward-continuation" ]; then
+  if ! gosu node ./node_modules/.bin/tsx --eval \
+      'require("./pbos/production-runtime/mission-forward-claim.ts").assertForwardExecutionAuthorized()' \
+      >/dev/null 2>&1; then
+    echo 'MB03_SECRET_STAGE:forward-execution-not-authorized' >&2
+    exit 2
+  fi
+fi
 # Isolated readiness probes run as node without staging mission secrets.
 if [ "$#" -eq 3 ] && [ "$1" = "./node_modules/.bin/tsx" ] &&
    [ "$2" = "pbos/tools/mb03-protected-playbook-codex.ts" ] &&
