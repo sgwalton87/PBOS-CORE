@@ -95,3 +95,42 @@ export function assertForwardProviderKey(
         candidate.deployment.providerPublicKeySha256
     );
 }
+
+
+// Provider-backed callers must read each exact immutable generation afresh.
+// Keep the original synchronous validators for offline independent verification.
+export function forwardParentReadbackUris(): readonly string[] {
+    const d = predecessor.decision;
+    return [
+        d.reservation + "#" + candidate.originalGeneration,
+        d.predecessorReservation + "#" + candidate.parentGeneration,
+        d.reservation + ".successor-2#" + candidate.spentGeneration
+    ];
+}
+
+export function forwardClaimReadbackUri(generation: string): string {
+    assert.match(generation, /^[1-9][0-9]*$/);
+    assert.ok(![candidate.originalGeneration, candidate.parentGeneration,
+        candidate.spentGeneration].includes(generation));
+    return predecessor.decision.reservation + ".successor-3#" + generation;
+}
+
+async function readForwardSnapshot(uris: readonly string[], read: (uri: string) => unknown) {
+    const records = new Map<string, unknown>();
+    for (const uri of uris) records.set(uri, await read(uri));
+    return (uri: string) => {
+        assert.ok(records.has(uri), "FORWARD_READBACK_NOT_COLLECTED");
+        return records.get(uri);
+    };
+}
+
+export async function verifyForwardParentReadbackAsync(read: (uri: string) => unknown) {
+    verifyForwardParentReadback(await readForwardSnapshot(forwardParentReadbackUris(), read));
+}
+
+export async function verifyForwardClaimReadbackAsync(nonce: string, generation: string,
+    read: (uri: string) => unknown, decisionSha256 = forwardCandidateDigest) {
+    expectedForwardClaim(nonce, decisionSha256);
+    const uris = [...forwardParentReadbackUris(), forwardClaimReadbackUri(generation)];
+    verifyForwardClaimReadback(nonce, generation, await readForwardSnapshot(uris, read), decisionSha256);
+}
