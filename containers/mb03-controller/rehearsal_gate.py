@@ -1344,8 +1344,41 @@ def check_forward_decision_binding(decision, packet):
 
 
 
+
+def check_forward_parity_packet(
+        packet, independently_observed):
+    """Authenticate scope-aware parity without granting authority."""
+    from forward_parity import verify_reviewed_forward_parity
+
+    receipt = packet["receipt"]
+    parity = receipt["forwardParity"]
+
+    require(
+        set(parity) == {"record", "reviewComment"},
+        "Forward parity packet fields mismatch"
+    )
+
+    result = verify_reviewed_forward_parity(
+        receipt["missionContract"],
+        receipt["observedContract"],
+        parity["record"],
+        independently_observed,
+        parity["reviewComment"],
+    )
+
+    require(
+        result["missionExecutionAuthorized"] is False
+        and result["certificationGranted"] is False,
+        "Parity verification granted unexpected authority"
+    )
+
+    return result
+
+
+
 def require_passing_rehearsal(
-        controller_mode, *, forward_decision=None):
+        controller_mode, *, forward_decision=None,
+        independently_observed_parity=None):
     try:
         packet = load_packet()
         receipt = packet["receipt"]
@@ -1353,6 +1386,12 @@ def require_passing_rehearsal(
         if forward_decision is not None:
             check_forward_decision_binding(
                 forward_decision, packet)
+
+        if independently_observed_parity is not None:
+            require(forward_decision is not None,
+                    "Forward parity requires external decision")
+            check_forward_parity_packet(
+                packet, independently_observed_parity)
 
         number = packet["reviewComment"]
         require(type(number) is int and number > 0, "Missing independent rehearsal review ID")
@@ -1370,6 +1409,10 @@ def require_passing_rehearsal(
         if forward_decision is not None:
             check_forward_decision_binding(
                 forward_decision, packet)
+
+        if independently_observed_parity is not None:
+            check_forward_parity_packet(
+                packet, independently_observed_parity)
 
     except HandoffError:
         raise
