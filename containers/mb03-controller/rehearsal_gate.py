@@ -1300,10 +1300,60 @@ def verify_ack_drill(receipt):
     return execution_credential_versions(obj, container)
 
 
-def require_passing_rehearsal(controller_mode):
+
+def check_forward_decision_binding(decision, packet):
+    """Bind an independently verified rehearsal to one external decision.
+
+    This is an evidence-binding check, not execution authority.
+    The caller must complete the existing provider verification.
+    """
+    require(isinstance(decision, dict),
+            "Missing external forward decision")
+    require(
+        decision.get("schema") ==
+        "pbos.mb03.forward-deployment-decision.v1",
+        "External forward decision schema mismatch")
+    require(decision.get("executionAuthorized") is False,
+            "Unexpected execution authority")
+    require(decision.get("missionId") == "MB03-MISSION-001",
+            "External decision mission mismatch")
+    require(decision.get("repository") ==
+            "sgwalton87/playbook-platform",
+            "External decision repository mismatch")
+
+    receipt = packet["receipt"]
+    require(receipt["missionId"] == decision["missionId"],
+            "Rehearsal mission mismatch")
+    require(receipt["status"] == "PASS",
+            "Rehearsal has not passed")
+    require(
+        decision.get("rehearsalReceiptSha256") ==
+        digest(receipt),
+        "External decision rehearsal digest mismatch")
+    require(
+        type(decision.get("rehearsalReviewComment")) is int
+        and type(packet.get("reviewComment")) is int
+        and decision["rehearsalReviewComment"] > 0
+        and decision["rehearsalReviewComment"] ==
+        packet["reviewComment"],
+        "External decision review identity mismatch")
+    require(
+        decision.get("deployment") ==
+        receipt["plannedDeployment"],
+        "External decision rehearsal deployment mismatch")
+
+
+
+def require_passing_rehearsal(
+        controller_mode, *, forward_decision=None):
     try:
         packet = load_packet()
         receipt = packet["receipt"]
+
+        if forward_decision is not None:
+            check_forward_decision_binding(
+                forward_decision, packet)
+
         number = packet["reviewComment"]
         require(type(number) is int and number > 0, "Missing independent rehearsal review ID")
         review_path = f"repos/{REPO}/issues/comments/{number}"
@@ -1316,6 +1366,11 @@ def require_passing_rehearsal(controller_mode):
         # Recheck both the serving pins and the reviewer’s decision after the provider queries.
         current = deployment(controller_mode)
         check(packet, gh_json(review_path), current, Decimal(time.time_ns()).scaleb(-9))
+
+        if forward_decision is not None:
+            check_forward_decision_binding(
+                forward_decision, packet)
+
     except HandoffError:
         raise
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
