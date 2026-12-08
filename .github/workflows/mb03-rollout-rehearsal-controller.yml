@@ -14,6 +14,9 @@ on:
       - containers/mb03-controller/successor_handoff.py
       - containers/mb03-controller/tests/test_rehearsal_controller_rollout.py
       - containers/mb03-controller/tests/test_terminal_handoff.py
+      - pbos/production-runtime/forward-host-observation.ts
+      - pbos/tools/mb03-verify-forward-image-publication.ts
+      - tests/mission-forward-host-observation.test.ts
   workflow_dispatch:
     inputs:
       mode:
@@ -28,8 +31,14 @@ on:
       image_source:
         description: Choose the reviewed image publication for the source job generation
         type: choice
-        options: [current-main, generation-42-publication, generation-43-publication, generation-44-publication, generation-45-publication, generation-46-publication, generation-47-publication, generation-48-publication]
+        options: [current-main, generation-42-publication, generation-43-publication, generation-44-publication, generation-45-publication, generation-46-publication, generation-47-publication, generation-48-publication, forward-disabled-publication]
         default: current-main
+      published_core:
+        description: Exact image source SHA for forward-disabled-publication only
+        type: string
+      image_publication_run_id:
+        description: Successful owner-dispatched image publication run for forward-disabled-publication only
+        type: string
       reviewed_plan_sha:
         description: Exact plan SHA-256 for apply, blank for plan
         type: string
@@ -47,14 +56,23 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_rehearsal_controller_rollout.py
       - run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_terminal_handoff.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: ./node_modules/.bin/vitest run tests/mission-forward-host-observation.test.ts
 
   staging-rollout:
-    name: Preview or update the reviewed controller image (no job execution)
+    name: Preview or update the reviewed controller configuration (no job execution)
     needs: verify
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'sgwalton87/PBOS-CORE' &&
       github.ref == 'refs/heads/main' && github.actor_id == '294628948' && github.run_attempt == '1' &&
       inputs.reviewed_core == github.sha &&
+      ((inputs.image_source == 'forward-disabled-publication' && inputs.published_core && inputs.image_publication_run_id) ||
+       (inputs.image_source != 'forward-disabled-publication' && !inputs.published_core && !inputs.image_publication_run_id)) &&
       ((inputs.mode == 'plan' && !inputs.reviewed_plan_sha) || (inputs.mode == 'apply' && inputs.reviewed_plan_sha))
     runs-on: ubuntu-latest
     environment: pbos-genesis-staging
@@ -71,6 +89,13 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: inputs.image_source == 'forward-disabled-publication'
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+        if: inputs.image_source == 'forward-disabled-publication'
       - uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
@@ -83,10 +108,25 @@ jobs:
           ROLLOUT_MODE: ${{ inputs.mode }}
           REVIEWED_CORE: ${{ inputs.reviewed_core }}
           IMAGE_SOURCE: ${{ inputs.image_source }}
+          PUBLISHED_CORE: ${{ inputs.published_core }}
+          IMAGE_PUBLICATION_RUN_ID: ${{ inputs.image_publication_run_id }}
           REVIEWED_PLAN_SHA: ${{ inputs.reviewed_plan_sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVIEWED_CORE"
+          if [[ "$IMAGE_SOURCE" == forward-disabled-publication ]]; then
+            [[ "$PUBLISHED_CORE" =~ ^[a-f0-9]{40}$ ]]
+            [[ "$IMAGE_PUBLICATION_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+            python3 containers/mb03-controller/rehearsal_controller_rollout.py \
+              --mode "$ROLLOUT_MODE" --core "$REVIEWED_CORE" --image-source "$PUBLISHED_CORE" \
+              --image-publication-run-id "$IMAGE_PUBLICATION_RUN_ID" --reviewed-plan-sha "$REVIEWED_PLAN_SHA" \
+              | tee "$RUNNER_TEMP/controller-rollout-result.json"
+            jq -r '.requiredApprovalComment // empty' "$RUNNER_TEMP/controller-rollout-result.json" >> "$GITHUB_STEP_SUMMARY"
+            jq . "$RUNNER_TEMP/controller-rollout-result.json" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          test -z "$PUBLISHED_CORE"
+          test -z "$IMAGE_PUBLICATION_RUN_ID"
           image=us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller
           source="$REVIEWED_CORE"
           if [[ "$IMAGE_SOURCE" == generation-42-publication ]]; then

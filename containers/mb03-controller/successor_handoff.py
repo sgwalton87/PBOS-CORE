@@ -1,4 +1,4 @@
-"""One image-only rollout or one separate, owner-confirmed terminal successor. No retry."""
+"""One reviewed controller rollout or one separate, owner-confirmed terminal successor. No retry."""
 import copy
 import hashlib
 from pathlib import Path
@@ -55,6 +55,10 @@ PATCH_INPUT_SCHEMA = "pbos.mb03.generation-46-controller-refresh.v1"
 CLOSING_SOURCE = "5e9f01f0782b4d3644dcf86b7e1d7787d4338441"
 CLOSING_INDEX = h.HERE.parents[1] / "infra/mb03/controller-5e9f01f.index.json"
 CLOSING_SCHEMA = "pbos.mb03.generation-48-controller-refresh.v1"
+FORWARD_CANDIDATE = json.loads((h.HERE.parents[1] / "infra/mb03/mission-001-forward-candidate.json").read_text())
+FORWARD_DISABLED_SCHEMA = "pbos.mb03.generation-49-disabled-controller-refresh.v1"
+FORWARD_SPEC_SHA = FORWARD_CANDIDATE["deployment"]["jobSpecSha256"]
+FORWARD_CONTROLLER_IMAGE = FORWARD_CANDIDATE["deployment"]["controllerImage"]
 GEN48_INDEX_DIGEST = "sha256:b6a1a2f73f86015d3f1c7f1542fa8464b663296c7ec182636b0c71df84a2031e"
 GEN48_AMD64_DIGEST = "sha256:c3ba829a29019e79ff0df4ffac695f60b9577518a312d1f61497f0338127cbff"
 GEN48_SPEC_SHA = "ccd378fd7f690ffcf6e9277cfd33a6d619f1917d17464ed263db71b76b4e7df2"
@@ -84,7 +88,9 @@ def checksum(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def approval_comment(plan_sha, generation=41):
+def approval_comment(plan_sha, generation=41, *, disabled=False):
+    if disabled:
+        return f"I approve the MB-03 staging generation-{generation} controller rollout with live execution disabled for plan {plan_sha}."
     return f"I approve the MB-03 staging generation-{generation} controller-only rollout for plan {plan_sha}."
 
 
@@ -178,9 +184,40 @@ def worker_image_pin(spec):
     return entries[0]
 
 
-def candidate_spec(before, controller_image, update_worker):
+def mission_execution_flag(spec):
+    container = h.promotion["container"](spec)
+    env = container.get("env")
+    require(isinstance(env, list), "Expected the existing mission execution flag")
+    entries = [entry for entry in env if isinstance(entry, dict) and entry.get("name") == "PBOS_MISSION_EXECUTION_APPROVED"]
+    require(len(entries) == 1 and set(entries[0]) == {"name", "value"}
+            and entries[0]["value"] in ("true", "false"), "Expected one literal true/false mission execution flag")
+    return entries[0]
+
+
+def checked_forward_publication(publication, workflow_core, candidate_core, image):
+    fields = {"runId", "sourceCommit", "artifactId", "artifactSha256", "image", "controllerAmd64Image"}
+    require(isinstance(publication, dict) and set(publication) == fields,
+            "Expected the exact authenticated forward publication evidence")
+    require(isinstance(workflow_core, str) and re.fullmatch(r"[0-9a-f]{40}", workflow_core),
+            "Expected the exact rollout workflow commit")
+    require(isinstance(publication["runId"], str) and re.fullmatch(r"[1-9][0-9]*", publication["runId"])
+            and type(publication["artifactId"]) is int and 0 < publication["artifactId"] < 2**53
+            and isinstance(publication["artifactSha256"], str)
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", publication["artifactSha256"])
+            and publication["sourceCommit"] == candidate_core and publication["image"] == image,
+            "Forward publication does not bind the candidate source and image")
+    child = publication["controllerAmd64Image"]
+    require(isinstance(child, str) and child.startswith(h.CONTROLLER.split("@")[0] + "@")
+            and child == checked_image(child.rsplit("@", 1)[-1]), "Expected the published Linux AMD64 controller image")
+    return copy.deepcopy(publication)
+
+
+def candidate_spec(before, controller_image, update_worker, *, disable_mission=False):
     spec = copy.deepcopy(before)
     h.promotion["container"](spec)["image"] = controller_image
+    if disable_mission:
+        require(not update_worker, "Disabled forward preparation preserves the worker image")
+        mission_execution_flag(spec)["value"] = "false"
     if update_worker:
         pin = worker_image_pin(spec)
         require(pin["value"] == PACKET["decision"]["laterBoot"]["image"], "Worker image is not the reviewed predecessor")
@@ -190,7 +227,7 @@ def candidate_spec(before, controller_image, update_worker):
 
 def transition_source(job):
     generation = int(job["metadata"]["generation"])
-    if generation in (REHEARSAL_GENERATION, 42, 43, 44, 45, 46, 47, 48):
+    if generation in (REHEARSAL_GENERATION, 42, 43, 44, 45, 46, 47, 48, 49):
         spec_sha, digest = {
             REHEARSAL_GENERATION: (REHEARSAL_SPEC_SHA, REHEARSAL_CONTROLLER_DIGEST),
             42: (DRILL_SPEC_SHA, DRILL_BASELINE_DIGEST),
@@ -200,7 +237,14 @@ def transition_source(job):
             46: (GEN46_SPEC_SHA, GEN46_INDEX_DIGEST),
             48: (GEN48_SPEC_SHA, GEN48_INDEX_DIGEST),
             47: (GEN47_SPEC_SHA, GEN47_INDEX_DIGEST),
+            49: (FORWARD_SPEC_SHA, FORWARD_CONTROLLER_IMAGE.rsplit("@", 1)[-1]),
         }[generation]
+        if generation == 49:
+            require(FORWARD_CANDIDATE["executionAuthorized"] is False
+                    and FORWARD_CANDIDATE["deployment"]["jobGeneration"] == "49"
+                    and FORWARD_CANDIDATE["baselineCount"] == 34
+                    and FORWARD_CANDIDATE["latestExecution"] == terminal.JOB + "-gj87g",
+                    "Forward baseline differs from the recorded generation-49 candidate")
         check_signed_job_identity(job, generation)
         require(checksum(job["spec"]) == spec_sha, f"Generation {generation} job spec differs from the reviewed rollout")
         require(type(job["status"]["executionCount"]) is int and job["status"]["executionCount"] == 34 and
@@ -213,17 +257,27 @@ def transition_source(job):
     return DEPLOYED_GENERATION, image
 
 
-def preview_rehearsal_image_transition(job, execution, candidate_core, candidate_digest, *, update_worker=False):
-    """Bind an image-only proposal to local provider snapshots for independent review."""
+def preview_rehearsal_image_transition(job, execution, candidate_core, candidate_digest, *, update_worker=False,
+                                       forward_publication=None, workflow_core=None):
+    """Bind the permitted controller changes to provider snapshots for independent review."""
     after = checked_image(candidate_digest)
     generation, before = transition_source(job)
+    forward_disabled = forward_publication is not None
+    require(forward_disabled == (generation == 49),
+            "Generation 49 requires the explicit disabled forward publication transition")
+    require(forward_disabled or workflow_core is None, "Workflow commit is only valid for disabled forward preparation")
     h.promotion["require_replaceable_metadata"](job["metadata"])
     require(isinstance(candidate_core, str) and re.fullmatch(r"[0-9a-f]{40}", candidate_core)
             and candidate_core != DEPLOYED_IMAGE_SOURCE
             and after not in (before, h.IMAGE, continuation.IMAGE, checked_image(DEPLOYED_DIGEST)),
             "New candidate Core commit and controller image are required")
+    publication = None
+    if forward_disabled:
+        require(not update_worker and candidate_core != CLOSING_SOURCE,
+                "Disabled forward preparation requires a new controller source and unchanged worker")
+        publication = checked_forward_publication(forward_publication, workflow_core, candidate_core, after)
     schema = TWO_IMAGE_TRANSITION_SCHEMA if update_worker else TRANSITION_SCHEMA
-    if generation in (REHEARSAL_GENERATION, 42, 43, 44, 45, 46, 47, 48):
+    if generation in (REHEARSAL_GENERATION, 42, 43, 44, 45, 46, 47, 48, 49):
         require(not update_worker, f"Generation {generation} permits only the controller image to change")
         require(candidate_core != REHEARSAL_SOURCE, "Candidate Core matches the deployed generation-41 source")
         require(checksum(execution) == REHEARSAL_EXECUTION_SHA, "Historical gj87g execution differs from the reviewed export")
@@ -248,6 +302,8 @@ def preview_rehearsal_image_transition(job, execution, candidate_core, candidate
                     "Controller image differs from the reviewed publication")
             runtime_image = h.readiness["common"]["execution_image_from_index"](after, reviewed_index)
             require(runtime_image != checked_image(previous), "Fix must change the runnable controller image")
+        elif generation == 49:
+            schema = FORWARD_DISABLED_SCHEMA
     meta, status = job["metadata"], job["status"]
     latest, count = status["latestCreatedExecution"], status["executionCount"]
     name, outcome = latest["name"], latest["completionStatus"]
@@ -277,7 +333,7 @@ def preview_rehearsal_image_transition(job, execution, candidate_core, candidate
     else:
         require(name != continuation.EXECUTION, "Execution count advanced without a new execution identity")
 
-    desired_spec = candidate_spec(job["spec"], after, update_worker)
+    desired_spec = candidate_spec(job["spec"], after, update_worker, disable_mission=forward_disabled)
     plan = {
         "schema": schema,
         "project": terminal.PROJECT, "region": REGION, "job": terminal.JOB, "jobUid": meta["uid"],
@@ -291,34 +347,49 @@ def preview_rehearsal_image_transition(job, execution, candidate_core, candidate
     if update_worker:
         plan.update(currentWorkerImage=worker_image_pin(job["spec"])["value"],
                     candidateWorkerImage=REHEARSAL_WORKER_IMAGE)
-    return {"status": "IMAGE_TRANSITION_PREVIEW", "plan": plan, "planSha256": checksum(plan), "missionAuthorized": False}
+    if forward_disabled:
+        plan.update(workflowCore=workflow_core, imagePublication=publication)
+    result = {"status": "IMAGE_TRANSITION_PREVIEW", "plan": plan, "planSha256": checksum(plan), "missionAuthorized": False}
+    if forward_disabled:
+        result["missionExecutionDisabled"] = True
+    return result
 
 
 def reviewed_transition(preview, reviewed_sha, before, execution, index_bytes):
     require(isinstance(preview, dict), "Expected a reviewed transition preview")
+    require(isinstance(preview.get("plan"), dict), "Expected a reviewed transition plan")
+    forward_disabled = preview["plan"].get("schema") == FORWARD_DISABLED_SCHEMA
     preview_fields = {"status", "plan", "planSha256", "missionAuthorized"}
+    if forward_disabled:
+        preview_fields.add("missionExecutionDisabled")
     protected_fields = preview_fields | {"controllerAmd64Image", "requiredApprovalComment"}
     fields = set(preview)
     require(fields == preview_fields or fields == protected_fields, "Unexpected transition preview fields")
     bare_preview = {key: preview[key] for key in preview_fields}
     plan = bare_preview["plan"]
     schema = plan["schema"]
-    require(schema in (TRANSITION_SCHEMA, TWO_IMAGE_TRANSITION_SCHEMA, REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA, COLLECTOR_FIX_SCHEMA, REHEARSAL_EDIT_SCHEMA, PATCH_INPUT_SCHEMA, PARITY_SCHEMA, CLOSING_SCHEMA), "Unrecognized image transition plan")
+    require(schema in (TRANSITION_SCHEMA, TWO_IMAGE_TRANSITION_SCHEMA, REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA, COLLECTOR_FIX_SCHEMA, REHEARSAL_EDIT_SCHEMA, PATCH_INPUT_SCHEMA, PARITY_SCHEMA, CLOSING_SCHEMA, FORWARD_DISABLED_SCHEMA), "Unrecognized image transition plan")
     update_worker = schema == TWO_IMAGE_TRANSITION_SCHEMA
     image_digest = plan["candidateImage"].rsplit("@", 1)[-1]
+    forward_options = {"forward_publication": plan["imagePublication"], "workflow_core": plan["workflowCore"]} if forward_disabled else {}
     expected = preview_rehearsal_image_transition(before, execution, plan["candidateCore"], image_digest,
-                                                  update_worker=update_worker)
+                                                  update_worker=update_worker, **forward_options)
     require(reviewed_sha == expected["planSha256"] and checksum(bare_preview) == checksum(expected),
             "Image transition differs from the independently reviewed plan SHA-256")
     require(0 < len(index_bytes) <= 1024 * 1024, "Expected the local published controller OCI index")
     image = expected["plan"]["candidateImage"]
     amd64 = h.readiness["common"]["execution_image_from_index"](image, index_bytes)
+    if forward_disabled:
+        require(amd64 == plan["imagePublication"]["controllerAmd64Image"],
+                "Forward publication AMD64 image differs from the verified registry index")
+        previous_amd64 = h.readiness["common"]["execution_image_from_index"](FORWARD_CONTROLLER_IMAGE, CLOSING_INDEX.read_bytes())
+        require(amd64 != previous_amd64, "Disabled forward preparation must change the runnable controller image")
     if fields == protected_fields:
-        require(schema in (REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA, COLLECTOR_FIX_SCHEMA, REHEARSAL_EDIT_SCHEMA, PATCH_INPUT_SCHEMA, PARITY_SCHEMA, CLOSING_SCHEMA)
+        require(schema in (REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA, COLLECTOR_FIX_SCHEMA, REHEARSAL_EDIT_SCHEMA, PATCH_INPUT_SCHEMA, PARITY_SCHEMA, CLOSING_SCHEMA, FORWARD_DISABLED_SCHEMA)
                 and preview["controllerAmd64Image"] == amd64
-                and preview["requiredApprovalComment"] == approval_comment(reviewed_sha, plan["generation"]),
+                and preview["requiredApprovalComment"] == approval_comment(reviewed_sha, plan["generation"], disabled=forward_disabled),
                 "Protected transition summary differs from the verified image or approval comment")
-    return candidate_spec(before["spec"], image, update_worker), amd64
+    return candidate_spec(before["spec"], image, update_worker, disable_mission=forward_disabled), amd64
 
 
 def verify_rehearsal_image_transition(preview, reviewed_sha, before, execution, after, index_bytes):
@@ -344,9 +415,12 @@ def verify_rehearsal_image_transition(preview, reviewed_sha, before, execution, 
     effective = h.promotion["effective_spec"]
     require(checksum(effective(after["spec"])) == checksum(effective(desired_spec)),
             "Signed controller export differs from the reviewed image changes")
-    return {"status": "IMAGE_TRANSITION_EXPORTS_VERIFIED", "planSha256": reviewed_sha,
+    result = {"status": "IMAGE_TRANSITION_EXPORTS_VERIFIED", "planSha256": reviewed_sha,
             "generation": next_generation, "executionCount": after_status["executionCount"],
             "controllerAmd64Image": amd64, "missionAuthorized": False}
+    if preview["plan"]["schema"] == FORWARD_DISABLED_SCHEMA:
+        result["missionExecutionDisabled"] = True
+    return result
 
 
 def prospective_rehearsal_image_parity(preview, reviewed_sha, before, execution, index_bytes):
@@ -354,6 +428,8 @@ def prospective_rehearsal_image_parity(preview, reviewed_sha, before, execution,
     worker = worker_image_pin(desired_spec)["value"]
     result = {"status": "REHEARSAL_IMAGE_PINS_MATCH_PROPOSAL", "planSha256": reviewed_sha,
               "controllerAmd64Image": amd64, "candidateWorkerImage": worker, "missionAuthorized": False}
+    if preview["plan"]["schema"] == FORWARD_DISABLED_SCHEMA:
+        result["missionExecutionDisabled"] = True
     if worker != REHEARSAL_WORKER_IMAGE:
         result.update(status="BLOCKED", reason="Candidate signed job lacks the reviewed rehearsal worker image",
                       requiredWorkerImage=REHEARSAL_WORKER_IMAGE)
@@ -374,7 +450,7 @@ def read_rehearsal_transition_baseline(request):
 
 def rollout_reviewed_rehearsal_transition(request, mode, preview, reviewed_sha, index_bytes, *, pause=time.sleep):
     """Preview or replace the signed job once after a protected caller verifies independent approval."""
-    require(mode in ("--preview", "--apply") and preview["plan"]["schema"] in (TWO_IMAGE_TRANSITION_SCHEMA, REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA, COLLECTOR_FIX_SCHEMA, REHEARSAL_EDIT_SCHEMA, PATCH_INPUT_SCHEMA, PARITY_SCHEMA, CLOSING_SCHEMA),
+    require(mode in ("--preview", "--apply") and preview["plan"]["schema"] in (TWO_IMAGE_TRANSITION_SCHEMA, REFRESH_SCHEMA, DRILL_REFRESH_SCHEMA, WORKER_FIX_SCHEMA, COLLECTOR_FIX_SCHEMA, REHEARSAL_EDIT_SCHEMA, PATCH_INPUT_SCHEMA, PARITY_SCHEMA, CLOSING_SCHEMA, FORWARD_DISABLED_SCHEMA),
             "Expected a reviewed rehearsal rollout")
     require(isinstance(reviewed_sha, str) and re.fullmatch(r"[0-9a-f]{64}", reviewed_sha)
             and reviewed_sha == preview["planSha256"], "Expected the independently reviewed plan SHA-256")
@@ -393,10 +469,13 @@ def rollout_reviewed_rehearsal_transition(request, mode, preview, reviewed_sha, 
     h.promotion["apply_reviewed"](mode, request, pause, before, manifest, h.promotion["effective_spec"](desired),
                                   check_readback, source_generation, endpoint=h.promotion["ENDPOINT"])
     applied = mode == "--apply"
-    return {"status": "REHEARSAL_IMAGE_TRANSITION_VERIFIED" if applied else "SERVER_PREVIEW_VERIFIED",
+    result = {"status": "REHEARSAL_IMAGE_TRANSITION_VERIFIED" if applied else "SERVER_PREVIEW_VERIFIED",
             "planSha256": reviewed_sha, "generation": source_generation + int(applied),
             "executionCount": before["status"]["executionCount"], "controllerAmd64Image": amd64,
             "missionAuthorized": False}
+    if preview["plan"]["schema"] == FORWARD_DISABLED_SCHEMA:
+        result["missionExecutionDisabled"] = True
+    return result
 
 
 def rollout(request, image, mode):

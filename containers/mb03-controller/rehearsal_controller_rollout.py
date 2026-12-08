@@ -1,5 +1,6 @@
-"""Protected preview and exact image-only rollout of the existing staging controller."""
+"""Protected rollout of the existing staging controller, including a disabled forward preparation."""
 import argparse
+import base64
 import http.client
 import json
 import os
@@ -17,7 +18,7 @@ ENVIRONMENT = "pbos-genesis-staging"
 REVIEWER = 359396399
 
 
-def check_run_scope(run_id, core, reviewed_plan_sha=None, api=gh_json, generation=41):
+def check_run_scope(run_id, core, reviewed_plan_sha=None, api=gh_json, generation=41, *, disabled=False):
     require(isinstance(run_id, str) and re.fullmatch(r"[1-9][0-9]*", run_id)
             and re.fullmatch(r"[0-9a-f]{40}", core), "Expected the protected GitHub run and exact Core SHA")
     path = f"repos/{REPO}/actions/runs/{run_id}"
@@ -34,17 +35,52 @@ def check_run_scope(run_id, core, reviewed_plan_sha=None, api=gh_json, generatio
     reviews = [row for row in api(path + "/approvals")
                if row["user"]["id"] == REVIEWER and any(env["name"] == ENVIRONMENT for env in row["environments"])]
     require(len(reviews) == 1 and reviews[0]["state"] == "approved"
-            and reviews[0].get("comment", "").strip() == approval_comment(reviewed_plan_sha, generation),
+            and reviews[0].get("comment", "").strip() == approval_comment(reviewed_plan_sha, generation, disabled=disabled),
             "The protected environment reviewer did not approve this exact plan SHA-256")
 
 
-def run(mode, run_id, core, digest, reviewed_sha, index, *, image_source=None, api=gh_json, request=transition.h.request_cloud):
+def read_forward_publication(source, run_id):
+    """Reuse the authenticated artifact reader; never accept a caller-authored proof file."""
+    require(isinstance(source, str) and re.fullmatch(r"[0-9a-f]{40}", source)
+            and isinstance(run_id, str) and re.fullmatch(r"[1-9][0-9]*", run_id),
+            "Expected the exact forward image source and publication run")
+    root = Path(__file__).resolve().parents[2]
+    result = subprocess.run(
+        ["node", "--import", "tsx", str(root / "pbos/tools/mb03-verify-forward-image-publication.ts"),
+         "--source", source, "--run-id", run_id],
+        cwd=root, check=True, capture_output=True, timeout=65,
+    )
+    require(0 < len(result.stdout) <= 2 * 1024 * 1024, "Unexpected forward publication result size")
+    publication = json.loads(result.stdout)
+    fields = {"runId", "sourceCommit", "artifactId", "artifactSha256", "image", "controllerAmd64Image"}
+    require(isinstance(publication, dict) and set(publication) == fields | {"controllerManifestBase64"},
+            "Unexpected forward publication evidence fields")
+    require(publication["runId"] == run_id and publication["sourceCommit"] == source
+            and type(publication["artifactId"]) is int and publication["artifactId"] > 0
+            and isinstance(publication["artifactSha256"], str)
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", publication["artifactSha256"]),
+            "Forward publication identity differs from the requested source or run")
+    encoded = publication.pop("controllerManifestBase64")
+    require(isinstance(encoded, str), "Expected the authenticated raw controller manifest")
+    index = base64.b64decode(encoded, validate=True)
+    require(0 < len(index) <= 1024 * 1024, "Unexpected controller manifest size")
+    image = publication["image"]
+    require(isinstance(image, str) and image == transition.checked_image(image.rsplit("@", 1)[-1]),
+            "Forward publication names an unexpected controller image")
+    amd64 = transition.h.readiness["common"]["execution_image_from_index"](image, index)
+    require(amd64 == publication["controllerAmd64Image"], "Forward publication runtime image differs")
+    return publication, index
+
+
+def run(mode, run_id, core, digest, reviewed_sha, index, *, image_source=None, image_publication_run_id=None,
+        api=gh_json, request=transition.h.request_cloud, publication_reader=read_forward_publication):
     apply = mode == "apply"
     require(mode in ("plan", "apply") and (bool(reviewed_sha) == apply),
             "Apply requires a reviewed plan SHA-256 and plan mode requires it to be blank")
     approval = reviewed_sha if apply else None
     source = image_source or core
-    generation, schema = {
+    disabled = image_publication_run_id is not None
+    generation, schema = (49, transition.FORWARD_DISABLED_SCHEMA) if disabled else {
         transition.DRILL_PUBLICATION_CORE: (42, transition.DRILL_REFRESH_SCHEMA),
         transition.WORKER_FIX_SOURCE: (43, transition.WORKER_FIX_SCHEMA),
         transition.COLLECTOR_FIX_SOURCE: (44, transition.COLLECTOR_FIX_SCHEMA),
@@ -53,38 +89,58 @@ def run(mode, run_id, core, digest, reviewed_sha, index, *, image_source=None, a
         transition.PARITY_SOURCE: (47, transition.PARITY_SCHEMA),
         transition.PATCH_INPUT_SOURCE: (46, transition.PATCH_INPUT_SCHEMA),
     }.get(source, (41, transition.REFRESH_SCHEMA))
-    require(source == core or generation in (42, 43, 44, 45, 46, 47, 48), "Unreviewed image source")
-    check_run_scope(run_id, core, approval, api, generation)
+    require(isinstance(source, str) and re.fullmatch(r"[0-9a-f]{40}", source)
+            and (disabled or source == core or generation in (42, 43, 44, 45, 46, 47, 48)), "Unreviewed image source")
+    if disabled:
+        require(isinstance(image_publication_run_id, str) and re.fullmatch(r"[1-9][0-9]*", image_publication_run_id)
+                and digest == "" and index == b"", "Forward rollout requires authenticated publication instead of supplied image evidence")
+    check_run_scope(run_id, core, approval, api, generation, disabled=disabled)
+    publication = None
+    if disabled:
+        publication, index = publication_reader(source, image_publication_run_id)
+        require(publication["runId"] == image_publication_run_id and publication["sourceCommit"] == source,
+                "Forward publication identity differs from the requested source or run")
+        digest = publication["image"].rsplit("@", 1)[-1]
     before, execution = transition.read_rehearsal_transition_baseline(request)
-    preview = transition.preview_rehearsal_image_transition(before, execution, source, digest)
+    kwargs = {"forward_publication": publication, "workflow_core": core} if disabled else {}
+    preview = transition.preview_rehearsal_image_transition(before, execution, source, digest, **kwargs)
     require(preview["plan"]["schema"] == schema, f"Expected the generation-{generation} controller-only plan")
     if not apply:
         outcome = transition.prospective_rehearsal_image_parity(preview, preview["planSha256"], before, execution, index)
         require(outcome["status"] == "REHEARSAL_IMAGE_PINS_MATCH_PROPOSAL", "The proposal does not pin the reviewed worker")
         return {**preview, "controllerAmd64Image": outcome["controllerAmd64Image"],
-                "requiredApprovalComment": approval_comment(preview["planSha256"], generation)}
+                "requiredApprovalComment": approval_comment(preview["planSha256"], generation, disabled=disabled)}
     require(preview["planSha256"] == reviewed_sha, "The staging baseline or image differs from the reviewed plan")
 
     def checked_request(method, path, body=None):
         if method == "PUT" and path == transition.h.promotion["ENDPOINT"]:
-            check_run_scope(run_id, core, approval, api, generation)
+            if disabled:
+                current_publication, current_index = publication_reader(source, image_publication_run_id)
+                require(current_publication == publication and current_index == index,
+                        "Forward publication changed before replacement")
+            check_run_scope(run_id, core, approval, api, generation, disabled=disabled)
         return request(method, path, body) if body is not None else request(method, path)
 
     return transition.rollout_reviewed_rehearsal_transition(checked_request, "--apply", preview, reviewed_sha, index)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Preview or apply a protected staging controller-only rollout from a reviewed generation")
+    parser = argparse.ArgumentParser(description="Preview or apply a protected controller rollout from a reviewed generation")
     parser.add_argument("--mode", choices=("plan", "apply"), required=True)
     parser.add_argument("--core", required=True)
     parser.add_argument("--image-source", help="Exact source commit of the published controller")
-    parser.add_argument("--candidate-digest", required=True)
-    parser.add_argument("--controller-index", type=Path, required=True)
+    parser.add_argument("--image-publication-run-id", help="Authenticated publication for a generation-49 rollout with execution disabled")
+    parser.add_argument("--candidate-digest", default="")
+    parser.add_argument("--controller-index", type=Path)
     parser.add_argument("--reviewed-plan-sha", default="")
     args = parser.parse_args()
     try:
-        index = read_evidence_export(args.controller_index, 1024 * 1024)
-        result = run(args.mode, os.environ["GITHUB_RUN_ID"], args.core, args.candidate_digest, args.reviewed_plan_sha, index, image_source=args.image_source)
+        require(bool(args.image_publication_run_id) != bool(args.controller_index),
+                "Choose the forward publication run or the historical controller index")
+        require(bool(args.candidate_digest) == bool(args.controller_index), "Historical rollout requires its exact image digest and index")
+        index = read_evidence_export(args.controller_index, 1024 * 1024) if args.controller_index else b""
+        result = run(args.mode, os.environ["GITHUB_RUN_ID"], args.core, args.candidate_digest, args.reviewed_plan_sha, index,
+                     image_source=args.image_source, image_publication_run_id=args.image_publication_run_id)
         print(json.dumps(result, sort_keys=True))
     except HandoffError as error:
         parser.exit(1, f"Controller rollout held: {error}\n")

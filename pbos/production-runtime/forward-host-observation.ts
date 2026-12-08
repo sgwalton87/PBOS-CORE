@@ -462,9 +462,9 @@ export function readForwardImagePublication(zip: Buffer): {image: string; contro
     }
     assert.equal(offset, end, "FORWARD_IMAGE_ARTIFACT_DIRECTORY");
     assert.ok(members.has("mb03-readiness-pinned.yaml"), "FORWARD_IMAGE_ARTIFACT_NAME");
-    const images = members.get("mb03-readiness-pinned.yaml")!.toString("utf8").split(/\r?\n/).filter(line => /^\s*image\s*:/.test(line));
+    const images = members.get("mb03-readiness-pinned.yaml")!.toString("utf8").split(/\r?\n/).filter(line => /^\s*(?:-\s+)?image\s*:/.test(line));
     const line = one(images, "FORWARD_IMAGE_ARTIFACT_IMAGE");
-    const image = /^\s*image: (\S+)\s*$/.exec(line)?.[1];
+    const image = /^\s*(?:-\s+)?image: (\S+)\s*$/.exec(line)?.[1];
     assert.ok(image && IMAGE_RE.test(image), "FORWARD_IMAGE_ARTIFACT_IMAGE");
     const controllerManifest = members.get("mb03-controller-manifest.json");
     if (controllerManifest) resolveForwardControllerExecutionImage(image, controllerManifest);
@@ -474,6 +474,111 @@ export function readForwardImagePublication(zip: Buffer): {image: string; contro
 /** Compatibility accessor for callers which need only the published root image. */
 export function readForwardImageArtifact(zip: Buffer): string {
     return readForwardImagePublication(zip).image;
+}
+
+interface ImagePublicationReadOptions {
+    imageBuildRunId: string;
+    githubReadToken: string;
+    signal: AbortSignal;
+    request?: typeof fetch;
+    expectedSourceCommit?: string;
+}
+
+export interface ForwardImagePublicationOptions extends ImagePublicationReadOptions {
+    expectedSourceCommit: string;
+}
+
+/** Shared publication proof for active execution and deployment preparation.
+ * The latter supplies an independently selected source commit; neither path
+ * treats a mutable registry tag or a local proof document as publication evidence.
+ */
+async function readAuthenticatedImagePublication(options: ImagePublicationReadOptions, get: (url: string) => Promise<Json>) {
+    const {signal} = options;
+    signal.throwIfAborted();
+    assert.match(options.imageBuildRunId, /^[1-9][0-9]*$/, "FORWARD_IMAGE_BUILD_RUN");
+    assert.ok(options.githubReadToken && !/[\r\n]/.test(options.githubReadToken), "FORWARD_GITHUB_READ_CREDENTIAL");
+    if (options.expectedSourceCommit !== undefined)
+        assert.match(options.expectedSourceCommit, /^[a-f0-9]{40}$/, "FORWARD_IMAGE_SOURCE_COMMIT");
+    const request = options.request ?? fetch;
+    const runUrl = `${GH_BASE}/actions/runs/${options.imageBuildRunId}`;
+    const run = await get(runUrl);
+    assert.equal(String(run.id), options.imageBuildRunId, "FORWARD_IMAGE_RUN_ID");
+    assert.equal(run.repository?.id, CORE_ID, "FORWARD_IMAGE_RUN_REPOSITORY");
+    assert.equal(run.head_repository?.id, CORE_ID, "FORWARD_IMAGE_RUN_SOURCE_REPOSITORY");
+    assert.equal(run.path, WORKFLOW, "FORWARD_IMAGE_RUN_WORKFLOW");
+    assert.equal(run.event, "workflow_dispatch", "FORWARD_IMAGE_RUN_EVENT");
+    assert.equal(run.head_branch, "main", "FORWARD_IMAGE_RUN_BRANCH");
+    assert.equal(run.actor?.id, OWNER, "FORWARD_IMAGE_RUN_ACTOR");
+    assert.equal(run.run_attempt, 1, "FORWARD_IMAGE_RUN_RETRY");
+    assert.equal(run.status, "completed", "FORWARD_IMAGE_RUN_STATUS");
+    assert.equal(run.conclusion, "success", "FORWARD_IMAGE_RUN_OUTCOME");
+    assert.match(run.head_sha, /^[a-f0-9]{40}$/, "FORWARD_IMAGE_RUN_COMMIT");
+    if (options.expectedSourceCommit !== undefined)
+        assert.equal(run.head_sha, options.expectedSourceCommit, "FORWARD_IMAGE_SOURCE_COMMIT");
+    const workflow = await get(`${GH_BASE}/actions/workflows/mb03-playbook-controller-image.yml`);
+    assert.equal(run.workflow_id, workflow.id, "FORWARD_IMAGE_RUN_WORKFLOW_ID");
+    assert.equal(workflow.path, WORKFLOW, "FORWARD_IMAGE_WORKFLOW_PATH");
+    const jobs = await get(runUrl + "/attempts/1/jobs?per_page=100");
+    assert.equal(jobs.total_count, jobs.jobs?.length, "FORWARD_IMAGE_RUN_JOB_PAGINATION");
+    const publication = one<Json>(jobs.jobs.filter((job: Json) => job.name === "Publish controller image to existing pbos-executor — no Cloud Run deploy"), "FORWARD_IMAGE_PUBLICATION_JOB");
+    assert.equal(publication.conclusion, "success", "FORWARD_IMAGE_PUBLICATION_JOB");
+    assert.equal(publication.head_sha, run.head_sha, "FORWARD_IMAGE_PUBLICATION_SOURCE");
+    assert.equal(publication.run_attempt, 1, "FORWARD_IMAGE_PUBLICATION_ATTEMPT");
+    for (const name of ["Build and publish controller only", "Validate image-pinned readiness manifest offline", "Preserve digest-pinned non-mission readiness manifest for separate review"])
+        assert.equal(one<Json>(publication.steps.filter((step: Json) => step.name === name), "FORWARD_IMAGE_PUBLICATION_STEP").conclusion, "success", "FORWARD_IMAGE_PUBLICATION_STEP");
+    const artifacts = await get(runUrl + "/artifacts?per_page=100");
+    assert.equal(artifacts.total_count, artifacts.artifacts?.length, "FORWARD_IMAGE_ARTIFACT_PAGINATION");
+    const artifact = one<Json>(artifacts.artifacts.filter((item: Json) => item.name === "mb03-readiness-pinned-" + run.head_sha), "FORWARD_IMAGE_ARTIFACT");
+    assert.ok(Number.isSafeInteger(artifact.id) && artifact.id > 0 && artifact.expired === false &&
+        Number.isSafeInteger(artifact.size_in_bytes) && artifact.size_in_bytes > 0 && artifact.size_in_bytes <= MAX_ARTIFACT, "FORWARD_IMAGE_ARTIFACT_METADATA");
+    assert.match(artifact.digest, /^sha256:[a-f0-9]{64}$/, "FORWARD_IMAGE_ARTIFACT_DIGEST");
+    assert.equal(artifact.workflow_run?.id, run.id, "FORWARD_IMAGE_ARTIFACT_RUN");
+    assert.equal(artifact.workflow_run?.head_sha, run.head_sha, "FORWARD_IMAGE_ARTIFACT_COMMIT");
+    const download = await request(`${GH_BASE}/actions/artifacts/${artifact.id}/zip`, {method: "GET", headers: {Authorization: `Bearer ${options.githubReadToken}`}, redirect: "manual", signal});
+    assert.equal(download.status, 302, "FORWARD_IMAGE_ARTIFACT_REDIRECT");
+    const location = new URL(download.headers.get("location") ?? "");
+    assert.ok(location.protocol === "https:" && !location.username && !location.password && !location.port &&
+        (/^[a-z0-9-]+\.blob\.core\.windows\.net$/.test(location.hostname) || /^[a-z0-9.-]+\.actions\.githubusercontent\.com$/.test(location.hostname)), "FORWARD_IMAGE_ARTIFACT_HOST");
+    // Never forward the GitHub credential to the signed artifact URL.
+    const body = await request(location, {method: "GET", redirect: "error", signal});
+    assert.equal(body.status, 200, "FORWARD_IMAGE_ARTIFACT_DOWNLOAD");
+    const archive = await bytes(body, MAX_ARTIFACT, signal);
+    assert.equal("sha256:" + evidenceDigest(archive), artifact.digest, "FORWARD_IMAGE_ARTIFACT_INTEGRITY");
+    const {image, controllerManifest} = readForwardImagePublication(archive);
+    assert.ok(image.startsWith(IMAGE), "FORWARD_IMAGE_ARTIFACT_IMAGE");
+
+    return {runUrl, run, artifact, image, controllerManifest};
+}
+
+/** Authenticate a published controller before any deployment or execution.
+ * This requires the retained raw manifest and has no Cloud Run, rehearsal,
+ * nonce, reservation, signing or execution dependency.
+ */
+export async function observeForwardImagePublication(options: ForwardImagePublicationOptions): Promise<{
+    runId: string; sourceCommit: string; artifactId: number; artifactSha256: string;
+    image: string; controllerAmd64Image: string; controllerManifest: Buffer;
+}> {
+    assert.match(options.expectedSourceCommit, /^[a-f0-9]{40}$/, "FORWARD_IMAGE_SOURCE_COMMIT");
+    const {signal} = options;
+    const request = options.request ?? fetch;
+    const get = async (url: string): Promise<Json> => {
+        signal.throwIfAborted();
+        assert.ok(url.startsWith(GH_BASE + "/"), "FORWARD_READBACK_ORIGIN");
+        const response = await request(url, {method: "GET", headers: {
+            Authorization: `Bearer ${options.githubReadToken}`, Accept: "application/json"
+        }, redirect: "error", signal});
+        assert.equal(response.status, 200, "FORWARD_READBACK_HTTP");
+        return record(JSON.parse((await bytes(response, MAX_JSON, signal)).toString("utf8")), "FORWARD_READBACK_JSON");
+    };
+    const {runUrl, run, artifact, image, controllerManifest} = await readAuthenticatedImagePublication(options, get);
+    assert.ok(controllerManifest, "FORWARD_CONTROLLER_MANIFEST_REQUIRED");
+    const controllerAmd64Image = resolveForwardControllerExecutionImage(image, controllerManifest);
+    const runAgain = await get(runUrl);
+    same([runAgain.id, runAgain.head_sha, runAgain.run_attempt, runAgain.status, runAgain.conclusion],
+        [run.id, run.head_sha, run.run_attempt, run.status, run.conclusion], "FORWARD_IMAGE_BUILD_CHANGED");
+    signal.throwIfAborted();
+    return {runId: options.imageBuildRunId, sourceCommit: run.head_sha, artifactId: artifact.id,
+        artifactSha256: artifact.digest, image, controllerAmd64Image, controllerManifest};
 }
 
 export interface ForwardHostObservationOptions {
@@ -530,50 +635,7 @@ export async function observeForwardHost(options: ForwardHostObservationOptions)
     const parityReview = await get(parityReviewUrl, true);
     same([parityReview.id, parityReview.user?.id, parityReview.user?.login, parityReview.issue_url, parityReview.body?.trim()],
         [parity.reviewComment, REVIEWER, "PlaybookNoReply", `${GH_BASE}/issues/95`, "Independently verified MB-03 forward parity PASS " + digest(parity.record)], "FORWARD_PARITY_REVIEW_REJECTED");
-    const runUrl = `${GH_BASE}/actions/runs/${options.imageBuildRunId}`;
-    const run = await get(runUrl, true);
-    assert.equal(String(run.id), options.imageBuildRunId, "FORWARD_IMAGE_RUN_ID");
-    assert.equal(run.repository?.id, CORE_ID, "FORWARD_IMAGE_RUN_REPOSITORY");
-    assert.equal(run.head_repository?.id, CORE_ID, "FORWARD_IMAGE_RUN_SOURCE_REPOSITORY");
-    assert.equal(run.path, WORKFLOW, "FORWARD_IMAGE_RUN_WORKFLOW");
-    assert.equal(run.event, "workflow_dispatch", "FORWARD_IMAGE_RUN_EVENT");
-    assert.equal(run.head_branch, "main", "FORWARD_IMAGE_RUN_BRANCH");
-    assert.equal(run.actor?.id, OWNER, "FORWARD_IMAGE_RUN_ACTOR");
-    assert.equal(run.run_attempt, 1, "FORWARD_IMAGE_RUN_RETRY");
-    assert.equal(run.status, "completed", "FORWARD_IMAGE_RUN_STATUS");
-    assert.equal(run.conclusion, "success", "FORWARD_IMAGE_RUN_OUTCOME");
-    assert.match(run.head_sha, /^[a-f0-9]{40}$/, "FORWARD_IMAGE_RUN_COMMIT");
-    const workflow = await get(`${GH_BASE}/actions/workflows/mb03-playbook-controller-image.yml`, true);
-    assert.equal(run.workflow_id, workflow.id, "FORWARD_IMAGE_RUN_WORKFLOW_ID");
-    assert.equal(workflow.path, WORKFLOW, "FORWARD_IMAGE_WORKFLOW_PATH");
-    const jobs = await get(runUrl + "/attempts/1/jobs?per_page=100", true);
-    assert.equal(jobs.total_count, jobs.jobs?.length, "FORWARD_IMAGE_RUN_JOB_PAGINATION");
-    const publication = one<Json>(jobs.jobs.filter((job: Json) => job.name === "Publish controller image to existing pbos-executor — no Cloud Run deploy"), "FORWARD_IMAGE_PUBLICATION_JOB");
-    assert.equal(publication.conclusion, "success", "FORWARD_IMAGE_PUBLICATION_JOB");
-    assert.equal(publication.head_sha, run.head_sha, "FORWARD_IMAGE_PUBLICATION_SOURCE");
-    assert.equal(publication.run_attempt, 1, "FORWARD_IMAGE_PUBLICATION_ATTEMPT");
-    for (const name of ["Build and publish controller only", "Validate image-pinned readiness manifest offline", "Preserve digest-pinned non-mission readiness manifest for separate review"])
-        assert.equal(one<Json>(publication.steps.filter((step: Json) => step.name === name), "FORWARD_IMAGE_PUBLICATION_STEP").conclusion, "success", "FORWARD_IMAGE_PUBLICATION_STEP");
-    const artifacts = await get(runUrl + "/artifacts?per_page=100", true);
-    assert.equal(artifacts.total_count, artifacts.artifacts?.length, "FORWARD_IMAGE_ARTIFACT_PAGINATION");
-    const artifact = one<Json>(artifacts.artifacts.filter((item: Json) => item.name === "mb03-readiness-pinned-" + run.head_sha), "FORWARD_IMAGE_ARTIFACT");
-    assert.ok(Number.isSafeInteger(artifact.id) && artifact.id > 0 && artifact.expired === false &&
-        Number.isSafeInteger(artifact.size_in_bytes) && artifact.size_in_bytes > 0 && artifact.size_in_bytes <= MAX_ARTIFACT, "FORWARD_IMAGE_ARTIFACT_METADATA");
-    assert.match(artifact.digest, /^sha256:[a-f0-9]{64}$/, "FORWARD_IMAGE_ARTIFACT_DIGEST");
-    assert.equal(artifact.workflow_run?.id, run.id, "FORWARD_IMAGE_ARTIFACT_RUN");
-    assert.equal(artifact.workflow_run?.head_sha, run.head_sha, "FORWARD_IMAGE_ARTIFACT_COMMIT");
-    const download = await request(`${GH_BASE}/actions/artifacts/${artifact.id}/zip`, {method: "GET", headers: {Authorization: `Bearer ${options.githubReadToken}`}, redirect: "manual", signal});
-    assert.equal(download.status, 302, "FORWARD_IMAGE_ARTIFACT_REDIRECT");
-    const location = new URL(download.headers.get("location") ?? "");
-    assert.ok(location.protocol === "https:" && !location.username && !location.password && !location.port &&
-        (/^[a-z0-9-]+\.blob\.core\.windows\.net$/.test(location.hostname) || /^[a-z0-9.-]+\.actions\.githubusercontent\.com$/.test(location.hostname)), "FORWARD_IMAGE_ARTIFACT_HOST");
-    // Never forward the GitHub credential to the signed artifact URL.
-    const body = await request(location, {method: "GET", redirect: "error", signal});
-    assert.equal(body.status, 200, "FORWARD_IMAGE_ARTIFACT_DOWNLOAD");
-    const archive = await bytes(body, MAX_ARTIFACT, signal);
-    assert.equal("sha256:" + evidenceDigest(archive), artifact.digest, "FORWARD_IMAGE_ARTIFACT_INTEGRITY");
-    const {image, controllerManifest} = readForwardImagePublication(archive);
-    assert.ok(image.startsWith(IMAGE), "FORWARD_IMAGE_ARTIFACT_IMAGE");
+    const {runUrl, run, image, controllerManifest} = await readAuthenticatedImagePublication(options, url => get(url, true));
 
     await verifySourcePolicies(receipt, run.head_sha, get);
     const job = await get(RUN_BASE + "/jobs/" + JOB, false);

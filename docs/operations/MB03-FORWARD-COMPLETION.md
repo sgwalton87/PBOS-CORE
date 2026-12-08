@@ -42,6 +42,30 @@ The repository does not contain a fabricated forward rehearsal receipt. The exis
 
 Before any live attempt, the separately authorized rollout must supply an immutable controller image and its verified source commit, a final external decision, a current forward rehearsal receipt and parity review, and the existing signed authorization/custody inputs. The hard execution stop is not an environment toggle. Do not remove it just to make a command pass.
 
+## 2a. Prepare the generation-49 controller with execution disabled
+
+The existing protected rollout workflow now has a `forward-disabled-publication` image-source option. This is an interim deployment preparation for operator gates 2.03–2.06. It is not the final rehearsal configuration or mission authorization. The historical image-only choices for generations 41–48 retain their existing contracts.
+
+This path reads the signed controller and its last execution from the provider. Its baseline must match the generation-49 identity, raw spec hash, count 34 and `gj87g` execution already recorded in `mission-001-forward-candidate.json`. It changes only the controller image and the value of the existing, unique, literal `PBOS_MISSION_EXECUTION_APPROVED` setting to `false`. The worker, command, arguments, identities, secret references, storage and network settings remain part of the exact preserved spec.
+
+Select the publication by its real successful owner-dispatched image workflow run and source SHA. The existing authenticated artifact reader verifies the run, source, publication job, required steps, artifact digest and raw OCI manifest; it does not infer source provenance from a mutable registry tag. The plan separately binds the rollout workflow commit, image source commit, publication run, artifact and Linux/AMD64 image. It requires the retained manifest, so an older artifact without it cannot enter this path.
+
+After the implementation is reviewed and merged, and a new protected image publication from the intended source succeeds, a separately approved plan can be requested through the existing workflow:
+
+```bash
+gh workflow run mb03-rollout-rehearsal-controller.yml \
+  --repo sgwalton87/PBOS-CORE --ref main \
+  -f mode=plan \
+  -f reviewed_core="${REVIEWED_ROLLOUT_CORE:?Exact current main commit required}" \
+  -f image_source=forward-disabled-publication \
+  -f published_core="${REVIEWED_IMAGE_CORE:?Exact published image source required}" \
+  -f image_publication_run_id="${IMAGE_PUBLICATION_RUN_ID:?Successful manual image publication run required}"
+```
+
+Plan mode makes authenticated reads and returns a proposal with `missionExecutionDisabled: true`; that field describes the proposed configuration, not an observed deployment. Review its exact SHA-256 and the generated approval sentence. Apply mode must use the same source/publication bindings and the reviewed plan digest, with the protected environment approval explicitly stating that live execution is disabled. The workflow rechecks publication evidence and then current main, owner/run identity and approval immediately before its one compare-and-swap replacement. An uncertain response is reconciled with GETs only. Verified deployment requires generation 50, the same job UID, unchanged execution history, and the exact proposed effective spec with the literal mission flag still false.
+
+No command in this section starts a Cloud Run execution. Do not use the older signed-controller deployment workflow for this interim disabled configuration. A changed source/image invalidates any assumption that prior rehearsal acceptance covers it; final rehearsal, signature, nonce, reservation and execution remain separate steps.
+
 ## 3. Verify the final rehearsal and parity readbacks
 
 Once the real receipt is available and the variables point to the actual externally reviewed decision and independently reconstructed parity files:
