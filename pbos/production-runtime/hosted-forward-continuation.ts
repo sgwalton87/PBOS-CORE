@@ -38,8 +38,8 @@ import {
     assertForwardProviderKey,
     expectedForwardClaim,
     forwardCandidateDigest,
-    verifyForwardParentReadback,
-    verifyForwardClaimReadback
+    verifyForwardParentReadbackAsync,
+    verifyForwardClaimReadbackAsync
 } from "./mission-forward-claim";
 import {
     submitForwardCandidateOnce,
@@ -176,7 +176,7 @@ export async function executeForwardCandidate(
     };
 
     await host();
-    verifyForwardParentReadback(readObject);
+    await verifyForwardParentReadbackAsync(readObject);
 
     return withHostedFence(
         "pbos:mission:" + c.repository + ":" + c.missionId,
@@ -210,7 +210,7 @@ export async function executeForwardCandidate(
                         }))
                         throw Error("FORWARD_PROVIDER_BINDING");
 
-                    verifyForwardClaimReadback(
+                    await verifyForwardClaimReadbackAsync(
                         nonce, claim.generation, readObject, decisionSha256
                     );
 
