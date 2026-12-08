@@ -838,9 +838,39 @@ def require_separate_ack_drill(ack, receipt):
         require(valid and left != right, f"The acknowledgment drill requires a separate {key}")
 
 
-def check(packet, review, current, now):
+def check_forward_isolation_profiles(receipt, decision):
+    """Bind both scope-specific profiles to the reviewed mission and signed worker.
+
+    The rehearsal profile is subsequently cryptographically reconstructed and
+    verified by verify_execution -> verify_worker_shutdown. Do not treat this
+    comparison alone as acceptance.
+    """
+    candidate_path = Path(__file__).resolve().parents[2] / "infra/mb03/mission-001-forward-candidate.json"
+    candidate = parse_evidence_json(candidate_path.read_bytes())
+    mission = receipt["missionContract"]["isolationPolicy"]
+    rehearsal = receipt["observedContract"]["isolationPolicy"]
+    signed_profile = receipt["workerShutdownProof"]["archive"]["value"]["provision"]["payload"]["isolationProfile"]
+    require(all(isinstance(value, str) and re.fullmatch(HASH, value)
+                for value in (mission, rehearsal, signed_profile)),
+            "Malformed scope-specific isolation profile")
+    require(mission == candidate["missionIsolationProfile"] == decision["missionIsolationProfile"],
+            "Mission isolation profile differs from reviewed forward scope")
+    require(rehearsal == signed_profile and rehearsal != mission,
+            "Rehearsal isolation profile differs from signed scope or is not distinct")
+    # The candidate's worker policy must not change under a controller-only transition.
+    for field in ("workerImage", "codexBinary", "model", "modelOrigin", "sandboxTeam",
+                  "sandboxProject", "playbookSource", "providerPublicKeySha256", "providerId",
+                  "providerAuthorityId"):
+        require(decision["deployment"][field] == candidate["deployment"][field],
+                "Unreviewed forward worker policy change: " + field)
+
+
+def check(packet, review, current, now, *, forward_decision=None):
     receipt = packet["receipt"]
-    require(receipt["schema"] == "pbos.mb03.disposable-rehearsal.v1" and
+    forward = forward_decision is not None
+    schema = ("pbos.mb03.disposable-rehearsal.forward.v2" if forward
+              else "pbos.mb03.disposable-rehearsal.v1")
+    require(receipt["schema"] == schema and
             receipt["missionId"] == "MB03-MISSION-001", "Rehearsal receipt scope mismatch")
     require(receipt["status"] == "PASS", "Rehearsal receipt does not record PASS")
     require(review["id"] == packet["reviewComment"] and review["issue_url"] == ISSUE and
@@ -868,7 +898,12 @@ def check(packet, review, current, now):
     require(planned["controllerEntrypoint"] == current["controllerEntrypoint"] and
             observed["controllerEntrypoint"] == current["rehearsalControllerEntrypoint"],
             "Rehearsal controllerEntrypoint differs beyond the authorization mode")
+    if forward:
+        check_forward_decision_binding(forward_decision, packet)
+        check_forward_isolation_profiles(receipt, forward_decision)
     for field in PATH_PINS:
+        if forward and field == "isolationPolicy":
+            continue
         require(isinstance(planned[field], str) and planned[field] and observed[field] == planned[field],
                 f"Rehearsal path mismatch: {field}")
         if field in current:
@@ -1396,7 +1431,8 @@ def require_passing_rehearsal(
         number = packet["reviewComment"]
         require(type(number) is int and number > 0, "Missing independent rehearsal review ID")
         review_path = f"repos/{REPO}/issues/comments/{number}"
-        check(packet, gh_json(review_path), deployment(controller_mode), Decimal(time.time_ns()).scaleb(-9))
+        check(packet, gh_json(review_path), deployment(controller_mode),
+              Decimal(time.time_ns()).scaleb(-9), forward_decision=forward_decision)
         verify_execution(receipt)
         verify_github(receipt)
         drill_credentials = verify_ack_drill(receipt)
@@ -1404,7 +1440,8 @@ def require_passing_rehearsal(
                                   drill_versions=drill_credentials.values())
         # Recheck both the serving pins and the reviewer’s decision after the provider queries.
         current = deployment(controller_mode)
-        check(packet, gh_json(review_path), current, Decimal(time.time_ns()).scaleb(-9))
+        check(packet, gh_json(review_path), current,
+              Decimal(time.time_ns()).scaleb(-9), forward_decision=forward_decision)
 
         if forward_decision is not None:
             check_forward_decision_binding(
