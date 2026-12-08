@@ -865,6 +865,122 @@ def check_forward_isolation_profiles(receipt, decision):
                 "Unreviewed forward worker policy change: " + field)
 
 
+# These fields deliberately differ across scopes; each value is reconstructed
+# from the same immutable implementation and its own approved destination.
+FORWARD_SCOPE_PINS = {
+    "isolationPolicy": "scopeIsolation",
+    "publisherPath": "publicationDestination",
+    "verifierPath": "verificationPolicy",
+}
+
+
+def read_pinned_github_file(repository, path, commit, api):
+    require(isinstance(commit, str) and re.fullmatch(r"[a-f0-9]{40}", commit),
+            "Invalid immutable source commit")
+    record = api(f"repos/{repository}/contents/{path}?ref={commit}")
+    require(record.get("type") == "file" and record.get("path") == path
+            and record.get("encoding") == "base64",
+            "Expected immutable GitHub file: " + path)
+    encoded = record.get("content")
+    require(isinstance(encoded, str) and 0 < len(encoded) <= 2 * 1024 * 1024,
+            "Missing or oversized GitHub file: " + path)
+    raw = base64.b64decode("".join(encoded.splitlines()), validate=True)
+    blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+    require(blob == record.get("sha"), "GitHub blob identity mismatch: " + path)
+    return raw, blob
+
+
+def derive_forward_publication_policies(core_commit, attempt, api=gh_json):
+    """Read-only reconstruction for a forward v2 receipt.
+
+    This binds source and destination policies, not future mission CI success.
+    Image-to-source provenance remains a separate protected rollout requirement.
+    """
+    root = Path(__file__).resolve().parents[2]
+    candidate = parse_evidence_json((root / "infra/mb03/mission-001-forward-candidate.json").read_bytes())
+    require(candidate["executionAuthorized"] is False, "Unexpected candidate authority")
+    destination = attempt_destination(attempt)
+    publisher_paths = (
+        "pbos/production-runtime/fenced-playbook-pr-executor.ts",
+        "pbos/production-runtime/github-app-playbook-pr-api.ts",
+        "pbos/production-runtime/hosted-forward-continuation.ts",
+        "pbos/production-runtime/hosted-playbook-codex-composition.ts",
+        "pbos/production-runtime/rehearsal-destination.ts",
+    )
+    verifier_paths = (
+        "pbos/master-builder/independent-disposable-verifier.ts",
+        "pbos/tools/mb03-verify-terminal-delivery.ts",
+        "containers/mb03-controller/rehearsal_gate.py",
+        "pbos/production-runtime/rehearsal-fixture.json",
+        "infra/mb03/mission-001-forward-candidate.json",
+    )
+    def source_pins(paths):
+        result = {}
+        for path in paths:
+            raw, blob = read_pinned_github_file(REPO, path, core_commit, api)
+            require((root / path).read_bytes() == raw,
+                    "Local implementation differs from reviewed source: " + path)
+            result[path] = {"blob": blob, "sha256": hashlib.sha256(raw).hexdigest()}
+        return result
+
+    publisher = source_pins(publisher_paths)
+    verifier = source_pins(verifier_paths)
+    mission_repo = candidate["repository"]
+    mission_base = candidate["publication"]["candidatePublicationBase"]
+    mission_root = "repos/" + mission_repo
+    require(api(mission_root).get("id") == 1273877600, "Mission repository identity mismatch")
+    fixture_root = "repos/" + FIXTURE_REPO
+    fixture = api(fixture_root)
+    require(fixture.get("id") == FIXTURE_ID and fixture.get("private") is True,
+            "Disposable repository identity mismatch")
+    verify_fixture_ref(mission_root, "main", mission_base, api)
+    verify_fixture_ref(fixture_root, destination.base_ref, destination.base_sha, api)
+
+    mission_workflow = ".github/workflows/ci.yml"
+    raw, _ = read_pinned_github_file(mission_repo, mission_workflow, mission_base, api)
+    mission_workflow_sha = hashlib.sha256(raw).hexdigest()
+    require(mission_workflow_sha == "d48ef5d104a49e2a50d6357214c81c8295390d747ba36890bcc8304839777215",
+            "Mission CI policy changed")
+    fixture_raw, fixture_blob = read_pinned_github_file(FIXTURE_REPO, CI_FILE, destination.base_sha, api)
+    require(fixture_blob == destination.workflow_blob, "Disposable CI policy changed")
+    for repository, workflow_id, workflow_path in (
+            (mission_root, 327448423, mission_workflow),
+            (fixture_root, CI_WORKFLOW_ID, CI_FILE)):
+        workflow = api(f"{repository}/actions/workflows/{workflow_id}")
+        require(workflow.get("id") == workflow_id and workflow.get("path") == workflow_path
+                and workflow.get("state") == "active", "Reviewed CI workflow inactive or changed")
+
+    mission_scope = {"repository": mission_repo, "repositoryId": 1273877600,
+                     "baseRef": "main", **candidate["publication"]}
+    fixture_scope = {"repository": FIXTURE_REPO, "repositoryId": FIXTURE_ID,
+                     "baseRef": destination.base_ref, "candidatePublicationBase": destination.base_sha,
+                     "branch": destination.branch, "expectedHeadTree": destination.output_tree,
+                     "path": candidate["publication"]["path"],
+                     "contentSha256": hashlib.sha256(b"# Disposable MB-03 worker edit verified\n").hexdigest()}
+    mission_ci = {"workflowId": 327448423, "workflowPath": mission_workflow,
+                  "workflowSha256": mission_workflow_sha, "event": "workflow_dispatch",
+                  "requiredJobs": ["Dependency security audit", "validate"]}
+    fixture_ci = {"workflowId": CI_WORKFLOW_ID, "workflowPath": CI_FILE,
+                  "workflowSha256": hashlib.sha256(fixture_raw).hexdigest(),
+                  "event": "workflow_dispatch", "requiredJobs": ["Verify exact disposable proposal"]}
+
+    def policy(scope, ci):
+        return {"publisherPath": digest({"schema": "pbos.mb03.publisher-policy.v1",
+                                         "implementation": publisher, "scope": scope}),
+                "verifierPath": digest({"schema": "pbos.mb03.verifier-policy.v1",
+                                        "implementation": verifier, "scope": scope, "ci": ci})}
+
+    return {"mission": policy(mission_scope, mission_ci),
+            "rehearsal": policy(fixture_scope, fixture_ci)}
+
+
+def check_forward_publication_policies(receipt, decision):
+    policies = derive_forward_publication_policies(decision["coreCommit"], receipt["attemptNonce"])
+    for name, contract in (("mission", receipt["missionContract"]), ("rehearsal", receipt["observedContract"])):
+        for field, expected in policies[name].items():
+            require(contract[field] == expected, "Forward " + name + " policy differs: " + field)
+
+
 def check(packet, review, current, now, *, forward_decision=None):
     receipt = packet["receipt"]
     forward = forward_decision is not None
@@ -901,8 +1017,9 @@ def check(packet, review, current, now, *, forward_decision=None):
     if forward:
         check_forward_decision_binding(forward_decision, packet)
         check_forward_isolation_profiles(receipt, forward_decision)
+        check_forward_publication_policies(receipt, forward_decision)
     for field in PATH_PINS:
-        if forward and field == "isolationPolicy":
+        if forward and field in FORWARD_SCOPE_PINS:
             continue
         require(isinstance(planned[field], str) and planned[field] and observed[field] == planned[field],
                 f"Rehearsal path mismatch: {field}")
@@ -910,7 +1027,8 @@ def check(packet, review, current, now, *, forward_decision=None):
             require(planned[field] == current[field], f"Rehearsal deployment changed: {field}")
     require(observed["upstreamVersion"] == "3", "Unreviewed upstream secret version")
     differences = []
-    for field, kind in sorted(SUBSTITUTIONS.items()):
+    substitutions = {**SUBSTITUTIONS, **FORWARD_SCOPE_PINS} if forward else SUBSTITUTIONS
+    for field, kind in sorted(substitutions.items()):
         require(isinstance(planned[field], str) and planned[field] and isinstance(observed[field], str)
                 and observed[field] and planned[field] != observed[field], f"Disposable scope not isolated: {field}")
         differences.append({"field": field, "kind": kind, "mission": planned[field], "test": observed[field]})
@@ -1519,9 +1637,16 @@ if __name__ == "__main__":
     retirement.add_argument("--attempt-nonce", required=True)
     retirement.add_argument("--execution-export", type=Path, required=True)
     retirement.add_argument("--secret-version-exports", type=Path, required=True)
+    policies = commands.add_parser("inspect-forward-policies", help="Reconstruct forward receipt publication and CI policy pins")
+    policies.add_argument("--core-commit", required=True)
+    policies.add_argument("--attempt", required=True)
     args = parser.parse_args()
     try:
-        if args.operation == "inspect-draft-ack":
+        if args.operation == "inspect-forward-policies":
+            print(json.dumps({"status": "FORWARD_POLICY_PINS_RECONSTRUCTED",
+                              **derive_forward_publication_policies(args.core_commit, args.attempt),
+                              "missionExecutionAuthorized": False, "certificationGranted": False}))
+        elif args.operation == "inspect-draft-ack":
             proof = inspect_draft_ack(args.execution)
             print(json.dumps({"lostAcknowledgmentProof": proof, "lostAcknowledgmentEvidenceSha256": digest(proof),
                               "independentReviewRequired": True}))
