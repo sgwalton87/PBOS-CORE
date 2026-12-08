@@ -42,9 +42,11 @@ import { rehearsalDraftAckDrill } from "../production-runtime/rehearsal-draft-ac
 import { GitHubAppPlaybookPrApi } from "../production-runtime/github-app-playbook-pr-api";
 import { executeTerminalSuccessor } from "../production-runtime/hosted-terminal-successor";
 import { executeForwardCandidate } from "../production-runtime/hosted-forward-continuation";
-import { assertForwardExecutionAuthorized } from "../production-runtime/mission-forward-claim";
+import { assertForwardCustodianKey, assertForwardExecutionAuthorized, expectedForwardClaim } from "../production-runtime/mission-forward-claim";
+import { observeForwardHost } from "../production-runtime/forward-host-observation";
+import { evidenceDigest, evidenceJson } from "../master-builder/remote-attestation";
 import { verifyAuthenticatedForwardDecision, type constructForwardDeploymentDecision, type ForwardDecisionInputs } from "../production-runtime/mission-forward-decision";
-import type { SignedForwardContinuationApproval } from "../production-runtime/hosted-signed-mission-approval";
+import { verifyForwardContinuationApproval, type SignedForwardContinuationApproval } from "../production-runtime/hosted-signed-mission-approval";
 import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "../production-runtime/hosted-signed-mission-approval";
 import { originalPlanReadyPublicKey } from "../production-runtime/hosted-plan-ready-inspection";
 import { successorLineage, policyDigest } from "../production-runtime/terminal-successor-admission";
@@ -245,7 +247,7 @@ export function pinRehearsalStateSeed(seedStateSha256: string, mounted: Buffer, 
 
 export type ProtectedMb03FileCategory =
     | "operator-public-key" | "provider-public-key" | "provider-signing-key"
-    | "mission-input" | "disposable-state";
+    | "mission-input" | "disposable-state" | "forward-decision" | "forward-rehearsal";
 
 export function protectedMb03FileBoundaryCode(
     category: ProtectedMb03FileCategory, condition: string
@@ -443,7 +445,7 @@ export async function verifyEvidenceMount(env: NodeJS.ProcessEnv) {
 }
 
 /** Bind a protected controller composition to the existing coordinator.
- * A future authenticated host observer must supply fresh provider readbacks.
+ * The authenticated host observer supplies fresh provider readbacks.
  * This is not an alternate execution path: the coordinator retains its hard guard.
  */
 export async function dispatchProtectedForwardContinuation(input: {
@@ -474,6 +476,51 @@ export async function dispatchProtectedForwardContinuation(input: {
             return latest.observation;
         }, uri => input.journal.readMission001ForwardReservation(uri, AbortSignal.timeout(10_000)),
         input.executionName, undefined, { supplied: input.supplied, observed: current.inputs });
+}
+
+/** Read externally supplied documents without treating them as observations.
+ * The observer separately reconstructs deployment, source and history before
+ * dispatchProtectedForwardContinuation can admit this exact signed decision.
+ */
+export function readProtectedForwardInputs(env: NodeJS.ProcessEnv, operatorPublicKey: string) {
+    assertForwardCustodianKey(operatorPublicKey);
+    const raw = env.PBOS_RECOVERY_APPROVAL_JSON;
+    const nonce = env.PBOS_SUCCESSOR_OWNER_NONCE;
+    const decisionFile = env.PBOS_FORWARD_DECISION_FILE;
+    const rehearsalFile = env.PBOS_FORWARD_REHEARSAL_FILE;
+    const imageBuildRunId = env.PBOS_FORWARD_IMAGE_BUILD_RUN_ID;
+    const githubReadToken = env.PBOS_FORWARD_GITHUB_READ_TOKEN;
+    if (!raw || Buffer.byteLength(raw) > 8192 || !nonce || !decisionFile || !rehearsalFile ||
+        !imageBuildRunId || !/^[1-9][0-9]*$/.test(imageBuildRunId) ||
+        !githubReadToken || /\s/.test(githubReadToken) || Buffer.byteLength(githubReadToken) > 16384)
+        throw Error("FORWARD_CONTROLLER_INPUTS");
+    const approval: SignedForwardContinuationApproval = JSON.parse(raw);
+    const supplied: ReturnType<typeof constructForwardDeploymentDecision> = JSON.parse(
+        readProtectedMb03File(decisionFile, 1024 * 1024, "forward-decision").toString("utf8"));
+    if (!supplied || Object.keys(supplied).sort().join(",") !== "decision,decisionSha256,status" ||
+        supplied.status !== "READY_FOR_INDEPENDENT_DECISION_REVIEW" ||
+        supplied.decision?.schema !== "pbos.mb03.forward-deployment-decision.v1" ||
+        supplied.decision.executionAuthorized !== false || supplied.decision.nonce !== nonce ||
+        !SHA256.test(supplied.decisionSha256) ||
+        evidenceDigest(evidenceJson(supplied.decision)) !== supplied.decisionSha256 ||
+        approval?.payload?.nonce !== nonce ||
+        !verifyForwardContinuationApproval(approval, successorLineage, operatorPublicKey,
+            new Date(), supplied.decisionSha256)) throw Error("FORWARD_CONTROLLER_AUTHORITY");
+    expectedForwardClaim(nonce, supplied.decisionSha256);
+    const rehearsalPacket: unknown = JSON.parse(
+        readProtectedMb03File(rehearsalFile, 8 * 1024 * 1024, "forward-rehearsal").toString("utf8"));
+    return {approval, nonce, supplied, rehearsalPacket, imageBuildRunId, githubReadToken};
+}
+
+export async function assertProtectedForwardDurableLineage(db: NeonLeaseSql): Promise<void> {
+    const d = terminalReview.decision;
+    const existing = await db.query(
+        `SELECT (SELECT count(nonce) FROM pbos_runner.mission_approval_nonce
+            WHERE nonce IN ($1::uuid, $3::uuid)) = 2 AS consumed,
+         NOT EXISTS(SELECT 1 FROM pbos_runner.mission_checkpoint WHERE mission_id=$2) AS clear`,
+        [interruptedPlan.nonce, d.missionId, d.predecessorNonce]);
+    if (existing.rows.length !== 1 || existing.rows[0].consumed !== true || existing.rows[0].clear !== true)
+        throw Error("FORWARD_NEON_LINEAGE");
 }
 
 export async function runProtectedMb03PlaybookCodex(
@@ -718,10 +765,32 @@ export async function runProtectedMb03PlaybookCodex(
     if (isRehearsalFile(mission)) throw Error("REHEARSAL_AUTHORITY_ON_MISSION_PATH");
     const composition = { ...worker, input: mission };
     if (mode === "forward-continuation") {
-        // Forward host observations must be obtained independently, not from
-        // the approval envelope. The host observer is not deployed yet.
-        // Do not substitute caller-provided observations or relax the guard.
-        throw Error("FORWARD_PROTECTED_OBSERVER_NOT_CONFIGURED");
+        const d = terminalReview.decision;
+        if (env.CLOUD_RUN_TASK_ATTEMPT !== "0" || env.CLOUD_RUN_TASK_INDEX !== "0" || env.CLOUD_RUN_TASK_COUNT !== "1" ||
+            config.PBOS_APPROVAL_PUBLIC_KEY_SHA256 !== recoveryKeyFingerprint ||
+            config.PBOS_MISSION_INPUT_FILE !== "/var/lib/pbos-missions/mission.json" ||
+            config.PBOS_DISPOSABLE_STATE_FILE !== "/var/lib/pbos-missions/genesis-state.json" ||
+            createHash("sha256").update(mountedState).digest("hex") !== d.stateSha256 ||
+            !env.PBOS_GITHUB_APP_WRITER_GRANT_JSON?.trim()) throw Error("FORWARD_CONTROLLER_BINDING");
+        const forward = readProtectedForwardInputs(env, operatorPublicKey);
+        if (mission.approval.payload.nonce !== interruptedPlan.nonce) throw Error("FORWARD_PACKAGE_NONCE");
+        validateProtectedPlaybookMissionFile(mission, originalPlanReadyPublicKey(interruptedPlan, operatorPublicKey),
+            new Date(mission.approval.payload.issuedAt));
+        const github = await GitHubAppPlaybookPrApi.fromRecoveryWriterGrant(
+            env.PBOS_GITHUB_APP_WRITER_GRANT_JSON, forward.approval.payload.expiresAt);
+        const executionName = env.CLOUD_RUN_EXECUTION ?? "";
+        return dispatchProtectedForwardContinuation({composition, approval: forward.approval,
+            ownerNonce: forward.nonce, github, journal: dispatchJournal, supplied: forward.supplied, executionName,
+            observe: async () => {
+                const stateNow = disposableStateObject(config.PBOS_DISPOSABLE_STATE_FILE).read();
+                if (stateNow.generation !== d.stateGeneration ||
+                    createHash("sha256").update(stateNow.bytes).digest("hex") !== d.stateSha256)
+                    throw Error("FORWARD_TERMINAL_STATE_DRIFT");
+                await assertProtectedForwardDurableLineage(readOnlyDb);
+                return observeForwardHost({executionName, ownerNonce: forward.nonce,
+                    rehearsalPacket: forward.rehearsalPacket, imageBuildRunId: forward.imageBuildRunId,
+                    githubReadToken: forward.githubReadToken, googleAccessToken, signal: AbortSignal.timeout(60_000)});
+            }});
     }
     if (mode === "terminal-successor") {
         const d = terminalReview.decision;

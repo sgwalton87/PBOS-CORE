@@ -910,6 +910,8 @@ def derive_forward_publication_policies(core_commit, attempt, api=gh_json):
     verifier_paths = (
         "pbos/master-builder/independent-disposable-verifier.ts",
         "pbos/tools/mb03-verify-terminal-delivery.ts",
+        "pbos/production-runtime/forward-host-observation.ts",
+        "pbos/tools/mb03-protected-playbook-codex.ts",
         "containers/mb03-controller/rehearsal_gate.py",
         "pbos/production-runtime/rehearsal-fixture.json",
         "infra/mb03/mission-001-forward-candidate.json",
@@ -981,9 +983,14 @@ def check_forward_publication_policies(receipt, decision):
             require(contract[field] == expected, "Forward " + name + " policy differs: " + field)
 
 
-def check(packet, review, current, now, *, forward_decision=None):
+def check(packet, review, current, now, *, forward_decision=None,
+          independently_observed_parity=None):
     receipt = packet["receipt"]
     forward = forward_decision is not None
+    require(not forward or isinstance(independently_observed_parity, dict),
+            "Forward rehearsal requires independently observed parity evidence")
+    require(forward or independently_observed_parity is None,
+            "Forward parity requires external decision")
     schema = ("pbos.mb03.disposable-rehearsal.forward.v2" if forward
               else "pbos.mb03.disposable-rehearsal.v1")
     require(receipt["schema"] == schema and
@@ -1015,9 +1022,7 @@ def check(packet, review, current, now, *, forward_decision=None):
             observed["controllerEntrypoint"] == current["rehearsalControllerEntrypoint"],
             "Rehearsal controllerEntrypoint differs beyond the authorization mode")
     if forward:
-        check_forward_decision_binding(forward_decision, packet)
-        check_forward_isolation_profiles(receipt, forward_decision)
-        check_forward_publication_policies(receipt, forward_decision)
+        check_forward_parity_bindings(packet, forward_decision, independently_observed_parity)
     for field in PATH_PINS:
         if forward and field in FORWARD_SCOPE_PINS:
             continue
@@ -1504,7 +1509,9 @@ def check_forward_parity_packet(
     from forward_parity import verify_reviewed_forward_parity
 
     receipt = packet["receipt"]
-    parity = receipt["forwardParity"]
+    parity = receipt.get("forwardParity")
+    require(isinstance(parity, dict),
+            "Forward rehearsal requires an independently reviewed parity packet")
 
     require(
         set(parity) == {"record", "reviewComment"},
@@ -1528,11 +1535,31 @@ def check_forward_parity_packet(
     return result
 
 
+def check_forward_parity_bindings(packet, decision, independently_observed):
+    """Require both authenticated review and independently reconstructed pins."""
+    require(isinstance(independently_observed, dict),
+            "Forward rehearsal requires independently observed parity evidence")
+    check_forward_decision_binding(decision, packet)
+    receipt = packet["receipt"]
+    require(isinstance(receipt.get("forwardParity"), dict),
+            "Forward rehearsal requires an independently reviewed parity packet")
+    check_forward_isolation_profiles(receipt, decision)
+    check_forward_publication_policies(receipt, decision)
+    return check_forward_parity_packet(packet, independently_observed)
+
+
 
 def require_passing_rehearsal(
         controller_mode, *, forward_decision=None,
         independently_observed_parity=None):
     try:
+        forward = forward_decision is not None
+        require((controller_mode == "--forward-continuation") == forward,
+                "Forward rehearsal requires its own controller mode and external decision")
+        require(not forward or isinstance(independently_observed_parity, dict),
+                "Forward rehearsal requires independently observed parity evidence")
+        require(forward or independently_observed_parity is None,
+                "Forward parity requires external decision")
         packet = load_packet()
         receipt = packet["receipt"]
 
@@ -1540,17 +1567,12 @@ def require_passing_rehearsal(
             check_forward_decision_binding(
                 forward_decision, packet)
 
-        if independently_observed_parity is not None:
-            require(forward_decision is not None,
-                    "Forward parity requires external decision")
-            check_forward_parity_packet(
-                packet, independently_observed_parity)
-
         number = packet["reviewComment"]
         require(type(number) is int and number > 0, "Missing independent rehearsal review ID")
         review_path = f"repos/{REPO}/issues/comments/{number}"
         check(packet, gh_json(review_path), deployment(controller_mode),
-              Decimal(time.time_ns()).scaleb(-9), forward_decision=forward_decision)
+              Decimal(time.time_ns()).scaleb(-9), forward_decision=forward_decision,
+              independently_observed_parity=independently_observed_parity)
         verify_execution(receipt)
         verify_github(receipt)
         drill_credentials = verify_ack_drill(receipt)
@@ -1559,15 +1581,12 @@ def require_passing_rehearsal(
         # Recheck both the serving pins and the reviewer’s decision after the provider queries.
         current = deployment(controller_mode)
         check(packet, gh_json(review_path), current,
-              Decimal(time.time_ns()).scaleb(-9), forward_decision=forward_decision)
+              Decimal(time.time_ns()).scaleb(-9), forward_decision=forward_decision,
+              independently_observed_parity=independently_observed_parity)
 
         if forward_decision is not None:
             check_forward_decision_binding(
                 forward_decision, packet)
-
-        if independently_observed_parity is not None:
-            check_forward_parity_packet(
-                packet, independently_observed_parity)
 
     except HandoffError:
         raise
@@ -1602,7 +1621,41 @@ def read_review_export(path):
     return parse_evidence_json(read_evidence_export(path, 1024 * 1024))
 
 
-if __name__ == "__main__":
+def verify_forward_rehearsal(decision_path, observed_parity_path):
+    """Read an external decision wrapper and verify its tracked rehearsal receipt.
+
+    This verifies rehearsal evidence only. It neither authenticates a mission
+    signature nor releases the protected controller's execution guard.
+    """
+    wrapper = read_review_export(decision_path)
+    require(isinstance(wrapper, dict) and set(wrapper) == {"decision", "decisionSha256", "status"}
+            and wrapper["status"] == "READY_FOR_INDEPENDENT_DECISION_REVIEW",
+            "Expected an external forward decision review wrapper")
+    decision = wrapper["decision"]
+    require(isinstance(decision, dict)
+            and decision.get("schema") == "pbos.mb03.forward-deployment-decision.v1"
+            and decision.get("executionAuthorized") is False,
+            "External forward decision schema or authority mismatch")
+    claimed = wrapper["decisionSha256"]
+    # Match the TypeScript evidenceJson encoding used by the decision constructor.
+    encoded = json.dumps(decision, sort_keys=True, separators=(",", ":"),
+                         ensure_ascii=False, allow_nan=False).encode("utf-8")
+    require(isinstance(claimed, str) and re.fullmatch(HASH, claimed)
+            and hashlib.sha256(encoded).hexdigest() == claimed,
+            "External forward decision wrapper digest mismatch")
+    require(isinstance(decision.get("coreCommit"), str)
+            and re.fullmatch(r"[a-f0-9]{40}", decision["coreCommit"]),
+            "External forward decision requires an immutable Core commit")
+    observed = read_review_export(observed_parity_path)
+    require(isinstance(observed, dict), "Expected independently observed forward parity evidence")
+    require_passing_rehearsal("--forward-continuation", forward_decision=decision,
+                              independently_observed_parity=observed)
+    return {"status": "FORWARD_REHEARSAL_READBACK_VERIFIED", "coreCommit": decision["coreCommit"],
+            "decisionSha256": claimed, "rehearsalReceiptSha256": decision["rehearsalReceiptSha256"],
+            "missionExecutionAuthorized": False, "certificationGranted": False}
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Read-only inspection of disposable rehearsal evidence")
     commands = parser.add_subparsers(dest="operation", required=True)
     inspect = commands.add_parser("inspect-ci", help="Locate the CI run for an existing reviewed disposable draft")
@@ -1615,9 +1668,9 @@ if __name__ == "__main__":
     storage = commands.add_parser("inspect-storage", help="Compare deployed GCS mounts and journal before running a rehearsal")
     storage.add_argument("--job", required=True)
     controls = commands.add_parser("inspect-broker-credentials", help="Check the deployed staging broker credential version states without reading payloads")
-    controls.add_argument("--controller-mode", choices=("recover-plan-ready", "terminal-successor"), required=True)
+    controls.add_argument("--controller-mode", choices=("recover-plan-ready", "terminal-successor", "forward-continuation"), required=True)
     deployed = commands.add_parser("verify-deployment-exports", help="Check local Cloud Run controller and serving broker JSON exports")
-    deployed.add_argument("--controller-mode", choices=("recover-plan-ready", "terminal-successor"), required=True)
+    deployed.add_argument("--controller-mode", choices=("recover-plan-ready", "terminal-successor", "forward-continuation"), required=True)
     deployed.add_argument("--controller-job", type=Path, required=True)
     deployed.add_argument("--broker-service", type=Path, required=True)
     deployed.add_argument("--broker-revision-export", type=Path, required=True)
@@ -1640,9 +1693,14 @@ if __name__ == "__main__":
     policies = commands.add_parser("inspect-forward-policies", help="Reconstruct forward receipt publication and CI policy pins")
     policies.add_argument("--core-commit", required=True)
     policies.add_argument("--attempt", required=True)
-    args = parser.parse_args()
+    forward = commands.add_parser("verify-forward-rehearsal", help="Verify the reviewed forward rehearsal against live read-only provider evidence")
+    forward.add_argument("--decision", type=Path, required=True)
+    forward.add_argument("--observed-parity", type=Path, required=True)
+    args = parser.parse_args(argv)
     try:
-        if args.operation == "inspect-forward-policies":
+        if args.operation == "verify-forward-rehearsal":
+            print(json.dumps(verify_forward_rehearsal(args.decision, args.observed_parity)))
+        elif args.operation == "inspect-forward-policies":
             print(json.dumps({"status": "FORWARD_POLICY_PINS_RECONSTRUCTED",
                               **derive_forward_publication_policies(args.core_commit, args.attempt),
                               "missionExecutionAuthorized": False, "certificationGranted": False}))
@@ -1692,3 +1750,7 @@ if __name__ == "__main__":
         parser.exit(1, f"Inspection held: {exc}\n")
     except (KeyError, ValueError, TypeError, IndexError, OSError, subprocess.SubprocessError):
         parser.exit(1, "Inspection held: missing or unreadable provider evidence\n")
+
+
+if __name__ == "__main__":
+    main()

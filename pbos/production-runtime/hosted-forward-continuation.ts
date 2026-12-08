@@ -210,14 +210,17 @@ export async function executeForwardCandidate(
                         }))
                         throw Error("FORWARD_PROVIDER_BINDING");
 
+                    // Burn this process-local permit before the first await.
+                    // Concurrent provider calls must not both pass admission,
+                    // and uncertain readbacks must never make it reusable.
+                    permitConsumed = true;
                     await verifyForwardClaimReadbackAsync(
                         nonce, claim.generation, readObject, decisionSha256
                     );
 
+                    signal.throwIfAborted();
                     if (!await guard())
                         throw Error("FORWARD_FENCE_OR_EXPIRY");
-
-                    permitConsumed = true;
                 }
             };
 
@@ -323,6 +326,11 @@ export async function executeForwardCandidate(
                         },
                         workerEvidenceSha256: output.remoteEvidenceDigest,
                         checkpointSha256: evidenceDigest(Buffer.from(checkpoint)),
+                        checkpoint: {
+                            version: "1",
+                            fenceOwner: lease.ownerId,
+                            fencingToken: lease.fencingToken.toString()
+                        },
                         draft,
                         missionExecutionAuthorized: false,
                         certificationGranted: false

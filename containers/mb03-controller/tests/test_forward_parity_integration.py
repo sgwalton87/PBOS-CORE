@@ -1,4 +1,5 @@
 import copy
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -21,6 +22,7 @@ from forward_parity import (
 )
 
 from rehearsal_gate import (
+    check_forward_parity_bindings,
     check_forward_parity_packet,
     HandoffError,
 )
@@ -53,7 +55,73 @@ def evidence():
     return packet, copy.deepcopy(record), review
 
 
+def bound_evidence():
+    packet, _, review = evidence()
+    candidate = json.loads((Path(__file__).resolve().parents[3] /
+                            "infra/mb03/mission-001-forward-candidate.json").read_text())
+    receipt = packet["receipt"]
+    mission, rehearsal = receipt["missionContract"], receipt["observedContract"]
+    mission["isolationPolicy"] = candidate["missionIsolationProfile"]
+    record = receipt["forwardParity"]["record"]
+    record.update(missionContractSha256=digest(mission),
+                  isolationProfiles={"mission": mission["isolationPolicy"],
+                                     "rehearsal": rehearsal["isolationPolicy"]},
+                  differences={key: {"mission": mission[key], "rehearsal": rehearsal[key]}
+                               for key in mission if mission[key] != rehearsal[key]})
+    receipt.update(missionId="MB03-MISSION-001", status="PASS",
+                   plannedDeployment=copy.deepcopy(candidate["deployment"]),
+                   attemptNonce="964d9946-79c8-4185-bbdf-3594d0a735b5",
+                   workerShutdownProof={"archive": {"value": {"provision": {"payload": {
+                       "isolationProfile": rehearsal["isolationPolicy"]}}}}})
+    packet["reviewComment"] = 456
+    decision = {"schema": "pbos.mb03.forward-deployment-decision.v1",
+                "missionId": receipt["missionId"], "repository": candidate["repository"],
+                "executionAuthorized": False, "deployment": copy.deepcopy(receipt["plannedDeployment"]),
+                "rehearsalReceiptSha256": digest(receipt), "rehearsalReviewComment": 456,
+                "missionIsolationProfile": candidate["missionIsolationProfile"], "coreCommit": "a" * 40}
+    policies = {name: {key: contract[key] for key in ("publisherPath", "verifierPath")}
+                for name, contract in (("mission", mission), ("rehearsal", rehearsal))}
+    review["body"] = REVIEW_PREFIX + digest(record)
+    return packet, decision, copy.deepcopy(record), review, policies
+
+
 class ForwardParityIntegrationTests(unittest.TestCase):
+
+    def test_missing_reviewed_parity_packet_fails_explicitly(self):
+        packet, decision, observed, _, _ = bound_evidence()
+        del packet["receipt"]["forwardParity"]
+        decision["rehearsalReceiptSha256"] = digest(packet["receipt"])
+        with patch("rehearsal_gate.derive_forward_publication_policies") as source, \
+             patch("writer_handoff.gh_json") as api:
+            with self.assertRaisesRegex(HandoffError, "requires an independently reviewed parity packet"):
+                check_forward_parity_bindings(packet, decision, observed)
+            source.assert_not_called()
+            api.assert_not_called()
+
+    def test_scope_pins_and_independent_review_are_both_required(self):
+        packet, decision, observed, review, policies = bound_evidence()
+        with patch("rehearsal_gate.derive_forward_publication_policies", return_value=policies), \
+             patch("writer_handoff.gh_json", return_value=review):
+            result = check_forward_parity_bindings(packet, decision, observed)
+            self.assertEqual(result["status"], "SCOPE_AWARE_PARITY_BINDINGS_VERIFIED")
+            self.assertFalse(result["missionExecutionAuthorized"])
+
+    def test_review_cannot_override_source_reconstructed_policy(self):
+        packet, decision, observed, review, policies = bound_evidence()
+        policies["mission"]["publisherPath"] = "changed-source-policy"
+        with patch("rehearsal_gate.derive_forward_publication_policies", return_value=policies), \
+             patch("writer_handoff.gh_json", return_value=review) as api:
+            with self.assertRaisesRegex(HandoffError, "Forward mission policy differs: publisherPath"):
+                check_forward_parity_bindings(packet, decision, observed)
+            api.assert_not_called()
+
+    def test_matching_source_does_not_replace_independent_review(self):
+        packet, decision, observed, review, policies = bound_evidence()
+        review["user"]["id"] = 294628948
+        with patch("rehearsal_gate.derive_forward_publication_policies", return_value=policies), \
+             patch("writer_handoff.gh_json", return_value=review):
+            with self.assertRaisesRegex(HandoffError, "Independent parity reviewer mismatch"):
+                check_forward_parity_bindings(packet, decision, observed)
 
     def test_exact_reviewed_parity(self):
         packet, observed, review = evidence()

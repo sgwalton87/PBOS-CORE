@@ -28,9 +28,14 @@ def require(ok, message):
 
 
 def recovery_controller_args(args, mode):
-    require(mode in ("--recover-plan-ready", "--terminal-successor") and isinstance(args, list)
+    # The forward observer may inspect the existing recovery default before a
+    # reviewed override, or a job already pinned to the forward entrypoint.
+    # Historical modes continue to require the original recovery default.
+    defaults = (("--recover-plan-ready", "--forward-continuation")
+                if mode == "--forward-continuation" else ("--recover-plan-ready",))
+    require(mode in ("--recover-plan-ready", "--terminal-successor", "--forward-continuation") and isinstance(args, list)
             and len(args) >= 2 and all(isinstance(arg, str) and arg for arg in args)
-            and args[-1] == "--recover-plan-ready", "Unexpected protected recovery controller arguments")
+            and args[-1] in defaults, "Unexpected protected recovery controller arguments")
     return [*args[:-1], mode]
 
 

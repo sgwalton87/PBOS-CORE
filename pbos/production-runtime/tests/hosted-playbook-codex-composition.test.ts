@@ -2,6 +2,7 @@ import { executeForwardCandidate } from "../hosted-forward-continuation";
 import { verifyForwardCandidateDeliveryClaims } from "../../tools/mb03-verify-terminal-delivery";
 import forwardCandidate from "../../../infra/mb03/mission-001-forward-candidate.json";
 import * as forwardClaims from "../mission-forward-claim";
+import * as hostedComposition from "../hosted-playbook-codex-composition";
 import { forwardCandidateWorkerExecutor } from "../hosted-remote-worker-mission";
 import { verifyForwardCandidateWorkerLifecycle } from "../../tools/mb03-verify-terminal-delivery";
 import type { SignedForwardContinuationApproval } from "../hosted-signed-mission-approval";
@@ -1392,6 +1393,7 @@ describe("integrated forward candidate worker", () => {
 describe("integrated forward coordinator", () => {
     it.each([
         "success",
+        "concurrent provider reservation",
         "base drift",
         "deployment drift",
         "existing draft",
@@ -1659,6 +1661,26 @@ describe("integrated forward coordinator", () => {
 
             const readObject = (key: string) => rows[key];
 
+            if (scenario === "concurrent provider reservation") {
+                const prepare = hostedComposition.prepareHostedPlaybookCodexMission;
+                vi.spyOn(hostedComposition, "prepareHostedPlaybookCodexMission")
+                    .mockImplementation((bound, sandbox) => prepare({
+                        ...bound,
+                        policy: { ...bound.policy, dispatch: {
+                            reserve: async (binding, signal) => {
+                                const attempts = await Promise.allSettled([
+                                    bound.policy.dispatch.reserve(binding, signal),
+                                    bound.policy.dispatch.reserve(binding, signal)
+                                ]);
+                                expect(attempts.map(attempt => attempt.status))
+                                    .toEqual(["fulfilled", "rejected"]);
+                                expect((attempts[1] as PromiseRejectedResult).reason.message)
+                                    .toBe("FORWARD_PROVIDER_BINDING");
+                            }
+                        } }
+                    }, sandbox));
+            }
+
             const execute = () => executeForwardCandidate(
                 composition, signed, nonce, github,
                 journal, inspect, readObject,
@@ -1668,7 +1690,7 @@ describe("integrated forward coordinator", () => {
 
             const started = Date.now() - 1000;
 
-            if (scenario === "success") {
+            if (scenario === "success" || scenario === "concurrent provider reservation") {
                 const receipt = await execute();
 
                 expect(receipt.certificationGranted).toBe(false);
@@ -1692,6 +1714,13 @@ describe("integrated forward coordinator", () => {
                     ) as Parameters<
                         typeof verifyForwardCandidateWorkerLifecycle
                     >[0];
+
+                expect(receipt.checkpoint).toEqual({
+                    version: "1",
+                    fenceOwner: worker.binding.fence,
+                    fencingToken: (f.checkpoints.commit.mock.calls[0][0] as { fencingToken: bigint })
+                        .fencingToken.toString()
+                });
 
                 expect(verifyForwardCandidateWorkerLifecycle(
                     worker, nonce,

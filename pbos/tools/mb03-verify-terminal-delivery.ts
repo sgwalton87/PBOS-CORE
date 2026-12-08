@@ -16,14 +16,15 @@ type ExternalForwardDecision = {
 // Read-only independent read-back. Run from the reviewed Core checkout with the verifier's own gcloud/gh identity.
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { createHash, createPublicKey, type KeyObject } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createDecipheriv, createHash, createPublicKey, type KeyObject } from "node:crypto";
+import { constants, closeSync, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
+import { neon } from "@neondatabase/serverless";
 import historical from "../../infra/mb03/mission-001-terminal-review.json";
 import reviewed from "../../infra/mb03/mission-001-continuation-review.json";
 import { GitHubDisposableProposalReader } from "../master-builder/independent-disposable-verifier";
 import { ed25519PublicPemFingerprint, evidenceDigest, evidenceJson, evidenceSha256 } from "../master-builder/remote-attestation";
-import { verifyProvision, verifyRemoteReturn, verifyRemoteDisposal } from "../master-builder/trusted-remote-worker";
+import { MAX_REMOTE_FILE_BYTES, verifyProvision, verifyRemoteReturn, verifyRemoteDisposal } from "../master-builder/trusted-remote-worker";
 import type { RemoteWorkerBinding, RemoteProvision, RemoteReturn, RemoteDisposal } from "../master-builder/trusted-remote-worker";
 import type { SignedRemoteEvidence } from "../master-builder/remote-attestation";
 import { vercelIsolationProfile } from "../master-builder/vercel-remote-provider";
@@ -42,6 +43,8 @@ import {
     expectedForwardClaim,
     verifyForwardClaimReadback
 } from "../production-runtime/mission-forward-claim";
+import { HOSTED_NEON_DATABASE, MISSION_NEON_BRANCH, MISSION_NEON_ENDPOINT } from "../production-runtime/hosted-neon-readiness";
+import type { NeonLeaseSql } from "../production-runtime/neon-fenced-lease-provider";
 
 const d = reviewed.decision;
 interface WorkerEvidence {
@@ -404,6 +407,177 @@ export function verifyForwardCandidateWorkerEvidence(
     };
 }
 
+const MAX_CHECKPOINT_BYTES = 4 * Math.ceil(MAX_REMOTE_FILE_BYTES / 3) + 4096;
+
+export interface ForwardCheckpointRecord extends Record<string, unknown> {
+    readback_ready: boolean;
+    mission_id: string;
+    repository: string;
+    lease_resource: string;
+    owner_id: string;
+    fencing_token: string;
+    state_version: string;
+    checkpoint_ciphertext_hex: string;
+    updated_at: string;
+}
+
+interface ForwardCheckpointClaim {
+    checkpointSha256: string;
+    workerEvidenceSha256: string;
+    checkpoint: {version: string; fenceOwner: string; fencingToken: string};
+}
+
+/** Read the durable row through the independent verifier's SELECT-only identity.
+ * The CLI supplies a read-only transaction; the query also checks the server's
+ * database, branch, endpoint, session identity and effective write privileges.
+ */
+export async function readForwardCheckpointRecord(db: NeonLeaseSql, expectedRole: string): Promise<ForwardCheckpointRecord> {
+    const response = await db.query<ForwardCheckpointRecord>(`SELECT (
+        current_database() = $2 AND current_user::text = $3 AND session_user::text = $3
+        AND current_setting('transaction_read_only') = 'on'
+        AND current_setting('neon.branch_id', true) = $4
+        AND current_setting('neon.endpoint_id', true) = $5
+        AND NOT EXISTS (SELECT 1 FROM pg_roles AS r
+            WHERE (r.oid = current_user::regrole OR pg_has_role(current_user, r.oid, 'MEMBER'))
+            AND (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls OR r.rolreplication))
+        AND has_schema_privilege(current_user, 'pbos_runner', 'USAGE')
+        AND NOT has_schema_privilege(current_user, 'pbos_runner', 'CREATE')
+        AND has_table_privilege(current_user, 'pbos_runner.mission_checkpoint', 'SELECT')
+        AND NOT has_table_privilege(current_user, 'pbos_runner.mission_checkpoint',
+            'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+        AND NOT has_any_column_privilege(current_user, 'pbos_runner.mission_checkpoint', 'INSERT,UPDATE,REFERENCES')
+    ) AS readback_ready,
+        mission_id, repository, lease_resource, owner_id::text, fencing_token::text,
+        state_version::text, updated_at::text,
+        CASE WHEN octet_length(checkpoint_ciphertext) BETWEEN 30 AND $6
+            THEN encode(checkpoint_ciphertext, 'hex') ELSE NULL END AS checkpoint_ciphertext_hex
+        FROM pbos_runner.mission_checkpoint WHERE mission_id = $1`,
+    [forwardCandidate.missionId, HOSTED_NEON_DATABASE, expectedRole, MISSION_NEON_BRANCH,
+        MISSION_NEON_ENDPOINT, MAX_CHECKPOINT_BYTES]);
+    assert.equal(response.rows.length, 1, "FORWARD_CHECKPOINT_ROW_REQUIRED");
+    assert.equal(response.rows[0].readback_ready, true, "FORWARD_CHECKPOINT_READER_IDENTITY");
+    return structuredClone(response.rows[0]);
+}
+
+export function requireForwardCheckpointReaderEnvironment(env: NodeJS.ProcessEnv) {
+    const connection = env.PBOS_FORWARD_VERIFIER_DATABASE_URL;
+    const role = env.PBOS_FORWARD_VERIFIER_NEON_ROLE;
+    const keyFile = env.PBOS_FORWARD_CHECKPOINT_KEY_FILE;
+    assert.ok(connection && role && keyFile, "FORWARD_CHECKPOINT_READER_REQUIRED");
+    assert.match(role, /^[a-z][a-z0-9_]{0,62}$/, "FORWARD_CHECKPOINT_READER_ROLE");
+    assert.ok(!["pbos_runner_owner", "pbos_mb03_staging_executor", "pbos_mb03_rehearsal_executor", "neon_service"]
+        .includes(role), "FORWARD_CHECKPOINT_READER_ROLE");
+    const url = new URL(connection);
+    assert.ok(url.protocol === "postgresql:" && url.pathname === "/" + HOSTED_NEON_DATABASE &&
+        decodeURIComponent(url.username) === role && url.password.length > 0 &&
+        (url.port === "" || url.port === "5432") && !url.hash &&
+        /^ep-silent-lab-ar43qcr3(?:-pooler)?\.(?:[a-z0-9-]+\.)*neon\.tech$/.test(url.hostname) &&
+        url.searchParams.get("sslmode") === "require" &&
+        [...url.searchParams].every(([key, value]) => ["sslmode", "channel_binding"].includes(key) &&
+            value === "require" && url.searchParams.getAll(key).length === 1), "FORWARD_CHECKPOINT_ENDPOINT_PIN");
+    assert.ok(isAbsolute(keyFile), "FORWARD_CHECKPOINT_KEY_PATH");
+    return {connection, role, keyFile};
+}
+
+export function readForwardCheckpointKey(path: string): Buffer {
+    const canonical = resolve(path);
+    assert.ok(isAbsolute(path) && realpathSync(canonical) === canonical, "FORWARD_CHECKPOINT_KEY_PATH");
+    const descriptor = openSync(canonical, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+        const stat = fstatSync(descriptor);
+        assert.ok(stat.isFile() && stat.nlink === 1 && (stat.mode & 0o077) === 0 &&
+            stat.size >= 44 && stat.size <= 46 &&
+            (typeof process.getuid !== "function" || stat.uid === process.getuid()), "FORWARD_CHECKPOINT_KEY_FILE");
+        const encoded = readFileSync(descriptor).toString("utf8").trim();
+        const key = Buffer.from(encoded, "base64");
+        assert.ok(key.length === 32 && key.toString("base64") === encoded, "FORWARD_CHECKPOINT_KEY_ENCODING");
+        return key;
+    } finally {
+        closeSync(descriptor);
+    }
+}
+
+/** Call after authenticating worker signatures. The ciphertext comes from the
+ * live, pinned database reader, never a caller-provided JSON export. Hash the
+ * original decrypted bytes, then bind every output field to the reviewed scope.
+ */
+export function verifyForwardCheckpointRecord(record: ForwardCheckpointRecord, input: {
+    result: ForwardCheckpointClaim;
+    worker: ForwardWorkerEvidence;
+    nonce: string;
+    decisionSha256: string;
+    publishedContent: Uint8Array;
+    key: Uint8Array;
+    completedAt: number;
+}) {
+    const {result, worker, nonce, decisionSha256, publishedContent, key, completedAt} = input;
+    const c = forwardCandidate;
+    assert.equal(record.readback_ready, true, "FORWARD_CHECKPOINT_READER_IDENTITY");
+    assert.equal(record.mission_id, c.missionId);
+    assert.equal(record.repository, c.repository);
+    assert.equal(record.lease_resource, "pbos:mission:" + c.repository + ":" + c.missionId);
+    assert.match(record.owner_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    assert.equal(record.owner_id, worker.binding.fence, "FORWARD_CHECKPOINT_FENCE");
+    assert.match(record.fencing_token, /^[1-9][0-9]{0,18}$/);
+    assert.ok(BigInt(record.fencing_token) <= 9223372036854775807n);
+    assert.equal(record.state_version, "1", "FORWARD_CHECKPOINT_VERSION");
+    assert.deepEqual(result.checkpoint, {
+        version: record.state_version, fenceOwner: record.owner_id, fencingToken: record.fencing_token
+    }, "FORWARD_CHECKPOINT_RECEIPT_BINDING");
+    const storedAt = Date.parse(record.updated_at);
+    const disposedAt = Date.parse(worker.disposal.payload.disposedAt);
+    assert.ok(Number.isFinite(storedAt) && Number.isFinite(disposedAt) && Number.isFinite(completedAt) &&
+        disposedAt <= storedAt && storedAt <= completedAt, "FORWARD_CHECKPOINT_TIME");
+    assert.ok(evidenceSha256(result.checkpointSha256) && evidenceSha256(result.workerEvidenceSha256) &&
+        evidenceSha256(decisionSha256));
+    assert.ok(typeof record.checkpoint_ciphertext_hex === "string" &&
+        record.checkpoint_ciphertext_hex.length >= 60 && record.checkpoint_ciphertext_hex.length <= MAX_CHECKPOINT_BYTES * 2 &&
+        record.checkpoint_ciphertext_hex.length % 2 === 0 &&
+        /^[a-f0-9]+$/.test(record.checkpoint_ciphertext_hex), "FORWARD_CHECKPOINT_CIPHERTEXT");
+    assert.equal(key.length, 32, "FORWARD_CHECKPOINT_KEY_ENCODING");
+    const ciphertext = Buffer.from(record.checkpoint_ciphertext_hex, "hex");
+    assert.equal(ciphertext[0], 1, "FORWARD_CHECKPOINT_CIPHER_VERSION");
+    const decipher = createDecipheriv("aes-256-gcm", key, ciphertext.subarray(1, 13));
+    decipher.setAuthTag(ciphertext.subarray(13, 29));
+    const plaintext = Buffer.concat([decipher.update(ciphertext.subarray(29)), decipher.final()]);
+    try {
+        assert.equal(evidenceDigest(plaintext), result.checkpointSha256, "FORWARD_CHECKPOINT_DIGEST");
+        const expected = {
+            schema: "pbos.mb03.hosted-remote-output.v1", missionId: c.missionId, repository: c.repository,
+            revision: c.originalSource, path: c.publication.path,
+            contentBase64: Buffer.from(publishedContent).toString("base64"),
+            remoteEvidenceDigest: result.workerEvidenceSha256, successorNonce: nonce, decisionSha256
+        };
+        assert.deepEqual(JSON.parse(plaintext.toString("utf8")), expected, "FORWARD_CHECKPOINT_CONTENTS");
+        assert.equal(evidenceDigest(Buffer.from(publishedContent)), c.publication.contentSha256, "FORWARD_CHECKPOINT_PUBLICATION");
+        assert.deepEqual(worker.manifest, [{path: expected.path, digest: c.publication.contentSha256}]);
+        assert.equal(worker.binding.mission.missionId, expected.missionId);
+        assert.equal(worker.binding.mission.repository, expected.repository);
+        assert.equal(worker.binding.mission.sourceSha, expected.revision);
+        assert.equal(worker.binding.mission.attemptId, nonce);
+        assert.equal(worker.successor.payload.nonce, nonce);
+        assert.equal(worker.successor.payload.scopeDigest, decisionSha256);
+        return {checkpointSha256: result.checkpointSha256, ciphertextSha256: evidenceDigest(ciphertext),
+            version: record.state_version, fenceOwner: record.owner_id, fencingToken: record.fencing_token,
+            storedAt: record.updated_at};
+    } finally {
+        plaintext.fill(0);
+    }
+}
+
+function independentForwardCheckpointReader(env: NodeJS.ProcessEnv) {
+    const {connection, role, keyFile} = requireForwardCheckpointReaderEnvironment(env);
+    const sql = neon(connection, {fullResults: true});
+    const db: NeonLeaseSql = {
+        async query<T extends Record<string, unknown>>(query: string, params: readonly unknown[]) {
+            const [result] = await sql.transaction(tx => [tx.query(query, [...params])],
+                {readOnly: true, fetchOptions: {signal: AbortSignal.timeout(15_000)}});
+            return {rows: result.rows as T[]};
+        }
+    };
+    return {read: () => readForwardCheckpointRecord(db, role), readKey: () => readForwardCheckpointKey(keyFile)};
+}
+
 interface ExecutionOutcome {
     spec: { taskCount: unknown; parallelism?: unknown; template: { spec: { maxRetries: unknown } } };
     status: { succeededCount: unknown; conditions?: readonly {type: string; status: string}[];
@@ -423,6 +597,7 @@ export function verifyTerminalExecutionOutcome(job: ExecutionOutcome): void {
 async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: string[], forwardDecisionFile?: string) {
     assert.ok(!extra.length && isNewTerminalExecution(execution));
     assert.ok(evidenceSha256(receiptSha) && /^sha256:[a-f0-9]{64}$/.test(image) && /^[1-9][0-9]*$/.test(ci));
+    const checkpointReader = forwardDecisionFile ? independentForwardCheckpointReader(process.env) : undefined;
     const job = JSON.parse(cloud("run", "jobs", "executions", "describe", execution, "--region=us-west1", "--format=json").toString());
     const labels = job.metadata.labels;
     assert.equal(job.metadata.name, execution);
@@ -557,6 +732,19 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
             {providerId: "vercel-pbos-canary", authorityId: "mb03-provider-e4a807a070776cc3", publicKey: createPublicKey(providerPem), isolationProfile: profile},
             createRemotePlaybookMission(d.originalSource, "vercel-pbos-canary-01", "mb03-stage4-synthetic-20261125", nonce, target),
             Date.parse(job.status.startTime), Date.parse(job.status.completionTime), expectedDigest);
+    let checkpointRecord: ForwardCheckpointRecord | undefined;
+    let checkpoint: ReturnType<typeof verifyForwardCheckpointRecord> | undefined;
+    if (checkpointReader) {
+        checkpointRecord = await checkpointReader.read();
+        const key = checkpointReader.readKey();
+        try {
+            checkpoint = verifyForwardCheckpointRecord(checkpointRecord, {result, worker, nonce,
+                decisionSha256: expectedDigest, publishedContent: Buffer.from(after, "utf8"), key,
+                completedAt: Date.parse(job.status.completionTime)});
+        } finally {
+            key.fill(0);
+        }
+    }
     const policy = {baseRef: "main", workflowId: 327448423, workflowPath: ".github/workflows/ci.yml",
         workflowDigest: "d48ef5d104a49e2a50d6357214c81c8295390d747ba36890bcc8304839777215"};
     for (const sha of [d.candidatePublicationBase, draft.headSha]) assert.equal(evidenceDigest(file(sha, policy.workflowPath)), policy.workflowDigest);
@@ -566,9 +754,10 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
             { name: "validate", steps: ["Check out repository", "Lint", "PBOS Audit Control", "Test", "Build"] }
         ] });
     verifyCurrentDraft();
+    if (checkpointReader) assert.deepEqual(await checkpointReader.read(), checkpointRecord, "FORWARD_CHECKPOINT_CHANGED");
     return {execution, receiptSha, workerEvidenceSha256: result.workerEvidenceSha256, cleanup, draft: draft.url,
         head: draft.headSha, ciRun: ci, ciRunAttempt: ciEvidence.runAttempt,
-        ...(external ? {decisionSha256: expectedDigest, missionExecutionAuthorized: false} : {}),
+        ...(external ? {decisionSha256: expectedDigest, checkpoint, missionExecutionAuthorized: false} : {}),
         status: external ? "FORWARD_DELIVERY_READBACK_VERIFIED" : "DELIVERY_EVIDENCE_VERIFIED", certificationGranted: false};
 }
 

@@ -1,0 +1,265 @@
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { deflateRawSync } from "node:zlib";
+import candidate from "../infra/mb03/mission-001-forward-candidate.json";
+import fixturePins from "../pbos/production-runtime/rehearsal-fixture.json";
+import ciPolicies from "./fixtures/mission-forward-ci-policies.json";
+import { evidenceDigest, evidenceJson } from "../pbos/master-builder/remote-attestation";
+import { deriveForwardHostDeployment, deriveForwardPredecessorHistory, observeForwardHost,
+    readForwardImageArtifact, verifyForwardHostParity } from "../pbos/production-runtime/forward-host-observation";
+import { constructForwardDeploymentDecision } from "../pbos/production-runtime/mission-forward-decision";
+
+// This suite isolates provider observation from the fixed real deployment pins.
+// The actual decision policy has separate tests with its real immutable pins.
+vi.mock("../pbos/production-runtime/mission-forward-decision", () => ({constructForwardDeploymentDecision: vi.fn()}));
+
+type Json = Record<string, any>;
+const root = "https://api.github.com/repos/sgwalton87/PBOS-CORE";
+const coreCommit = "f".repeat(40);
+const ownerNonce = "00ed4939-2825-435b-a66c-7e06be662cd7";
+const attempt = "3eed4939-2825-435b-a66c-7e06be662cd7";
+const executionName = "pbos-mb03-playbook-codex-newrun";
+const image = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:" + "a".repeat(64);
+const pd = (value: unknown) => evidenceDigest(evidenceJson(value).replace(/[\u0080-\uffff]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")));
+
+function providerFixture() {
+    const p = candidate.deployment;
+    const env = Object.entries({
+        PBOS_PLAYBOOK_IMAGE: p.workerImage, PBOS_CODEX_BINARY_SHA256: p.codexBinary, PBOS_WORKER_MODEL: p.model,
+        PBOS_MODEL_ORIGIN: p.modelOrigin, PBOS_MODEL_ADMIN_ORIGIN: p.modelAdminOrigin,
+        PBOS_VERCEL_SANDBOX_PROJECT_ID: p.sandboxProject, PBOS_VERCEL_SANDBOX_TEAM_ID: p.sandboxTeam,
+        PBOS_PROVIDER_PUBLIC_KEY_SHA256: p.providerPublicKeySha256, PBOS_PROVIDER_ID: p.providerId,
+        PBOS_PROVIDER_AUTHORITY_ID: p.providerAuthorityId, PBOS_PLAYBOOK_SOURCE_SHA: p.playbookSource,
+        PBOS_DISPATCH_JOURNAL_BUCKET: "pbos-genesis-staging-mb03-dispatch-journal", TEST_ASCII_HASH_PARITY: "café 🚀"
+    }).map(([name, value]) => ({name, value}));
+    const task: Json = {maxRetries: 0, timeoutSeconds: "600", serviceAccountName: p.controllerIdentity,
+        containers: [{image, command: ["/usr/local/bin/mb03-stage-secrets"],
+            args: ["./node_modules/.bin/tsx", "pbos/tools/mb03-protected-playbook-codex.ts", "--forward-continuation"],
+            env: [...env, {name: "PBOS_MODEL_ADMIN_CREDENTIAL", valueFrom: {secretKeyRef: {name: "mb03-model-broker-admin-credential", key: "1"}}}],
+            volumeMounts: [{name: "state", mountPath: "/var/lib/pbos-missions"}, {name: "evidence", mountPath: "/var/lib/pbos-evidence"}],
+            resources: {limits: {cpu: "1", memory: "512Mi"}}}],
+        volumes: ["state", "evidence"].map(name => ({name, csi: {driver: "gcsfuse.run.googleapis.com", volumeAttributes: {
+            bucketName: "pbos-genesis-staging-mb03-execution-state", mountOptions: "only-dir=synthetic" + (name === "evidence" ? "/evidence" : "")}}}))};
+    const meta = (name: string, uid: string, generation: number) => ({name, uid, generation, namespace: "211508256780", labels: {"cloud.googleapis.com/location": "us-west1"}, annotations: {}});
+    const ready = (generation: number) => ({observedGeneration: generation, conditions: [{type: "Ready", status: "True"}]});
+    const annotations = {"run.googleapis.com/execution-environment": "gen2", "run.googleapis.com/network-interfaces": '[{"network":"staging","subnetwork":"private"}]'};
+    const job: Json = {kind: "Job", metadata: meta("pbos-mb03-playbook-codex", p.jobUid, 50),
+        spec: {template: {metadata: {annotations}, spec: {taskCount: 1, parallelism: 1, template: {spec: task}}}},
+        status: {...ready(50), executionCount: 35, latestCreatedExecution: {name: executionName}}};
+    const service: Json = {kind: "Service", metadata: {...meta("pbos-mb03-model-broker", p.brokerUid, 6), annotations: {"run.googleapis.com/maxScale": "1"}},
+        spec: {}, status: {...ready(6), traffic: [{revisionName: p.brokerRevision, percent: 100, latestRevision: true}]}};
+    const revision: Json = {kind: "Revision", metadata: meta(p.brokerRevision, "broker-revision-uid", 1), status: {...ready(1), imageDigest: p.brokerImage},
+        spec: {serviceAccountName: p.brokerIdentity, containers: [{env: [
+            {name: "PBOS_WORKER_MODEL", value: p.model}, {name: "PBOS_MODEL_ORIGIN", value: p.modelOrigin}, {name: "PBOS_MODEL_ADMIN_ORIGIN", value: p.modelAdminOrigin},
+            {name: "PBOS_MODEL_UPSTREAM_KEY_FILE", value: "/var/run/upstream/key"}, {name: "PBOS_MODEL_BROKER_ADMIN_FILE", value: "/var/run/admin/key"}],
+            volumeMounts: [{name: "upstream", mountPath: "/var/run/upstream"}, {name: "admin", mountPath: "/var/run/admin"}]}],
+            volumes: [{name: "upstream", secret: {secretName: "mb03-model-upstream-api-key", items: [{key: "3", path: "key"}]}},
+                {name: "admin", secret: {secretName: "mb03-model-broker-admin-credential", items: [{key: "1", path: "key"}]}}]}};
+    const items = Array.from({length: 35}, (_, i): Json => {
+        const name = i === 34 ? executionName : i === 33 ? candidate.latestExecution : `pbos-mb03-playbook-codex-prior${i}`;
+        return {kind: "Execution", metadata: {...meta(name, "execution-uid-" + i, 1), annotations: {...annotations},
+            creationTimestamp: new Date(Date.UTC(2026, 11, 8, 0, i)).toISOString(),
+            labels: {"cloud.googleapis.com/location": "us-west1", "run.googleapis.com/job": "pbos-mb03-playbook-codex", "run.googleapis.com/jobUid": p.jobUid, "run.googleapis.com/jobGeneration": i === 34 ? "50" : "49"}},
+            spec: {taskCount: 1, parallelism: 1, template: {spec: structuredClone(task)}},
+            status: i === 34 ? {runningCount: 1, conditions: [{type: "Completed", status: "Unknown"}]} :
+                {completionTime: new Date(Date.UTC(2026, 11, 8, 0, i, 10)).toISOString(), conditions: [{type: "Completed", status: "False"}]}};
+    });
+    const current = items[34];
+    current.spec.template.spec.containers[0].env.push({name: "PBOS_SUCCESSOR_OWNER_NONCE", value: ownerNonce}, {name: "PBOS_RECOVERY_APPROVAL_JSON", value: "synthetic-private-approval"});
+    return {job, service, revision, listing: {metadata: {}, items}, current};
+}
+
+function zip(content: string, name = "mb03-readiness-pinned.yaml"): Buffer {
+    const raw = Buffer.from(content), compressed = deflateRawSync(raw), nameBytes = Buffer.from(name);
+    const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50); local.writeUInt16LE(20, 4); local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(compressed.length, 18); local.writeUInt32LE(raw.length, 22); local.writeUInt16LE(nameBytes.length, 26);
+    const central = Buffer.alloc(46); central.writeUInt32LE(0x02014b50); central.writeUInt16LE(20, 6); central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(compressed.length, 20); central.writeUInt32LE(raw.length, 24); central.writeUInt16LE(nameBytes.length, 28);
+    const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10);
+    end.writeUInt32LE(central.length + nameBytes.length, 12); end.writeUInt32LE(local.length + nameBytes.length + compressed.length, 16);
+    return Buffer.concat([local, nameBytes, compressed, central, nameBytes, end]);
+}
+
+function sourceResponses(): Record<string, Json> {
+    const responses: Record<string, Json> = {};
+    const content = (repository: string, path: string, sha: string, raw: Buffer) => {
+        responses[`repos/${repository}/contents/${path}?ref=${sha}`] = {type: "file", path, encoding: "base64", content: raw.toString("base64"), sha: createHash("sha1").update(`blob ${raw.length}\0`).update(raw).digest("hex")};
+    };
+    for (const path of ["pbos/production-runtime/fenced-playbook-pr-executor.ts", "pbos/production-runtime/github-app-playbook-pr-api.ts", "pbos/production-runtime/hosted-forward-continuation.ts",
+        "pbos/production-runtime/hosted-playbook-codex-composition.ts", "pbos/production-runtime/rehearsal-destination.ts", "pbos/master-builder/independent-disposable-verifier.ts",
+        "pbos/tools/mb03-verify-terminal-delivery.ts", "containers/mb03-controller/rehearsal_gate.py", "pbos/production-runtime/rehearsal-fixture.json", "infra/mb03/mission-001-forward-candidate.json", "pbos/tools/mb03-protected-playbook-codex.ts", "pbos/production-runtime/forward-host-observation.ts"])
+        content("sgwalton87/PBOS-CORE", path, coreCommit, readFileSync(path));
+    content(candidate.repository, ".github/workflows/ci.yml", candidate.publication.candidatePublicationBase, Buffer.from(ciPolicies.mission.content));
+    content(fixturePins.repository, ".github/workflows/verify-disposable-edit.yml", fixturePins.baseSha, Buffer.from(ciPolicies.rehearsal.content));
+    responses[`repos/${candidate.repository}`] = {id: 1273877600};
+    responses[`repos/${fixturePins.repository}`] = {id: fixturePins.repositoryId, private: true};
+    for (const [repo, ref, sha, id, path] of [[candidate.repository, "main", candidate.publication.candidatePublicationBase, 327448423, ".github/workflows/ci.yml"],
+        [fixturePins.repository, fixturePins.baseRef, fixturePins.baseSha, 439358392, ".github/workflows/verify-disposable-edit.yml"]]) {
+        responses[`repos/${repo}/git/ref/heads/${ref}`] = {ref: "refs/heads/" + ref, object: {type: "commit", sha}};
+        responses[`repos/${repo}/actions/workflows/${id}`] = {id, path, state: "active"};
+    }
+    return responses;
+}
+
+let python: Json;
+let sources: Record<string, Json>;
+beforeAll(() => {
+    const provider = providerFixture();
+    sources = sourceResponses();
+    python = JSON.parse(execFileSync("python3", ["-B", "-c", [
+        "import json,sys",
+        "sys.path.insert(0,'containers/mb03-controller')",
+        "import rehearsal_gate as gate",
+        "x=json.load(sys.stdin)",
+        "deployment=gate.verify_deployment_exports('--forward-continuation',x['job'],x['service'],x['revision'])['plannedDeployment']",
+        "policies=gate.derive_forward_publication_policies(x['commit'],x['attempt'],lambda path:x['sources'][path])",
+        "print(json.dumps(dict(deployment=deployment,policies=policies)))"
+    ].join("\n")], {input: JSON.stringify({...provider, sources, commit: coreCommit, attempt}), encoding: "utf8"}));
+});
+
+function receiptFixture(): Json {
+    const mission = {...Object.fromEntries(Object.entries(python.deployment).filter(([, value]) => typeof value === "string")),
+        ...python.policies.mission, isolationPolicy: candidate.missionIsolationProfile, authorization: "mission-approval", credentialReferences: "mission-credentials",
+        inputData: "mission-input", repositoryId: "1273877600", stateDestination: candidate.deployment.storageBindings.stateDestination, evidenceDestination: candidate.deployment.storageBindings.evidenceDestination};
+    const rehearsal = {...mission, ...python.policies.rehearsal, isolationPolicy: "b".repeat(64), authorization: "rehearsal-approval", credentialReferences: "rehearsal-credentials",
+        controllerEntrypoint: python.deployment.rehearsalControllerEntrypoint, inputData: "rehearsal-input", repositoryId: String(fixturePins.repositoryId), stateDestination: "rehearsal-state", evidenceDestination: "rehearsal-evidence"};
+    const parity = {schema: "pbos.mb03.scope-aware-parity.v1", missionExecutionAuthorized: false, missionContractSha256: pd(mission), rehearsalContractSha256: pd(rehearsal),
+        isolationProfiles: {mission: mission.isolationPolicy, rehearsal: rehearsal.isolationPolicy},
+        differences: Object.fromEntries(Object.keys(mission).filter(key => (mission as Json)[key] !== (rehearsal as Json)[key]).map(key => [key, {mission: (mission as Json)[key], rehearsal: (rehearsal as Json)[key]}]))};
+    const execution = "projects/pbos-genesis-staging/locations/us-west1/jobs/pbos-mb03-playbook-rehearsal/executions/pbos-mb03-playbook-rehearsal-fixture";
+    return {receipt: {schema: "pbos.mb03.disposable-rehearsal.forward.v2", status: "PASS", missionId: candidate.missionId,
+        execution, attemptNonce: attempt, verifiedAt: "2026-12-07T00:00:00Z", expiresAt: "2026-12-09T00:00:00Z", plannedDeployment: python.deployment,
+        missionContract: mission, observedContract: rehearsal, forwardParity: {record: parity, reviewComment: 2},
+        workerShutdownProof: {archive: {value: {provision: {payload: {isolationProfile: rehearsal.isolationPolicy}}}}},
+        checks: Object.fromEntries(["workerEdit", "brokerStream", "exactDiff", "draftPublication", "exactHeadCI", "workerShutdown", "credentialRetirement", "independentExecutionReceipt"]
+            .map(name => [name, {execution, evidenceSha256: "c".repeat(64)}]))}, reviewComment: 1};
+}
+
+function networkFixture() {
+    const provider = providerFixture(), packet = receiptFixture(), archive = zip(`kind: Job\n  image: ${image}\n`);
+    const reviewer = {id: 359396399, login: "PlaybookNoReply"};
+    const responses: Record<string, Json> = Object.fromEntries(Object.entries(structuredClone(sources)).map(([path, value]) => ["https://api.github.com/" + path, value]));
+    responses[root + "/issues/comments/1"] = {id: 1, issue_url: root + "/issues/95", user: reviewer, body: "Independently verified MB-03 rehearsal PASS " + pd(packet.receipt), updated_at: "2026-12-07T00:01:00Z"};
+    responses[root + "/issues/comments/2"] = {id: 2, issue_url: root + "/issues/95", user: reviewer, body: "Independently verified MB-03 forward parity PASS " + pd(packet.receipt.forwardParity.record)};
+    responses[root + "/actions/runs/3"] = {id: 3, repository: {id: 1321290119}, head_repository: {id: 1321290119}, path: ".github/workflows/mb03-playbook-controller-image.yml",
+        event: "workflow_dispatch", head_branch: "main", actor: {id: 294628948}, run_attempt: 1, status: "completed", conclusion: "success", head_sha: coreCommit, workflow_id: 4};
+    responses[root + "/actions/workflows/mb03-playbook-controller-image.yml"] = {id: 4, path: ".github/workflows/mb03-playbook-controller-image.yml"};
+    responses[root + "/actions/runs/3/attempts/1/jobs?per_page=100"] = {total_count: 1, jobs: [{name: "Publish controller image to existing pbos-executor — no Cloud Run deploy",
+        conclusion: "success", head_sha: coreCommit, run_attempt: 1, steps: ["Build and publish controller only", "Validate image-pinned readiness manifest offline", "Preserve digest-pinned non-mission readiness manifest for separate review"].map(name => ({name, conclusion: "success"}))}]};
+    responses[root + "/actions/runs/3/artifacts?per_page=100"] = {total_count: 1, artifacts: [{id: 5, name: "mb03-readiness-pinned-" + coreCommit, expired: false, size_in_bytes: archive.length, digest: "sha256:" + evidenceDigest(archive), workflow_run: {id: 3, head_sha: coreCommit}}]};
+    const runBase = "https://us-west1-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/pbos-genesis-staging";
+    const serving = "https://us-west1-run.googleapis.com/apis/serving.knative.dev/v1/namespaces/pbos-genesis-staging";
+    responses[runBase + "/jobs/pbos-mb03-playbook-codex"] = provider.job;
+    responses[serving + "/services/pbos-mb03-model-broker"] = provider.service;
+    responses[serving + "/revisions/" + candidate.deployment.brokerRevision] = provider.revision;
+    responses[runBase + "/executions?labelSelector=run.googleapis.com%2Fjob%3Dpbos-mb03-playbook-codex&limit=1000"] = provider.listing;
+    responses[runBase + "/executions/" + executionName] = provider.current;
+    const url = "https://fixture.blob.core.windows.net/artifact?sig=synthetic";
+    const request = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const target = String(input);
+        expect(init?.method).toBe("GET");
+        if (target === root + "/actions/artifacts/5/zip") return new Response(null, {status: 302, headers: {Location: url}});
+        if (target === url) { expect(init?.headers).toBeUndefined(); return new Response(new Uint8Array(archive)); }
+        if (!(target in responses)) throw Error("Unanticipated read: " + target);
+        const authorization = (init?.headers as Record<string, string>).Authorization;
+        expect(authorization).toBe(target.startsWith("https://api.github.com/") ? "Bearer read-only-core-fixture-platform" : "Bearer google-read-only");
+        return new Response(JSON.stringify(responses[target]), {headers: {"content-type": "application/json"}});
+    });
+    const options = {executionName, ownerNonce, rehearsalPacket: packet, imageBuildRunId: "3", githubReadToken: "read-only-core-fixture-platform",
+        googleAccessToken: vi.fn(async () => "google-read-only"), signal: AbortSignal.timeout(30000), request: request as typeof fetch, now: () => new Date("2026-12-08T01:00:00Z")};
+    return {provider, packet, archive, responses, request, options};
+}
+
+describe("authenticated forward host observation", () => {
+    it("reconstructs identical deployment hashes to the independent Python verifier including Unicode escaping", () => {
+        const {job, service, revision} = providerFixture();
+        expect(deriveForwardHostDeployment(job, service, revision)).toEqual(python.deployment);
+    });
+
+    it("reads source-bound policies, approved receipt, current resources and predecessor history without mutations", async () => {
+        const f = networkFixture();
+        const result = await observeForwardHost(f.options);
+        expect(result.inputs.coreCommit).toBe(coreCommit);
+        expect(result.inputs.deployment).toEqual(python.deployment);
+        expect(result.inputs.executionCount).toBe(34);
+        expect(result.inputs.latestExecution).toBe(candidate.latestExecution);
+        expect(result.observation).toMatchObject({executionAuthorized: false, executionCount: 34});
+        expect(constructForwardDeploymentDecision).toHaveBeenCalledWith(result.inputs);
+        expect(f.request.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+    });
+
+    it.each(["missing", "wrong-reviewer", "wrong-digest"])("rejects %s forward parity before provider state is accepted", async kind => {
+        const f = networkFixture();
+        if (kind === "missing") delete f.packet.receipt.forwardParity;
+        if (kind === "wrong-reviewer") f.responses[root + "/issues/comments/2"].user = {id: 294628948, login: "sgwalton87"};
+        if (kind === "wrong-digest") f.responses[root + "/issues/comments/2"].body += "changed";
+        await expect(observeForwardHost(f.options)).rejects.toThrow(/FORWARD_PARITY/);
+    });
+
+    it.each(["pull_request", "rerun", "skipped-publication", "wrong-artifact-source", "bad-artifact-digest"])("rejects image source evidence: %s", async kind => {
+        const f = networkFixture();
+        if (kind === "pull_request") f.responses[root + "/actions/runs/3"].event = "pull_request";
+        if (kind === "rerun") f.responses[root + "/actions/runs/3"].run_attempt = 2;
+        if (kind === "skipped-publication") f.responses[root + "/actions/runs/3/attempts/1/jobs?per_page=100"].jobs[0].conclusion = "skipped";
+        if (kind === "wrong-artifact-source") f.responses[root + "/actions/runs/3/artifacts?per_page=100"].artifacts[0].workflow_run.head_sha = "b".repeat(40);
+        if (kind === "bad-artifact-digest") f.responses[root + "/actions/runs/3/artifacts?per_page=100"].artifacts[0].digest = "sha256:" + "b".repeat(64);
+        await expect(observeForwardHost(f.options)).rejects.toThrow(/FORWARD_IMAGE/);
+    });
+
+    it("rejects a redirected artifact host and never sends its GitHub bearer to storage", async () => {
+        const f = networkFixture();
+        const original = f.options.request;
+        f.options.request = (async (input, init) => String(input).endsWith("/artifacts/5/zip") ?
+            new Response(null, {status: 302, headers: {Location: "https://attacker.invalid/artifact"}}) : original(input, init)) as typeof fetch;
+        await expect(observeForwardHost(f.options)).rejects.toThrow("FORWARD_IMAGE_ARTIFACT_HOST");
+        expect(f.request.mock.calls.some(([input]) => String(input).startsWith("https://attacker.invalid"))).toBe(false);
+    });
+
+    it("rejects base ref drift even with a still-valid independent receipt", async () => {
+        const f = networkFixture();
+        f.responses[`https://api.github.com/repos/${candidate.repository}/git/ref/heads/main`].object.sha = "e".repeat(40);
+        await expect(observeForwardHost(f.options)).rejects.toThrow("FORWARD_PUBLICATION_BASE_DRIFT");
+    });
+
+    it("rejects a changed named source blob before accepting its policy hash", async () => {
+        const f = networkFixture();
+        const key = `${root}/contents/pbos/production-runtime/hosted-forward-continuation.ts?ref=${coreCommit}`;
+        f.responses[key].content = Buffer.from("tampered").toString("base64");
+        await expect(observeForwardHost(f.options)).rejects.toThrow("FORWARD_SOURCE_FILE_BLOB");
+    });
+
+    it.each(["extra-execution", "predecessor", "mount", "timeout", "secret-env", "network"])("rejects execution drift: %s", kind => {
+        const f = providerFixture();
+        if (kind === "extra-execution") f.job.status.executionCount++;
+        if (kind === "predecessor") f.listing.items[33].metadata.name = "pbos-mb03-playbook-codex-other";
+        if (kind === "mount") f.current.spec.template.spec.volumes[0].csi.volumeAttributes.bucketName = "unreviewed-bucket";
+        if (kind === "timeout") f.current.spec.template.spec.timeoutSeconds = "601";
+        if (kind === "secret-env") f.current.spec.template.spec.containers[0].env.push({name: "UNREVIEWED_SECRET", value: "do-not-disclose"});
+        if (kind === "network") f.current.metadata.annotations["run.googleapis.com/vpc-access-egress"] = "all-traffic";
+        let caught: Error | undefined;
+        try { deriveForwardPredecessorHistory(f.job, f.listing, f.current, executionName, ownerNonce); } catch (error) { caught = error as Error; }
+        expect(caught).toBeDefined();
+        expect(caught?.message).not.toContain("do-not-disclose");
+    });
+
+    it("uses the authenticated lifetime counter when older executions have been pruned", () => {
+        const f = providerFixture();
+        f.listing.items = f.listing.items.slice(-2);
+        expect(deriveForwardPredecessorHistory(f.job, f.listing, f.current, executionName, ownerNonce)).toEqual({executionCount: 34, latestExecution: candidate.latestExecution});
+    });
+
+    it("refuses a receipt whose contract contains unapproved worker changes", () => {
+        const receipt = receiptFixture().receipt;
+        receipt.observedContract.workerImage += "changed";
+        expect(() => verifyForwardHostParity(receipt)).toThrow("FORWARD_PARITY_UNAPPROVED_DIFFERENCE");
+    });
+
+    it("requires one bounded, named artifact member instead of extracting paths", () => {
+        expect(readForwardImageArtifact(zip(`image: ${image}\n`))).toBe(image);
+        expect(() => readForwardImageArtifact(zip(`image: ${image}\n`, "../outside.yaml"))).toThrow("FORWARD_IMAGE_ARTIFACT_NAME");
+        expect(() => readForwardImageArtifact(zip(`image: ${image}\nimage: ${image}\n`))).toThrow("FORWARD_IMAGE_ARTIFACT_IMAGE");
+        expect(() => readForwardImageArtifact(Buffer.alloc(1024 * 1024 + 1))).toThrow("FORWARD_IMAGE_ARTIFACT_SIZE");
+    });
+});

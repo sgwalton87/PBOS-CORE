@@ -141,7 +141,7 @@ jobs:
           set -euo pipefail
           node --import tsx pbos/tools/mb03-sign-mission.ts --preview-terminal-successor |
             python3 -c 'import json, sys; from recovery_custodian import TerminalCustody; TerminalCustody(None, None, None).check_preview(json.load(sys.stdin))'
-      - run: ./node_modules/.bin/vitest run tests/mission-forward-admission.test.ts tests/mission-forward-claim.test.ts tests/terminal-successor-admission.test.ts pbos/production-runtime/tests/hosted-playbook-codex-composition.test.ts pbos/tools/tests/mb03-sign-mission.test.ts pbos/tools/tests/mb03-mission-package.test.ts pbos/tools/tests/mb03-protected-playbook-codex.test.ts
+      - run: ./node_modules/.bin/vitest run tests/mission-forward-*.test.ts tests/terminal-successor-admission.test.ts pbos/production-runtime/tests/hosted-playbook-codex-composition.test.ts pbos/tools/tests/mb03-sign-mission.test.ts pbos/tools/tests/mb03-mission-package.test.ts pbos/tools/tests/mb03-protected-playbook-codex.test.ts
       - run: ./node_modules/.bin/vitest run pbos/master-builder/tests/mb032-vercel-canary.test.ts pbos/master-builder/tests/mb03-playbook-vercel-provider.test.ts
       - run: ./node_modules/.bin/vitest run pbos/tools/tests/mb03-rehearsal-storage.test.ts pbos/tools/tests/mb03-rehearsal-state.test.ts pbos/tools/tests/mb03-disposable-state-writer.test.ts pbos/master-builder/tests/gcs-hosted-evidence.test.ts
       - run: python3 -m unittest discover -s containers/mb03-controller/tests
