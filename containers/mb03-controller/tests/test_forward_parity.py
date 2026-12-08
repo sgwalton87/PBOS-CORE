@@ -129,5 +129,118 @@ class ForwardParityTests(unittest.TestCase):
             check_scope_aware_parity(m, r, p, p)
 
 
+
+from forward_parity import (
+    verify_independent_parity_review,
+    verify_reviewed_forward_parity,
+    REVIEWER_ID,
+    REVIEW_ISSUE,
+    REVIEW_PREFIX,
+)
+from unittest.mock import patch
+
+
+class IndependentParityReviewTests(unittest.TestCase):
+
+    def review_fixture(self):
+        mission, rehearsal, reviewed = fixture()
+
+        review = {
+            "id": 123,
+            "issue_url": REVIEW_ISSUE,
+            "user": {
+                "id": REVIEWER_ID,
+                "login": "PlaybookNoReply",
+            },
+            "body": REVIEW_PREFIX + digest(reviewed),
+        }
+
+        return mission, rehearsal, reviewed, review
+
+    def test_accepts_exact_review(self):
+        _, _, reviewed, review = self.review_fixture()
+
+        result = verify_independent_parity_review(
+            reviewed, review, 123
+        )
+
+        self.assertEqual(
+            result["paritySha256"], digest(reviewed)
+        )
+
+    def test_rejects_wrong_reviewer(self):
+        _, _, reviewed, review = self.review_fixture()
+
+        review["user"]["id"] = 294628948
+
+        with self.assertRaises(HandoffError):
+            verify_independent_parity_review(
+                reviewed, review, 123
+            )
+
+    def test_rejects_wrong_issue(self):
+        _, _, reviewed, review = self.review_fixture()
+
+        review["issue_url"] = REVIEW_ISSUE + "0"
+
+        with self.assertRaises(HandoffError):
+            verify_independent_parity_review(
+                reviewed, review, 123
+            )
+
+    def test_rejects_modified_review_digest(self):
+        _, _, reviewed, review = self.review_fixture()
+
+        review["body"] = REVIEW_PREFIX + "0" * 64
+
+        with self.assertRaises(HandoffError):
+            verify_independent_parity_review(
+                reviewed, review, 123
+            )
+
+    def test_rejects_substituted_comment(self):
+        _, _, reviewed, review = self.review_fixture()
+
+        with self.assertRaises(HandoffError):
+            verify_independent_parity_review(
+                reviewed, review, 456
+            )
+
+    def test_reads_review_twice(self):
+        m, r, reviewed, review = self.review_fixture()
+
+        with patch(
+            "writer_handoff.gh_json",
+            return_value=review
+        ) as api:
+
+            result = verify_reviewed_forward_parity(
+                m, r, reviewed,
+                copy.deepcopy(reviewed), 123
+            )
+
+            self.assertEqual(api.call_count, 2)
+            self.assertFalse(
+                result["missionExecutionAuthorized"]
+            )
+
+    def test_rejects_review_change(self):
+        m, r, reviewed, review = self.review_fixture()
+
+        changed = copy.deepcopy(review)
+        changed["body"] = "Review withdrawn"
+
+        with patch(
+            "writer_handoff.gh_json",
+            side_effect=[review, changed]
+        ):
+
+            with self.assertRaises(HandoffError):
+                verify_reviewed_forward_parity(
+                    m, r, reviewed,
+                    copy.deepcopy(reviewed), 123
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
