@@ -41,6 +41,10 @@ import { GcsHostedEvidence } from "../master-builder/gcs-hosted-evidence";
 import { rehearsalDraftAckDrill } from "../production-runtime/rehearsal-draft-ack-drill";
 import { GitHubAppPlaybookPrApi } from "../production-runtime/github-app-playbook-pr-api";
 import { executeTerminalSuccessor } from "../production-runtime/hosted-terminal-successor";
+import { executeForwardCandidate } from "../production-runtime/hosted-forward-continuation";
+import { assertForwardExecutionAuthorized } from "../production-runtime/mission-forward-claim";
+import { verifyAuthenticatedForwardDecision, type constructForwardDeploymentDecision, type ForwardDecisionInputs } from "../production-runtime/mission-forward-decision";
+import type { SignedForwardContinuationApproval } from "../production-runtime/hosted-signed-mission-approval";
 import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "../production-runtime/hosted-signed-mission-approval";
 import { originalPlanReadyPublicKey } from "../production-runtime/hosted-plan-ready-inspection";
 import { successorLineage, policyDigest } from "../production-runtime/terminal-successor-admission";
@@ -438,13 +442,50 @@ export async function verifyEvidenceMount(env: NodeJS.ProcessEnv) {
     return { status: "EVIDENCE_MOUNT_VERIFIED", evidenceDigest, missionExecutionAuthorized: false };
 }
 
+/** Bind a protected controller composition to the existing coordinator.
+ * A future authenticated host observer must supply fresh provider readbacks.
+ * This is not an alternate execution path: the coordinator retains its hard guard.
+ */
+export async function dispatchProtectedForwardContinuation(input: {
+    composition: Parameters<typeof executeForwardCandidate>[0];
+    approval: SignedForwardContinuationApproval;
+    ownerNonce: string;
+    github: GitHubAppPlaybookPrApi;
+    journal: GcsRemoteDispatchJournal;
+    supplied: ReturnType<typeof constructForwardDeploymentDecision>;
+    observe: () => Promise<{ inputs: ForwardDecisionInputs; observation: unknown }>;
+    executionName: string;
+}) {
+    assertForwardExecutionAuthorized();
+    const current = await input.observe();
+    verifyAuthenticatedForwardDecision({
+        supplied: input.supplied, observed: current.inputs, approval: input.approval,
+        registeredPublicKey: input.composition.adapters.admission.trustedPublicKeyPem,
+        ownerConfirmedNonce: input.ownerNonce, now: new Date()
+    });
+    return executeForwardCandidate(input.composition, input.approval, input.ownerNonce,
+        input.github, input.journal, async () => {
+            const latest = await input.observe();
+            verifyAuthenticatedForwardDecision({
+                supplied: input.supplied, observed: latest.inputs, approval: input.approval,
+                registeredPublicKey: input.composition.adapters.admission.trustedPublicKeyPem,
+                ownerConfirmedNonce: input.ownerNonce, now: new Date()
+            });
+            return latest.observation;
+        }, uri => input.journal.readMission001ForwardReservation(uri, AbortSignal.timeout(10_000)),
+        input.executionName, undefined, { supplied: input.supplied, observed: current.inputs });
+}
+
 export async function runProtectedMb03PlaybookCodex(
     env: NodeJS.ProcessEnv = process.env,
     mode: boolean | "inspect-plan-ready" | "verify-recovery-package" | "recover-plan-ready" |
-        "terminal-successor" | "disposable-rehearsal" | "verify-rehearsal-bindings" = false
+        "terminal-successor" | "forward-continuation" | "disposable-rehearsal" | "verify-rehearsal-bindings" = false
 ): Promise<Readonly<Record<string, unknown>>> {
+    // A registered entrypoint is not permission to execute. Keep the hard stop
+    // before reading credentials, constructing clients, or mutating any state.
+    if (mode === "forward-continuation") assertForwardExecutionAuthorized();
     const startedAt = Date.now();
-    const verifyOnly = mode !== false && mode !== "recover-plan-ready" && mode !== "terminal-successor" && mode !== "disposable-rehearsal";
+    const verifyOnly = mode !== false && mode !== "recover-plan-ready" && mode !== "terminal-successor" && mode !== "forward-continuation" && mode !== "disposable-rehearsal";
     const rehearsalMode = mode === "disposable-rehearsal" || mode === "verify-rehearsal-bindings";
     const ackDrill = env.PBOS_REHEARSAL_DRAFT_ACK_DRILL;
     if (ackDrill !== undefined && (mode !== "disposable-rehearsal" || ackDrill !== "withhold-one-create-response")) {
@@ -491,7 +532,7 @@ export async function runProtectedMb03PlaybookCodex(
     // The private writable state must exist. Neither the observer nor this
     // entrypoint is allowed to initialize or silently recover Genesis.
     const mountedState = readProtectedMb03File(config.PBOS_DISPOSABLE_STATE_FILE, 32 * 1024 * 1024, "disposable-state");
-    const readOnlyState = verifyOnly || mode === "terminal-successor";
+    const readOnlyState = verifyOnly || mode === "terminal-successor" || mode === "forward-continuation";
     let routedState = rehearsal || !readOnlyState ? disposableStateObject(config.PBOS_DISPOSABLE_STATE_FILE) : undefined;
     if (rehearsal) {
         if (!routedState) throw Error("REHEARSAL_STATE_MOUNT_MISMATCH");
@@ -676,6 +717,12 @@ export async function runProtectedMb03PlaybookCodex(
     }
     if (isRehearsalFile(mission)) throw Error("REHEARSAL_AUTHORITY_ON_MISSION_PATH");
     const composition = { ...worker, input: mission };
+    if (mode === "forward-continuation") {
+        // Forward host observations must be obtained independently, not from
+        // the approval envelope. The host observer is not deployed yet.
+        // Do not substitute caller-provided observations or relax the guard.
+        throw Error("FORWARD_PROTECTED_OBSERVER_NOT_CONFIGURED");
+    }
     if (mode === "terminal-successor") {
         const d = terminalReview.decision;
         const raw = env.PBOS_RECOVERY_APPROVAL_JSON;
@@ -769,6 +816,7 @@ if (require.main === module) {
     const verifyOnly = process.argv[2] === "--verify-bindings" && process.argv.length === 3;
     const inspect = process.argv[2] === "--inspect-plan-ready" && process.argv.length === 3;
     const successor = process.argv[2] === "--terminal-successor" && process.argv.length === 3;
+    const forward = process.argv[2] === "--forward-continuation" && process.argv.length === 3;
     const rehearsal = process.argv[2] === "--disposable-rehearsal" && process.argv.length === 3;
     const rehearsalBindings = process.argv[2] === "--verify-rehearsal-bindings" && process.argv.length === 3;
     const recover = process.argv[2] === "--recover-plan-ready" && process.argv.length === 3;
@@ -780,9 +828,9 @@ if (require.main === module) {
     const bootProbe = process.argv[2] === "--verify-worker-image-boot" && process.argv.length === 3;
     const check = bootProbe ? verifyWorkerImageBoot : writerProbe ? verifyRecoveryWriterGrant : journalProbe ? verifyMission001JournalRead :
         stateProbe ? verifyStateWriter : probe ? verifyEvidenceMount : undefined;
-    if (process.argv.length > 2 && !verifyOnly && !inspect && !recoveryPackage && !recover && !successor && !rehearsal && !rehearsalBindings && !check) throw new Error("Unsupported protected controller argument.");
+    if (process.argv.length > 2 && !verifyOnly && !inspect && !recoveryPackage && !recover && !successor && !forward && !rehearsal && !rehearsalBindings && !check) throw new Error("Unsupported protected controller argument.");
     const mode = rehearsalBindings ? "verify-rehearsal-bindings" : rehearsal ? "disposable-rehearsal" :
-        successor ? "terminal-successor" : recover ? "recover-plan-ready" : recoveryPackage ? "verify-recovery-package" : inspect ? "inspect-plan-ready" : verifyOnly;
+        forward ? "forward-continuation" : successor ? "terminal-successor" : recover ? "recover-plan-ready" : recoveryPackage ? "verify-recovery-package" : inspect ? "inspect-plan-ready" : verifyOnly;
     (check ? check(process.env) : runProtectedMb03PlaybookCodex(process.env, mode)).then(result => {
         process.stdout.write(JSON.stringify(result) + "\n");
     }).catch(error => {
