@@ -24,8 +24,8 @@ import {
     expectedForwardClaim,
     expectedForwardObservation,
     forwardCandidateDigest,
-    verifyForwardParentReadback,
-    verifyForwardClaimReadback
+    verifyForwardParentReadbackAsync,
+    verifyForwardClaimReadbackAsync
 } from "./mission-forward-claim";
 
 export interface ForwardCandidateSubmission {
@@ -122,7 +122,7 @@ export async function submitForwardCandidateOnce<T>(input: {
 
     await authority();
     await inspect();
-    verifyForwardParentReadback(input.readObject);
+    await verifyForwardParentReadbackAsync(input.readObject);
     await authority();
 
     // One create-only reservation. Never retry an uncertain POST.
@@ -130,7 +130,7 @@ export async function submitForwardCandidateOnce<T>(input: {
         input.nonce, input.signal, decisionSha256
     );
 
-    verifyForwardClaimReadback(
+    await verifyForwardClaimReadbackAsync(
         input.nonce, generation, input.readObject,
         decisionSha256
     );
