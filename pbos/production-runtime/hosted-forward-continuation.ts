@@ -1,3 +1,9 @@
+import {
+    verifyAuthenticatedForwardDecision,
+    constructForwardDeploymentDecision,
+    type ForwardDecisionInputs
+} from "./mission-forward-decision";
+
 /**
  * Engineering candidate coordinator.
  * No live entrypoint or execution authority.
@@ -49,17 +55,33 @@ export async function executeForwardCandidate(
     inspectDeployment: () => Promise<unknown>,
     readObject: (uri: string) => unknown,
     executionName: string,
-    sandbox?: ConstructorParameters<typeof VercelPlaybookProvider>[1]
+    sandbox?: ConstructorParameters<typeof VercelPlaybookProvider>[1],
+    authenticatedDecision?: {
+        supplied: ReturnType<
+            typeof constructForwardDeploymentDecision
+        >;
+        observed: ForwardDecisionInputs;
+    }
 ) {
     assertForwardExecutionAuthorized();
 
     const c = candidate;
-    const p = c.deployment;
+    const external = authenticatedDecision
+        ? structuredClone(authenticatedDecision)
+        : undefined;
+
+    const decisionSha256 = external
+        ? external.supplied.decisionSha256
+        : forwardCandidateDigest;
+
+    const p = external
+        ? external.supplied.decision.deployment
+        : c.deployment;
     const d = reviewed.decision;
     const signed = structuredClone(approval);
     const nonce = signed.payload.nonce;
 
-    expectedForwardClaim(nonce);
+    expectedForwardClaim(nonce, decisionSha256);
 
     if (!isNewTerminalExecution(executionName) ||
         executionName === c.latestExecution)
@@ -68,13 +90,31 @@ export async function executeForwardCandidate(
     const { input, policy } = composition;
     const admission = composition.adapters.admission;
 
-    const authorized = () =>
-        ownerNonce === nonce &&
-        verifyForwardContinuationApproval(
-            signed, successorLineage,
-            admission.trustedPublicKeyPem,
-            new Date(), forwardCandidateDigest
-        );
+    const authorized = () => {
+        if (external) {
+            try {
+                verifyAuthenticatedForwardDecision({
+                    supplied: external.supplied,
+                    observed: external.observed,
+                    approval: signed,
+                    registeredPublicKey:
+                        admission.trustedPublicKeyPem,
+                    ownerConfirmedNonce: ownerNonce,
+                    now: new Date()
+                });
+                return true;
+            } catch {
+                return false;
+            }
+        }
+
+        return ownerNonce === nonce &&
+            verifyForwardContinuationApproval(
+                signed, successorLineage,
+                admission.trustedPublicKeyPem,
+                new Date(), decisionSha256
+            );
+    };
 
     assertForwardCustodianKey(admission.trustedPublicKeyPem);
     assertForwardProviderKey(composition.adapters.trust.publicKey);
@@ -171,7 +211,7 @@ export async function executeForwardCandidate(
                         throw Error("FORWARD_PROVIDER_BINDING");
 
                     verifyForwardClaimReadback(
-                        nonce, claim.generation, readObject
+                        nonce, claim.generation, readObject, decisionSha256
                     );
 
                     if (!await guard())
@@ -195,6 +235,7 @@ export async function executeForwardCandidate(
                 nonce,
                 ownerConfirmedNonce: ownerNonce,
                 approval: signed,
+                authenticatedDecision: external,
                 registeredPublicKey: admission.trustedPublicKeyPem,
                 inspect,
                 verifyAuthority: async () => {
@@ -217,7 +258,8 @@ export async function executeForwardCandidate(
                         }},
                         lease, signed,
                         bytes => { checkpoint = bytes; },
-                        reservation
+                        reservation,
+                        external
                     );
 
                     const result = await execute(historical);
@@ -236,7 +278,7 @@ export async function executeForwardCandidate(
                     const content = bytes.toString("utf8");
 
                     if (output.successorNonce !== nonce ||
-                        output.decisionSha256 !== forwardCandidateDigest ||
+                        output.decisionSha256 !== decisionSha256 ||
                         output.path !== c.publication.path ||
                         evidenceDigest(bytes) !== c.publication.contentSha256 ||
                         !Buffer.from(content).equals(bytes) ||
@@ -275,7 +317,7 @@ export async function executeForwardCandidate(
                         runId: d.runId,
                         missionId: c.missionId,
                         claimReceipt: {
-                            ...expectedForwardClaim(nonce),
+                            ...expectedForwardClaim(nonce, decisionSha256),
                             schema: "pbos.mb03.forward-candidate-receipt.v1",
                             claimGeneration: reservation.generation
                         },

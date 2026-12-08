@@ -1,3 +1,9 @@
+import {
+    verifyAuthenticatedForwardDecision,
+    constructForwardDeploymentDecision,
+    type ForwardDecisionInputs
+} from "./mission-forward-decision";
+
 import { GitHubAppPlaybookPrApi } from "./github-app-playbook-pr-api";
 /**
  * Governed MB-03 hosted REMOTE-WORKER boundary (not the documentation compiler).
@@ -191,7 +197,13 @@ export function forwardCandidateWorkerExecutor(
     lease: HostedExecutionLease,
     approval: SignedForwardContinuationApproval,
     committed: (bytes: Uint8Array) => void,
-    claim: import("./mission-forward-admission").ForwardCandidateSubmission
+    claim: import("./mission-forward-admission").ForwardCandidateSubmission,
+    authenticatedDecision?: {
+        supplied: ReturnType<
+            typeof constructForwardDeploymentDecision
+        >;
+        observed: ForwardDecisionInputs;
+    }
 ) {
     assertForwardExecutionAuthorized();
     assertBoundedInput(input, adapters);
@@ -199,26 +211,46 @@ export function forwardCandidateWorkerExecutor(
     const signed = structuredClone(approval);
     const reservation = structuredClone(claim);
     const c = forwardCandidate;
-    const pins = c.deployment;
+    const external = authenticatedDecision
+        ? structuredClone(authenticatedDecision)
+        : undefined;
+
+    const decisionSha256 = external
+        ? external.supplied.decisionSha256
+        : forwardCandidateDigest;
+
+    const pins = external
+        ? external.supplied.decision.deployment
+        : c.deployment;
 
     function authorize() {
         assertForwardExecutionAuthorized();
         assertForwardCustodianKey(adapters.admission.trustedPublicKeyPem);
-        expectedForwardClaim(signed.payload.nonce);
+        expectedForwardClaim(signed.payload.nonce, decisionSha256);
         assertForwardProviderKey(adapters.trust.publicKey);
 
         if (
             reservation.nonce !== signed.payload.nonce ||
-            reservation.decisionSha256 !== forwardCandidateDigest ||
+            reservation.decisionSha256 !== decisionSha256 ||
             !/^[1-9][0-9]*$/.test(reservation.generation) ||
             [c.originalGeneration, c.parentGeneration,
                 c.spentGeneration].includes(reservation.generation)
         ) throw Error("FORWARD_WORKER_CLAIM");
 
-        if (!verifyForwardContinuationApproval(
+        if (external) {
+            verifyAuthenticatedForwardDecision({
+                supplied: external.supplied,
+                observed: external.observed,
+                approval: signed,
+                registeredPublicKey:
+                    adapters.admission.trustedPublicKeyPem,
+                ownerConfirmedNonce: reservation.nonce,
+                now: new Date()
+            });
+        } else if (!verifyForwardContinuationApproval(
             signed, successorLineage,
             adapters.admission.trustedPublicKeyPem,
-            new Date(), forwardCandidateDigest
+            new Date(), decisionSha256
         )) throw Error("FORWARD_WORKER_AUTHORITY");
 
         if (

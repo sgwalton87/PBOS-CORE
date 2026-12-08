@@ -1,3 +1,18 @@
+
+import {
+    verifyForwardDeploymentDecision,
+    verifyAuthenticatedForwardDecision,
+    constructForwardDeploymentDecision,
+    type ForwardDecisionInputs
+} from "../production-runtime/mission-forward-decision";
+
+type ExternalForwardDecision = {
+    supplied: ReturnType<
+        typeof constructForwardDeploymentDecision
+    >;
+    observed: ForwardDecisionInputs;
+};
+
 // Read-only independent read-back. Run from the reviewed Core checkout with the verifier's own gcloud/gh identity.
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
@@ -64,9 +79,27 @@ export function verifyForwardCandidateWorkerLifecycle(
     trust: {providerId: string; authorityId: string; publicKey: KeyObject; isolationProfile: string},
     mission: RemoteWorkerBinding["mission"],
     start: number,
-    end: number
+    end: number,
+    external?: ExternalForwardDecision
 ) {
-    expectedForwardClaim(nonce);
+    const decisionSha256 = external
+        ? external.supplied.decisionSha256
+        : forwardCandidateDigest;
+
+    expectedForwardClaim(nonce, decisionSha256);
+
+    if (external) {
+        verifyAuthenticatedForwardDecision({
+            supplied: external.supplied,
+            observed: external.observed,
+            approval: worker.successor,
+            registeredPublicKey: operatorPem,
+            ownerConfirmedNonce: nonce,
+            now: new Date(
+                worker.provision.payload.issuedAt
+            )
+        });
+    }
     assert.equal(forwardCandidate.executionAuthorized, false);
 
     return verifyWorkerLifecycle(
@@ -74,7 +107,7 @@ export function verifyForwardCandidateWorkerLifecycle(
         "pbos.mb03.hosted-forward-worker.v1",
         issued => verifyForwardContinuationApproval(
             worker.successor, successorLineage,
-            operatorPem, new Date(issued), forwardCandidateDigest
+            operatorPem, new Date(issued), decisionSha256
         )
     );
 }
@@ -170,9 +203,34 @@ export function verifyForwardCandidateDeliveryClaims(
     receipt: unknown,
     nonce: string,
     claimGeneration: string,
-    readObject: (uri: string) => unknown
+    readObject: (uri: string) => unknown,
+    external?: ExternalForwardDecision,
+    reviewedDigest?: string
 ) {
     const c = forwardCandidate;
+
+    if (external) {
+        assert.ok(reviewedDigest,
+            "FORWARD_REVIEW_DIGEST_REQUIRED");
+
+        verifyForwardDeploymentDecision(
+            external.supplied,
+            external.observed,
+            reviewedDigest
+        );
+
+        assert.equal(
+            external.supplied.decision.nonce, nonce
+        );
+    }
+
+    const decisionSha256 = external
+        ? external.supplied.decisionSha256
+        : forwardCandidateDigest;
+
+    const deployment = external
+        ? external.supplied.decision.deployment
+        : c.deployment;
 
     assert.equal(c.executionAuthorized, false);
     assert.equal(c.missionId, d.missionId);
@@ -195,7 +253,7 @@ export function verifyForwardCandidateDeliveryClaims(
     );
 
     assert.deepEqual(observation, {
-        deployment: c.deployment,
+        deployment,
         publication: c.publication,
         originalSource: c.originalSource,
         missionIsolationProfile: c.missionIsolationProfile,
@@ -206,7 +264,7 @@ export function verifyForwardCandidateDeliveryClaims(
 
     assert.deepEqual(receipt, {
         schema: "pbos.mb03.forward-candidate-receipt.v1",
-        decisionSha256: forwardCandidateDigest,
+        decisionSha256,
         originalGeneration: c.originalGeneration,
         predecessorGeneration: c.parentGeneration,
         parentGeneration: c.spentGeneration,
@@ -215,12 +273,12 @@ export function verifyForwardCandidateDeliveryClaims(
     });
 
     verifyForwardClaimReadback(
-        nonce, claimGeneration, readObject
+        nonce, claimGeneration, readObject, decisionSha256
     );
 
     return {
         status: "FORWARD_CANDIDATE_CLAIMS_VERIFIED",
-        decisionSha256: forwardCandidateDigest,
+        decisionSha256,
         missionExecutionAuthorized: false,
         certificationGranted: false
     };
@@ -281,12 +339,17 @@ export function verifyForwardCandidateWorkerEvidence(
     before: string,
     after: string,
     start: number,
-    end: number
+    end: number,
+    external?: ExternalForwardDecision
 ) {
     const c = forwardCandidate;
     const pins = c.deployment;
 
-    expectedForwardClaim(nonce);
+    expectedForwardClaim(
+        nonce,
+        external?.supplied.decisionSha256
+            ?? forwardCandidateDigest
+    );
 
     assert.ok(Number.isFinite(start));
     assert.ok(Number.isFinite(end));
@@ -329,7 +392,8 @@ export function verifyForwardCandidateWorkerEvidence(
         },
         mission,
         start,
-        end
+        end,
+        external
     );
 
     return {
