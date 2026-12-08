@@ -420,7 +420,7 @@ export function verifyTerminalExecutionOutcome(job: ExecutionOutcome): void {
     assert.deepEqual(job.status.conditions?.filter(item => item.type === "Completed").map(item => item.status), ["True"]);
 }
 
-async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: string[]) {
+async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: string[], forwardDecisionFile?: string) {
     assert.ok(!extra.length && isNewTerminalExecution(execution));
     assert.ok(evidenceSha256(receiptSha) && /^sha256:[a-f0-9]{64}$/.test(image) && /^[1-9][0-9]*$/.test(ci));
     const job = JSON.parse(cloud("run", "jobs", "executions", "describe", execution, "--region=us-west1", "--format=json").toString());
@@ -430,13 +430,81 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
     verifyTerminalExecutionOutcome(job);
     const [c] = job.spec.template.spec.containers;
     assert.equal(c.image, "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@" + image);
-    assert.equal(c.args.at(-1), "--terminal-successor");
+    assert.equal(c.args.at(-1), forwardDecisionFile ? "--forward-continuation" : "--terminal-successor");
     const values = (name: string) => c.env.filter((item: {name: string}) => item.name === name).map((item: {value?: string}) => item.value);
     const result = archive(receiptSha);
-    const expectedDigest = verifyTerminalClaims(labels["run.googleapis.com/jobGeneration"], result,
-        uri => JSON.parse(cloud("storage", "cat", uri).toString()));
+    const readObject = (uri: string) => JSON.parse(cloud("storage", "cat", uri).toString());
+    let external: ExternalForwardDecision | undefined;
+    let expectedDigest: string;
+    let nonce: string;
+    if (forwardDecisionFile) {
+        const supplied = JSON.parse(readFileSync(forwardDecisionFile, "utf8")) as ExternalForwardDecision["supplied"];
+        const decision = supplied.decision;
+        const p = decision.deployment;
+        assert.equal(result.schema, "pbos.mb03.forward-candidate-result.v1");
+        assert.equal(result.missionExecutionAuthorized, false);
+        assert.equal(result.certificationGranted, false);
+        assert.equal(p.controllerImage, c.image);
+        assert.equal(labels["run.googleapis.com/jobGeneration"], p.jobGeneration);
+        assert.equal(labels["run.googleapis.com/jobUid"], p.jobUid);
+        assert.deepEqual(values("PBOS_PLAYBOOK_SOURCE_SHA"), [p.playbookSource]);
+        assert.deepEqual(values("PBOS_PLAYBOOK_IMAGE"), [p.workerImage]);
+        assert.deepEqual(values("PBOS_CODEX_BINARY_SHA256"), [p.codexBinary]);
+        assert.deepEqual(values("PBOS_WORKER_MODEL"), [p.model]);
+        assert.deepEqual(values("PBOS_MODEL_ORIGIN"), [p.modelOrigin]);
+        assert.deepEqual(values("PBOS_MODEL_ADMIN_ORIGIN"), [p.modelAdminOrigin]);
+        assert.deepEqual(values("PBOS_VERCEL_SANDBOX_TEAM_ID"), [p.sandboxTeam]);
+        assert.deepEqual(values("PBOS_VERCEL_SANDBOX_PROJECT_ID"), [p.sandboxProject]);
+        assert.deepEqual(values("PBOS_PROVIDER_PUBLIC_KEY_SHA256"), [p.providerPublicKeySha256]);
+        assert.deepEqual(values("PBOS_PROVIDER_ID"), [p.providerId]);
+        assert.deepEqual(values("PBOS_PROVIDER_AUTHORITY_ID"), [p.providerAuthorityId]);
+        assert.equal(job.spec.template.spec.serviceAccountName, p.controllerIdentity);
+        assert.equal(evidenceDigest(evidenceJson({command: c.command, args: c.args})), p.controllerEntrypoint);
+        // The reviewed receipt, not a local observation supplied by the caller,
+        // binds the historical pre-dispatch deployment. A completed execution
+        // cannot be compared against a pre-dispatch execution count.
+        const packet = JSON.parse(readFileSync(join(__dirname, "../../infra/mb03/mission-001-rehearsal-receipt.json"), "utf8"));
+        assert.equal(packet.receipt.schema, "pbos.mb03.disposable-rehearsal.forward.v2");
+        assert.equal(packet.receipt.status, "PASS");
+        assert.equal(evidenceDigest(evidenceJson(packet.receipt)), decision.rehearsalReceiptSha256);
+        assert.equal(packet.reviewComment, decision.rehearsalReviewComment);
+        assert.deepEqual(packet.receipt.plannedDeployment, p);
+        const reviewPath = "repos/sgwalton87/PBOS-CORE/issues/comments/" + packet.reviewComment;
+        const review = JSON.parse(read("gh", ["api", "--hostname", "github.com", reviewPath]).toString());
+        assert.equal(review.id, packet.reviewComment);
+        assert.equal(review.user.id, 359396399);
+        assert.equal(review.issue_url, "https://api.github.com/repos/sgwalton87/PBOS-CORE/issues/95");
+        assert.equal(review.body.trim(), "Independently verified MB-03 rehearsal PASS " + decision.rehearsalReceiptSha256);
+        const observed: ForwardDecisionInputs = {
+            coreCommit: decision.coreCommit, deployment: packet.receipt.plannedDeployment,
+            observedDeployment: packet.receipt.plannedDeployment,
+            executionCount: decision.executionCount, latestExecution: decision.latestExecution,
+            nonce: decision.nonce, rehearsalReceiptSha256: decision.rehearsalReceiptSha256,
+            rehearsalReviewComment: packet.reviewComment
+        };
+        external = {supplied, observed};
+        nonce = decision.nonce;
+        const claims = verifyForwardCandidateDeliveryClaims({
+            deployment: p, publication: forwardCandidate.publication,
+            originalSource: forwardCandidate.originalSource,
+            missionIsolationProfile: forwardCandidate.missionIsolationProfile,
+            executionCount: decision.executionCount, latestExecution: decision.latestExecution,
+            executionAuthorized: false
+        }, result.claimReceipt, nonce, result.claimReceipt.claimGeneration, readObject,
+        external, result.claimReceipt.decisionSha256);
+        expectedDigest = claims.decisionSha256;
+        // Recheck the authenticated review after the immutable reservation reads.
+        const latest = JSON.parse(read("gh", ["api", "--hostname", "github.com", reviewPath]).toString());
+        assert.equal(latest.id, review.id);
+        assert.equal(latest.user.id, review.user.id);
+        assert.equal(latest.issue_url, review.issue_url);
+        assert.equal(latest.body, review.body);
+    } else {
+        expectedDigest = verifyTerminalClaims(labels["run.googleapis.com/jobGeneration"], result, readObject);
+        nonce = result.nonce;
+    }
     assert.equal(result.executionName, execution);
-    assert.deepEqual(values("PBOS_SUCCESSOR_OWNER_NONCE"), [result.nonce]);
+    assert.deepEqual(values("PBOS_SUCCESSOR_OWNER_NONCE"), [nonce]);
     assert.equal(result.runId, d.runId);
     assert.equal(result.missionId, d.missionId);
     assert.ok(evidenceSha256(result.checkpointSha256));
@@ -481,10 +549,14 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
     const operator = readFileSync(join(__dirname, "../../docs/reviews/mb03-staging-signer-rotation-20261130/public.pem"), "utf8");
     assert.equal(ed25519PublicPemFingerprint(providerPem), "e4a807a070776cc37dae41c597a24d88a19c5a5d77feae187d57fec37e83345d");
     assert.equal(ed25519PublicPemFingerprint(operator), "44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a");
-    const cleanup = verifySuccessorWorkerEvidence(archive(result.workerEvidenceSha256), result.nonce, operator,
-        {providerId: "vercel-pbos-canary", authorityId: "mb03-provider-e4a807a070776cc3", publicKey: createPublicKey(providerPem), isolationProfile: profile},
-        createRemotePlaybookMission(d.originalSource, "vercel-pbos-canary-01", "mb03-stage4-synthetic-20261125", result.nonce, target),
-        Date.parse(job.status.startTime), Date.parse(job.status.completionTime), expectedDigest);
+    const worker = archive(result.workerEvidenceSha256);
+    const cleanup = external
+        ? verifyForwardCandidateWorkerEvidence(worker, nonce, operator, providerPem, before, after,
+            Date.parse(job.status.startTime), Date.parse(job.status.completionTime), external).cleanup
+        : verifySuccessorWorkerEvidence(worker, nonce, operator,
+            {providerId: "vercel-pbos-canary", authorityId: "mb03-provider-e4a807a070776cc3", publicKey: createPublicKey(providerPem), isolationProfile: profile},
+            createRemotePlaybookMission(d.originalSource, "vercel-pbos-canary-01", "mb03-stage4-synthetic-20261125", nonce, target),
+            Date.parse(job.status.startTime), Date.parse(job.status.completionTime), expectedDigest);
     const policy = {baseRef: "main", workflowId: 327448423, workflowPath: ".github/workflows/ci.yml",
         workflowDigest: "d48ef5d104a49e2a50d6357214c81c8295390d747ba36890bcc8304839777215"};
     for (const sha of [d.candidatePublicationBase, draft.headSha]) assert.equal(evidenceDigest(file(sha, policy.workflowPath)), policy.workflowDigest);
@@ -495,8 +567,18 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
         ] });
     verifyCurrentDraft();
     return {execution, receiptSha, workerEvidenceSha256: result.workerEvidenceSha256, cleanup, draft: draft.url,
-        head: draft.headSha, ciRun: ci, ciRunAttempt: ciEvidence.runAttempt, status: "DELIVERY_EVIDENCE_VERIFIED", certificationGranted: false};
+        head: draft.headSha, ciRun: ci, ciRunAttempt: ciEvidence.runAttempt,
+        ...(external ? {decisionSha256: expectedDigest, missionExecutionAuthorized: false} : {}),
+        status: external ? "FORWARD_DELIVERY_READBACK_VERIFIED" : "DELIVERY_EVIDENCE_VERIFIED", certificationGranted: false};
 }
 
-if (require.main === module) verifyDelivery(process.argv.slice(2)).then(result => console.log(JSON.stringify(result)))
+async function runDeliveryCli(args: string[]) {
+    if (args[0] === "--forward-continuation") {
+        assert.equal(args.length, 6, "Expected --forward-continuation DECISION EXECUTION RECEIPT IMAGE CI");
+        return verifyDelivery(args.slice(2), args[1]);
+    }
+    return verifyDelivery(args);
+}
+
+if (require.main === module) runDeliveryCli(process.argv.slice(2)).then(result => console.log(JSON.stringify(result)))
     .catch(() => { console.error("Delivery evidence incomplete or inconsistent. Inspect the existing execution."); process.exitCode = 1; });
