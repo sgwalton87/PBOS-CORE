@@ -9,9 +9,10 @@ import candidate from "../infra/mb03/mission-001-forward-candidate.json";
 import fixturePins from "../pbos/production-runtime/rehearsal-fixture.json";
 import ciPolicies from "./fixtures/mission-forward-ci-policies.json";
 import { evidenceDigest, evidenceJson } from "../pbos/master-builder/remote-attestation";
-import { deriveForwardHostDeployment, deriveForwardPredecessorHistory, observeForwardHost,
+import { deriveForwardHostDeployment, deriveForwardPredecessorHistory, observeForwardHost, observeForwardImagePublication,
     readForwardImageArtifact, readForwardImagePublication, resolveForwardControllerExecutionImage, verifyForwardHostParity } from "../pbos/production-runtime/forward-host-observation";
 import { constructForwardDeploymentDecision } from "../pbos/production-runtime/mission-forward-decision";
+import { verifyForwardImagePublicationCli } from "../pbos/tools/mb03-verify-forward-image-publication";
 
 // This suite isolates provider observation from the fixed real deployment pins.
 // The actual decision policy has separate tests with its real immutable pins.
@@ -200,6 +201,106 @@ function networkFixture(index?: ReturnType<typeof imageIndex>) {
         googleAccessToken: vi.fn(async () => "google-read-only"), signal: AbortSignal.timeout(30000), request: request as typeof fetch, now: () => new Date("2026-12-08T01:00:00Z")};
     return {provider, packet, archive, responses, request, options};
 }
+
+describe("publication readback before deployment", () => {
+    function options(f: ReturnType<typeof networkFixture>) {
+        return {imageBuildRunId: "3", expectedSourceCommit: coreCommit,
+            githubReadToken: f.options.githubReadToken, signal: f.options.signal, request: f.options.request};
+    }
+
+    it("authenticates only publication evidence without execution, Google, rehearsal or nonce inputs", async () => {
+        const index = imageIndex(), f = networkFixture(index);
+        const result = await observeForwardImagePublication(options(f));
+        expect(result).toEqual({runId: "3", sourceCommit: coreCommit, artifactId: 5,
+            artifactSha256: "sha256:" + evidenceDigest(f.archive), image: index.root,
+            controllerAmd64Image: index.child, controllerManifest: index.raw});
+        expect(f.options.googleAccessToken).not.toHaveBeenCalled();
+        expect(f.request.mock.calls.map(([url]) => String(url))).toEqual([
+            root + "/actions/runs/3", root + "/actions/workflows/mb03-playbook-controller-image.yml",
+            root + "/actions/runs/3/attempts/1/jobs?per_page=100", root + "/actions/runs/3/artifacts?per_page=100",
+            root + "/actions/artifacts/5/zip", "https://fixture.blob.core.windows.net/artifact?sig=synthetic",
+            root + "/actions/runs/3"
+        ]);
+        expect(f.request.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+    });
+
+    it("binds the independently selected source and refuses a missing or malformed source before reading", async () => {
+        const f = networkFixture(imageIndex());
+        await expect(observeForwardImagePublication({...options(f), expectedSourceCommit: "e".repeat(40)}))
+            .rejects.toThrow("FORWARD_IMAGE_SOURCE_COMMIT");
+        expect(f.request).toHaveBeenCalledTimes(1);
+        f.request.mockClear();
+        for (const expectedSourceCommit of ["main", "", undefined]) {
+            await expect(observeForwardImagePublication({...options(f), expectedSourceCommit: expectedSourceCommit as string}))
+                .rejects.toThrow();
+        }
+        expect(f.request).not.toHaveBeenCalled();
+    });
+
+    it.each(["expired-artifact", "retried-run", "changed-archive", "missing-publication-step"])
+    ("refuses unverified publication evidence: %s", async kind => {
+        const f = networkFixture(imageIndex());
+        const artifact = f.responses[root + "/actions/runs/3/artifacts?per_page=100"].artifacts[0];
+        if (kind === "expired-artifact") artifact.expired = true;
+        if (kind === "retried-run") f.responses[root + "/actions/runs/3"].run_attempt = 2;
+        if (kind === "changed-archive") artifact.digest = "sha256:" + "d".repeat(64);
+        if (kind === "missing-publication-step") f.responses[root + "/actions/runs/3/attempts/1/jobs?per_page=100"].jobs[0].steps.pop();
+        await expect(observeForwardImagePublication(options(f))).rejects.toThrow(/FORWARD_IMAGE/);
+    });
+
+    it("requires the retained manifest for a new rollout without removing legacy observer compatibility", async () => {
+        const f = networkFixture();
+        await expect(observeForwardImagePublication(options(f))).rejects.toThrow("FORWARD_CONTROLLER_MANIFEST_REQUIRED");
+        await expect(observeForwardHost(f.options)).resolves.toMatchObject({inputs: {coreCommit}});
+    });
+
+    it("authenticates the raw index even when the containing ZIP has a matching provider digest", async () => {
+        const index = imageIndex(), f = networkFixture(index);
+        const tampered = zipMembers([["mb03-readiness-pinned.yaml", `- image: ${index.root}\n`],
+            ["mb03-controller-manifest.json", Buffer.concat([index.raw, Buffer.from(" ")])]]);
+        const artifact = f.responses[root + "/actions/runs/3/artifacts?per_page=100"].artifacts[0];
+        artifact.digest = "sha256:" + evidenceDigest(tampered);
+        artifact.size_in_bytes = tampered.length;
+        const request = (async (input, init) => String(input).startsWith("https://fixture.blob.core.windows.net/")
+            ? new Response(new Uint8Array(tampered)) : f.options.request(input, init)) as typeof fetch;
+        await expect(observeForwardImagePublication({...options(f), request})).rejects.toThrow("FORWARD_CONTROLLER_MANIFEST_DIGEST");
+    });
+
+    it("rejects run changes during the readback", async () => {
+        const f = networkFixture(imageIndex());
+        let runReads = 0;
+        const request = (async (input, init) => {
+            if (String(input) === root + "/actions/runs/3" && ++runReads === 2)
+                return new Response(JSON.stringify({...f.responses[String(input)], run_attempt: 2}));
+            return f.options.request(input, init);
+        }) as typeof fetch;
+        await expect(observeForwardImagePublication({...options(f), request})).rejects.toThrow("FORWARD_IMAGE_BUILD_CHANGED");
+    });
+
+    it("passes only verified public evidence through the rollout CLI", async () => {
+        const index = imageIndex(), f = networkFixture(index);
+        const result = await verifyForwardImagePublicationCli(["--source", coreCommit, "--run-id", "3"],
+            {GH_TOKEN: f.options.githubReadToken}, f.options.request);
+        expect(result).toEqual({runId: "3", sourceCommit: coreCommit, artifactId: 5,
+            artifactSha256: "sha256:" + evidenceDigest(f.archive), image: index.root,
+            controllerAmd64Image: index.child, controllerManifestBase64: index.raw.toString("base64")});
+        expect(JSON.stringify(result)).not.toContain(f.options.githubReadToken);
+        await expect(verifyForwardImagePublicationCli(["--source", coreCommit, "--run-id", "3"], {}, f.options.request))
+            .rejects.toThrow("FORWARD_GITHUB_READ_CREDENTIAL");
+    });
+
+    it("redacts command-line validation failures without writing any proof to stdout", () => {
+        let caught: any;
+        try {
+            execFileSync(process.execPath, ["--import", "tsx", "pbos/tools/mb03-verify-forward-image-publication.ts",
+                "--source", "private-input-must-not-be-printed", "--run-id", "3"],
+            {encoding: "utf8", timeout: 10000, stdio: "pipe", env: {...process.env, GH_TOKEN: "private-token-must-not-be-printed"}});
+        } catch (error) { caught = error; }
+        expect(caught?.status).toBe(1);
+        expect(caught?.stdout).toBe("");
+        expect(caught?.stderr).toBe("Forward image publication verification failed; inspect the source and publication run.\n");
+    });
+});
 
 describe("authenticated forward host observation", () => {
     it("reconstructs identical deployment hashes to the independent Python verifier including Unicode escaping", () => {

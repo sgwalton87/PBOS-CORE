@@ -350,6 +350,218 @@ class SuccessorHandoff(unittest.TestCase):
         digest = previous["plan"]["candidateImage"].split("@")[1]
         return job, execution, index, digest
 
+    def generation_49_fixture(self):
+        job, execution, index, digest = self.generation_41_fixture()
+        job["metadata"]["generation"] = job["status"]["observedGeneration"] = 49
+        task = job["spec"]["template"]["spec"]["template"]["spec"]
+        task.update(serviceAccountName="fixture-controller@example.invalid", maxRetries=0, timeoutSeconds="900",
+                    volumes=[{"name": "fixture-state", "csi": {"driver": "gcsfuse.run.googleapis.com"}}])
+        container = s.h.promotion["container"](job["spec"])
+        container.update(image=s.FORWARD_CONTROLLER_IMAGE, command=["node"], resources={"limits": {"memory": "1Gi"}})
+        container["env"].extend([
+            {"name": "PBOS_MISSION_EXECUTION_APPROVED", "value": "true"},
+            {"name": "PBOS_MODEL_ADMIN_CREDENTIAL", "valueFrom": {
+                "secretKeyRef": {"name": "fixture-existing-admin", "key": "1"}}},
+            {"name": "PBOS_STATE_DESTINATION", "value": "gs://fixture-existing-state/synthetic"},
+        ])
+        self.enterContext(patch.object(s, "FORWARD_SPEC_SHA", s.checksum(job["spec"])))
+        publication = {"runId": "1001", "sourceCommit": "a" * 40, "artifactId": 1234,
+                       "artifactSha256": "sha256:" + "e" * 64, "image": s.checked_image(digest),
+                       "controllerAmd64Image": s.checked_image("sha256:" + "d" * 64)}
+        preview = s.preview_rehearsal_image_transition(job, execution, publication["sourceCommit"], digest,
+                                                       forward_publication=publication, workflow_core="b" * 40)
+        after = copy.deepcopy(job)
+        after["metadata"].update(generation=50, resourceVersion="generation-50-revision")
+        after["status"]["observedGeneration"] = 50
+        s.h.promotion["container"](after["spec"])["image"] = publication["image"]
+        s.mission_execution_flag(after["spec"])["value"] = "false"
+        return job, execution, after, index, publication, preview
+
+    def test_generation_49_baseline_uses_existing_forward_candidate_and_publication(self):
+        candidate = json.loads((s.h.HERE.parents[1] / "infra/mb03/mission-001-forward-candidate.json").read_text())
+        self.assertEqual(s.FORWARD_SPEC_SHA, candidate["deployment"]["jobSpecSha256"])
+        self.assertEqual(s.FORWARD_CONTROLLER_IMAGE, candidate["deployment"]["controllerImage"])
+        self.assertEqual(candidate["deployment"]["jobGeneration"], "49")
+        self.assertEqual(candidate["baselineCount"], 34)
+        self.assertEqual(candidate["latestExecution"], s.terminal.JOB + "-gj87g")
+        self.assertFalse(candidate["executionAuthorized"])
+        self.assertEqual(s.FORWARD_CONTROLLER_IMAGE,
+                         s.checked_image("sha256:" + hashlib.sha256(s.CLOSING_INDEX.read_bytes()).hexdigest()))
+
+    def test_generation_49_disabled_preview_binds_publication_and_changes_only_image_and_flag(self):
+        before, execution, after, index, publication, preview = self.generation_49_fixture()
+        plan = preview["plan"]
+        self.assertEqual(plan["schema"], s.FORWARD_DISABLED_SCHEMA)
+        self.assertEqual(plan["workflowCore"], "b" * 40)
+        self.assertEqual(plan["candidateCore"], publication["sourceCommit"])
+        self.assertEqual(plan["imagePublication"], publication)
+        self.assertIsNot(plan["imagePublication"], publication)
+        self.assertEqual(plan["candidateSpecSha256"], s.checksum(after["spec"]))
+        self.assertIs(preview["missionExecutionDisabled"], True)
+        self.assertIs(preview["missionAuthorized"], False)
+        self.assertEqual(s.mission_execution_flag(before["spec"])["value"], "true")
+        preserved = copy.deepcopy(after["spec"])
+        s.h.promotion["container"](preserved)["image"] = s.FORWARD_CONTROLLER_IMAGE
+        s.mission_execution_flag(preserved)["value"] = "true"
+        self.assertEqual(preserved, before["spec"])
+        parity = s.prospective_rehearsal_image_parity(preview, preview["planSha256"], before, execution, index)
+        self.assertEqual(parity["status"], "REHEARSAL_IMAGE_PINS_MATCH_PROPOSAL")
+        self.assertIs(parity["missionExecutionDisabled"], True)
+        verified = s.verify_rehearsal_image_transition(preview, preview["planSha256"], before, execution, after, index)
+        self.assertEqual((verified["generation"], verified["executionCount"]), (50, 34))
+        self.assertIs(verified["missionExecutionDisabled"], True)
+        self.assertIs(verified["missionAuthorized"], False)
+
+    def test_generation_49_requires_explicit_publication_and_preserves_old_mode_boundaries(self):
+        before, execution, _, _, publication, _ = self.generation_49_fixture()
+        source, digest = publication["sourceCommit"], publication["image"].split("@")[1]
+        for options in ({}, {"workflow_core": "b" * 40},
+                        {"forward_publication": publication},
+                        {"forward_publication": publication, "workflow_core": "b" * 40, "update_worker": True}):
+            with self.subTest(options=sorted(options)), self.assertRaises(ValueError):
+                s.preview_rehearsal_image_transition(before, execution, source, digest, **options)
+        old, old_execution, _, old_digest = self.generation_41_fixture()
+        for options in ({"forward_publication": publication, "workflow_core": "b" * 40}, {"workflow_core": "b" * 40}):
+            with self.subTest(options=sorted(options)), self.assertRaises(ValueError):
+                s.preview_rehearsal_image_transition(old, old_execution, source, old_digest, **options)
+
+    def test_generation_49_rejects_missing_duplicate_nonliteral_or_malformed_execution_flag(self):
+        before, execution, _, _, publication, _ = self.generation_49_fixture()
+        container = s.h.promotion["container"](before["spec"])
+        flag = s.mission_execution_flag(before["spec"])
+        other = [entry for entry in container["env"] if entry is not flag]
+        invalid = [[], [flag, flag], [{"name": flag["name"], "value": "TRUE"}],
+                   [{"name": flag["name"], "value": False}],
+                   [{"name": flag["name"], "valueFrom": {"secretKeyRef": {"name": "switch", "key": "1"}}}],
+                   [{**flag, "valueFrom": {}}], [{"name": flag["name"]}]]
+        for replacement in invalid:
+            changed = copy.deepcopy(before)
+            s.h.promotion["container"](changed["spec"])["env"] = other + replacement
+            with self.subTest(replacement=replacement), patch.object(s, "FORWARD_SPEC_SHA", s.checksum(changed["spec"])), \
+                    self.assertRaisesRegex(ValueError, "literal true/false mission execution flag"):
+                s.preview_rehearsal_image_transition(changed, execution, publication["sourceCommit"],
+                    publication["image"].split("@")[1], forward_publication=publication, workflow_core="b" * 40)
+        disabled = copy.deepcopy(before["spec"])
+        s.mission_execution_flag(disabled)["value"] = "false"
+        candidate = s.candidate_spec(disabled, publication["image"], False, disable_mission=True)
+        self.assertEqual(s.mission_execution_flag(candidate)["value"], "false")
+        self.assertEqual(len(s.h.promotion["container"](candidate)["env"]), len(container["env"]))
+
+    def test_generation_49_rejects_substituted_or_incomplete_publication_evidence(self):
+        before, execution, _, index, publication, preview = self.generation_49_fixture()
+        invalid = [{**publication, "runId": "0"}, {**publication, "runId": 1001},
+                   {**publication, "artifactId": True}, {**publication, "artifactId": 0},
+                   {**publication, "artifactId": 2**53}, {**publication, "artifactSha256": "e" * 64},
+                   {**publication, "sourceCommit": "c" * 40}, {**publication, "image": s.FORWARD_CONTROLLER_IMAGE},
+                   {**publication, "controllerAmd64Image": "registry.invalid/controller@sha256:" + "d" * 64},
+                   {**publication, "extra": True},
+                   *[{key: value for key, value in publication.items() if key != missing} for missing in publication]]
+        for evidence in invalid:
+            with self.subTest(fields=evidence), self.assertRaises(ValueError):
+                s.preview_rehearsal_image_transition(before, execution, publication["sourceCommit"],
+                    publication["image"].split("@")[1], forward_publication=evidence, workflow_core="b" * 40)
+        for workflow_core in (None, "b" * 39, "main", 1):
+            with self.subTest(workflow_core=workflow_core), self.assertRaises(ValueError):
+                s.preview_rehearsal_image_transition(before, execution, publication["sourceCommit"],
+                    publication["image"].split("@")[1], forward_publication=publication, workflow_core=workflow_core)
+        changed = {**publication, "controllerAmd64Image": s.checked_image("sha256:" + "c" * 64)}
+        substituted = s.preview_rehearsal_image_transition(before, execution, publication["sourceCommit"],
+            publication["image"].split("@")[1], forward_publication=changed, workflow_core="b" * 40)
+        with self.assertRaisesRegex(ValueError, "AMD64 image differs"):
+            s.prospective_rehearsal_image_parity(substituted, substituted["planSha256"], before, execution, index)
+        for field, value in (("workflowCore", "c" * 40), ("imagePublication", {**publication, "runId": "1002"})):
+            modified = copy.deepcopy(preview)
+            modified["plan"][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "reviewed plan"):
+                s.reviewed_transition(modified, preview["planSha256"], before, execution, index)
+
+    def test_generation_49_disabled_approval_cannot_be_confused_with_image_only_approval(self):
+        before, execution, after, index, publication, preview = self.generation_49_fixture()
+        sha = preview["planSha256"]
+        comment = s.approval_comment(sha, 49, disabled=True)
+        self.assertIn("with live execution disabled", comment)
+        protected = {**preview, "controllerAmd64Image": publication["controllerAmd64Image"],
+                     "requiredApprovalComment": comment}
+        self.assertEqual(s.verify_rehearsal_image_transition(protected, sha, before, execution, after, index),
+                         s.verify_rehearsal_image_transition(preview, sha, before, execution, after, index))
+        invalid = [dict(protected, requiredApprovalComment=s.approval_comment(sha, 49)),
+                   dict(protected, controllerAmd64Image=publication["image"]),
+                   dict(protected, missionExecutionDisabled=False), dict(protected, missionExecutionDisabled=1),
+                   {key: value for key, value in protected.items() if key != "missionExecutionDisabled"}]
+        for changed in invalid:
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                s.verify_rehearsal_image_transition(changed, sha, before, execution, after, index)
+
+    def test_generation_49_disabled_rollout_previews_or_writes_once_and_reconciles_lost_ack(self):
+        before, execution, after, index, _, preview = self.generation_49_fixture()
+        endpoint = s.h.promotion["ENDPOINT"]
+        execution_path = endpoint.rsplit("/jobs/", 1)[0] + "/executions/" + execution["metadata"]["name"]
+        for mode, lost_ack in (("--preview", False), ("--apply", False), ("--apply", True)):
+            with self.subTest(mode=mode, lost_ack=lost_ack):
+                outputs = [before, execution, {"spec": after["spec"]}]
+                if mode == "--apply":
+                    outputs.extend([OSError("lost acknowledgement") if lost_ack else {}, after])
+                else:
+                    outputs.append(before)
+                request = Mock(side_effect=outputs)
+                result = s.rollout_reviewed_rehearsal_transition(request, mode, preview, preview["planSha256"], index, pause=self.fail)
+                expected = [("GET", endpoint), ("GET", execution_path), ("PUT", endpoint + "?dryRun=all")]
+                if mode == "--apply":
+                    expected.append(("PUT", endpoint))
+                self.assertEqual([call.args[:2] for call in request.call_args_list], expected + [("GET", endpoint)])
+                self.assertEqual(result["generation"], 50 if mode == "--apply" else 49)
+                self.assertEqual(result["executionCount"], 34)
+                self.assertIs(result["missionExecutionDisabled"], True)
+                self.assertIs(result["missionAuthorized"], False)
+                for call in request.call_args_list:
+                    if call.args[0] == "PUT":
+                        self.assertEqual(call.args[2]["spec"], after["spec"])
+                        self.assertEqual(call.args[2]["metadata"]["resourceVersion"], before["metadata"]["resourceVersion"])
+
+    def test_generation_49_baseline_drift_and_provider_changes_block_without_retry(self):
+        before, execution, after, index, publication, preview = self.generation_49_fixture()
+        container = s.h.promotion["container"](before["spec"])
+        for target, values in ((before["status"], {"executionCount": 35}),
+                (before["metadata"], {"resourceVersion": "changed", "uid": "another-job"}),
+                (container, {"args": ["unreviewed-command"]}),
+                (execution["metadata"], {"uid": "substituted"})):
+            with self.subTest(values=values), patch.dict(target, values):
+                request = Mock(side_effect=[before, execution])
+                with self.assertRaises(ValueError):
+                    s.rollout_reviewed_rehearsal_transition(request, "--apply", preview, preview["planSha256"], index)
+                self.assertTrue(all(call.args[0] == "GET" for call in request.call_args_list))
+        for target, values in ((after["status"], {"executionCount": 35}),
+                (after["metadata"], {"generation": 51}),
+                (s.mission_execution_flag(after["spec"]), {"value": "true"}),
+                (s.h.promotion["container"](after["spec"]), {"args": ["unreviewed-command"]})):
+            clean_spec = copy.deepcopy(after["spec"])
+            with self.subTest(values=values), patch.dict(target, values):
+                request = Mock(side_effect=[before, execution, {"spec": clean_spec}, {}, after])
+                with self.assertRaises(ValueError):
+                    s.rollout_reviewed_rehearsal_transition(request, "--apply", preview, preview["planSha256"], index, pause=self.fail)
+                self.assertEqual(sum(call.args[:2] == ("PUT", s.h.promotion["ENDPOINT"])
+                                     for call in request.call_args_list), 1)
+
+    def test_generation_49_repackaged_old_runtime_and_dry_run_drift_are_rejected(self):
+        before, execution, after, index, publication, preview = self.generation_49_fixture()
+        previous_child = s.h.readiness["common"]["execution_image_from_index"](s.FORWARD_CONTROLLER_IMAGE, s.CLOSING_INDEX.read_bytes())
+        repackaged = json.loads(index)
+        repackaged["manifests"][0]["digest"] = previous_child.split("@")[1]
+        raw = json.dumps(repackaged).encode()
+        reused = {**publication, "image": s.checked_image("sha256:" + hashlib.sha256(raw).hexdigest()),
+                  "controllerAmd64Image": previous_child}
+        changed = s.preview_rehearsal_image_transition(before, execution, reused["sourceCommit"], reused["image"].split("@")[1],
+                                                     forward_publication=reused, workflow_core="b" * 40)
+        with self.assertRaisesRegex(ValueError, "change the runnable"):
+            s.reviewed_transition(changed, changed["planSha256"], before, execution, raw)
+        dry_run = copy.deepcopy(after["spec"])
+        s.mission_execution_flag(dry_run)["value"] = "true"
+        request = Mock(side_effect=[before, execution, {"spec": dry_run}])
+        with self.assertRaisesRegex(ValueError, "Server preview changed"):
+            s.rollout_reviewed_rehearsal_transition(request, "--apply", preview, preview["planSha256"], index)
+        self.assertEqual([call.args[0] for call in request.call_args_list], ["GET", "GET", "PUT"])
+        self.assertTrue(request.call_args.args[1].endswith("?dryRun=all"))
+
     def test_generation_41_refresh_preserves_worker_and_execution_even_after_lost_replace_response(self):
         job, execution, index, digest = self.generation_41_fixture()
         preview = s.preview_rehearsal_image_transition(job, execution, "a" * 40, digest)
