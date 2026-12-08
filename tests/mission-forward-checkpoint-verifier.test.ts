@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { randomBytes } from "node:crypto";
-import { chmodSync, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import candidate from "../infra/mb03/mission-001-forward-candidate.json";
@@ -193,7 +193,9 @@ describe("private local checkpoint key custody", () => {
     const roots: string[] = [];
     afterEach(() => { for (const root of roots.splice(0)) rmSync(root, {recursive: true, force: true}); });
     function file() {
-        const root = mkdtempSync(join(tmpdir(), "mb03-checkpoint-key-"));
+        // macOS temporary paths can contain /var -> /private/var. Fixtures
+        // must use the canonical root required by the unchanged custody check.
+        const root = realpathSync(mkdtempSync(join(tmpdir(), "mb03-checkpoint-key-")));
         roots.push(root);
         const key = randomBytes(32);
         const path = join(root, "key.txt");
@@ -219,6 +221,14 @@ describe("private local checkpoint key custody", () => {
         expect(() => readForwardCheckpointKey(alias)).toThrow("FORWARD_CHECKPOINT_KEY_PATH");
         linkSync(f.path, join(f.root, "hardlink"));
         expect(() => readForwardCheckpointKey(f.path)).toThrow("FORWARD_CHECKPOINT_KEY_FILE");
+    });
+
+    it("rejects a key reached through a symlinked parent directory", () => {
+        const f = file();
+        const alias = join(f.root, "parent-alias");
+        symlinkSync(f.root, alias, "dir");
+        expect(readForwardCheckpointKey(f.path)).toEqual(f.key);
+        expect(() => readForwardCheckpointKey(join(alias, "key.txt"))).toThrow("FORWARD_CHECKPOINT_KEY_PATH");
     });
 
     it("rejects malformed base64", () => {
