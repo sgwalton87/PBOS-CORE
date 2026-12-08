@@ -1,6 +1,7 @@
 import { evidenceDigest, evidenceJson } from "./remote-attestation";
 import type { RemoteWorkerBinding } from "./trusted-remote-worker";
 import { isPlaybookRehearsalScope } from "./playbook-remote-mission";
+import { expectedForwardClaim, assertForwardExecutionAuthorized, forwardParentReadbackUris, forwardClaimReadbackUri } from "../production-runtime/mission-forward-claim";
 import storagePolicy from "../genesis-state/mb03-storage-routes.json";
 
 type AccessToken = (signal: AbortSignal) => Promise<string>;
@@ -129,6 +130,53 @@ export class GcsRemoteDispatchJournal {
         if (this.bucket !== "pbos-genesis-staging-mb03-dispatch-journal") throw Error("SUCCESSOR_JOURNAL_BUCKET");
         const name = this.reservationName("sgwalton87/playbook-platform", "MB03-MISSION-001") + ".successor-2";
         const response = await this.createOnly(name, evidence, signal);
+        if (response.status !== 200) {
+            await response.body?.cancel();
+            throw Error(response.status === 412 ? "SUCCESSOR_ALREADY_RESERVED" : "SUCCESSOR_CLAIM_UNCONFIRMED");
+        }
+        return this.confirmedGeneration(await response.json(), name, "SUCCESSOR_CLAIM_UNCONFIRMED");
+    }
+
+    /** Read only the reviewed Mission 001 reservation lineage, at immutable
+     * generations. No broad object listing, mutation, or retry is performed. */
+    async readMission001ForwardReservation(uri: string, signal: AbortSignal): Promise<unknown> {
+        if (this.bucket !== "pbos-genesis-staging-mb03-dispatch-journal") throw Error("SUCCESSOR_JOURNAL_BUCKET");
+        const parsed = new URL(uri);
+        const generation = parsed.hash.slice(1);
+        if (parsed.protocol !== "gs:" || parsed.host !== this.bucket || parsed.search ||
+            parsed.username || parsed.password || !/^[1-9][0-9]*$/.test(generation))
+            throw Error("FORWARD_READBACK_SCOPE");
+        if (!forwardParentReadbackUris().includes(uri) && uri !== forwardClaimReadbackUri(generation))
+            throw Error("FORWARD_READBACK_SCOPE");
+        const name = parsed.pathname.slice(1);
+        const token = await this.verifiedAccessToken(signal);
+        const endpoint = new URL(`https://storage.googleapis.com/storage/v1/b/${this.bucket}/o/${encodeURIComponent(name)}`);
+        endpoint.search = new URLSearchParams({alt: "media", generation, ifGenerationMatch: generation}).toString();
+        const response = await this.http(endpoint, {method: "GET", redirect: "error", signal,
+            headers: {authorization: `Bearer ${token}`}});
+        if (!response.ok || response.headers.get("x-goog-generation") !== generation) {
+            await response.body?.cancel();
+            throw Error("FORWARD_READBACK_GENERATION_UNCONFIRMED");
+        }
+        const body: unknown = await response.json();
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw Error("FORWARD_READBACK_FORMAT");
+        return body;
+    }
+
+    /** No workflow entrypoint until a forward decision receives separate execution approval. */
+    async claimMission001Forward(
+        nonce: string,
+        signal: AbortSignal,
+        decisionSha256?: string
+    ): Promise<string> {
+        assertForwardExecutionAuthorized();
+        if (this.bucket !== "pbos-genesis-staging-mb03-dispatch-journal") throw Error("SUCCESSOR_JOURNAL_BUCKET");
+        const name = this.reservationName("sgwalton87/playbook-platform", "MB03-MISSION-001") + ".successor-3";
+        const response = await this.createOnly(
+            name,
+            expectedForwardClaim(nonce, decisionSha256),
+            signal
+        );
         if (response.status !== 200) {
             await response.body?.cancel();
             throw Error(response.status === 412 ? "SUCCESSOR_ALREADY_RESERVED" : "SUCCESSOR_CLAIM_UNCONFIRMED");

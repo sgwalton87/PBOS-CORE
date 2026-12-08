@@ -13,7 +13,7 @@ import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
-import { neon } from "@neondatabase/serverless";
+import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 import { disposableStateObject, probeDisposableWriter } from "../genesis-state/gcs-disposable-state";
 import type { GenerationObject } from "../genesis-state/generation-state-store";
 import { GenesisStateRepository } from "../genesis-state";
@@ -41,6 +41,11 @@ import { GcsHostedEvidence } from "../master-builder/gcs-hosted-evidence";
 import { rehearsalDraftAckDrill } from "../production-runtime/rehearsal-draft-ack-drill";
 import { GitHubAppPlaybookPrApi } from "../production-runtime/github-app-playbook-pr-api";
 import { executeTerminalSuccessor } from "../production-runtime/hosted-terminal-successor";
+import { executeForwardCandidate } from "../production-runtime/hosted-forward-continuation";
+import { assertForwardCustodianKey, assertForwardExecutionAuthorized, expectedForwardClaim } from "../production-runtime/mission-forward-claim";
+import { observeForwardHost } from "../production-runtime/forward-host-observation";
+import { validateForwardDecisionDocument, verifyAuthenticatedForwardDecision, type constructForwardDeploymentDecision, type ForwardDecisionInputs } from "../production-runtime/mission-forward-decision";
+import { verifyForwardContinuationApproval, type SignedForwardContinuationApproval } from "../production-runtime/hosted-signed-mission-approval";
 import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "../production-runtime/hosted-signed-mission-approval";
 import { originalPlanReadyPublicKey } from "../production-runtime/hosted-plan-ready-inspection";
 import { successorLineage, policyDigest } from "../production-runtime/terminal-successor-admission";
@@ -241,7 +246,7 @@ export function pinRehearsalStateSeed(seedStateSha256: string, mounted: Buffer, 
 
 export type ProtectedMb03FileCategory =
     | "operator-public-key" | "provider-public-key" | "provider-signing-key"
-    | "mission-input" | "disposable-state";
+    | "mission-input" | "disposable-state" | "forward-decision" | "forward-rehearsal";
 
 export function protectedMb03FileBoundaryCode(
     category: ProtectedMb03FileCategory, condition: string
@@ -438,13 +443,110 @@ export async function verifyEvidenceMount(env: NodeJS.ProcessEnv) {
     return { status: "EVIDENCE_MOUNT_VERIFIED", evidenceDigest, missionExecutionAuthorized: false };
 }
 
+/** Bind a protected controller composition to the existing coordinator.
+ * The authenticated host observer supplies fresh provider readbacks.
+ * This is not an alternate execution path: the coordinator retains its hard guard.
+ */
+export async function dispatchProtectedForwardContinuation(input: {
+    composition: Parameters<typeof executeForwardCandidate>[0];
+    approval: SignedForwardContinuationApproval;
+    ownerNonce: string;
+    github: GitHubAppPlaybookPrApi;
+    journal: GcsRemoteDispatchJournal;
+    supplied: ReturnType<typeof constructForwardDeploymentDecision>;
+    observe: () => Promise<{ inputs: ForwardDecisionInputs; observation: unknown }>;
+    executionName: string;
+}) {
+    assertForwardExecutionAuthorized();
+    const current = await input.observe();
+    verifyAuthenticatedForwardDecision({
+        supplied: input.supplied, observed: current.inputs, approval: input.approval,
+        registeredPublicKey: input.composition.adapters.admission.trustedPublicKeyPem,
+        ownerConfirmedNonce: input.ownerNonce, now: new Date()
+    });
+    return executeForwardCandidate(input.composition, input.approval, input.ownerNonce,
+        input.github, input.journal, async () => {
+            const latest = await input.observe();
+            verifyAuthenticatedForwardDecision({
+                supplied: input.supplied, observed: latest.inputs, approval: input.approval,
+                registeredPublicKey: input.composition.adapters.admission.trustedPublicKeyPem,
+                ownerConfirmedNonce: input.ownerNonce, now: new Date()
+            });
+            return latest.observation;
+        }, uri => input.journal.readMission001ForwardReservation(uri, AbortSignal.timeout(10_000)),
+        input.executionName, undefined, { supplied: input.supplied, observed: current.inputs });
+}
+
+/** Read externally supplied documents without treating them as observations.
+ * The observer separately reconstructs deployment, source and history before
+ * dispatchProtectedForwardContinuation can admit this exact signed decision.
+ */
+export function readProtectedForwardInputs(env: NodeJS.ProcessEnv, operatorPublicKey: string) {
+    assertForwardCustodianKey(operatorPublicKey);
+    const raw = env.PBOS_RECOVERY_APPROVAL_JSON;
+    const nonce = env.PBOS_SUCCESSOR_OWNER_NONCE;
+    const decisionFile = env.PBOS_FORWARD_DECISION_FILE;
+    const rehearsalFile = env.PBOS_FORWARD_REHEARSAL_FILE;
+    const imageBuildRunId = env.PBOS_FORWARD_IMAGE_BUILD_RUN_ID;
+    const githubReadToken = env.PBOS_FORWARD_GITHUB_READ_TOKEN;
+    if (!raw || Buffer.byteLength(raw) > 8192 || !nonce || !decisionFile || !rehearsalFile ||
+        !imageBuildRunId || !/^[1-9][0-9]*$/.test(imageBuildRunId) ||
+        !githubReadToken || /\s/.test(githubReadToken) || Buffer.byteLength(githubReadToken) > 16384)
+        throw Error("FORWARD_CONTROLLER_INPUTS");
+    const approval: SignedForwardContinuationApproval = JSON.parse(raw);
+    const decisionBytes = readProtectedMb03File(decisionFile, 1024 * 1024, "forward-decision");
+    let supplied: ReturnType<typeof constructForwardDeploymentDecision>;
+    try { supplied = validateForwardDecisionDocument(JSON.parse(decisionBytes.toString("utf8"))); }
+    catch { throw Error("FORWARD_CONTROLLER_AUTHORITY"); }
+    if (supplied.decision.nonce !== nonce ||
+        approval?.payload?.nonce !== nonce ||
+        !verifyForwardContinuationApproval(approval, successorLineage, operatorPublicKey,
+            new Date(), supplied.decisionSha256)) throw Error("FORWARD_CONTROLLER_AUTHORITY");
+    expectedForwardClaim(nonce, supplied.decisionSha256);
+    const rehearsalPacket: unknown = JSON.parse(
+        readProtectedMb03File(rehearsalFile, 8 * 1024 * 1024, "forward-rehearsal").toString("utf8"));
+    return {approval, nonce, supplied, rehearsalPacket, imageBuildRunId, githubReadToken};
+}
+
+export async function assertProtectedForwardDurableLineage(db: NeonLeaseSql): Promise<void> {
+    const d = terminalReview.decision;
+    const existing = await db.query(
+        `SELECT (SELECT count(nonce) FROM pbos_runner.mission_approval_nonce
+            WHERE nonce IN ($1::uuid, $3::uuid) AND mission_id=$2 AND repository=$4) = 2 AS consumed,
+         NOT EXISTS(SELECT 1 FROM pbos_runner.mission_checkpoint WHERE mission_id=$2) AS clear`,
+        [interruptedPlan.nonce, d.missionId, d.predecessorNonce, d.repository]);
+    if (existing.rows.length !== 1 || existing.rows[0].consumed !== true || existing.rows[0].clear !== true)
+        throw Error("FORWARD_NEON_LINEAGE");
+}
+
+/** Each forward database operation receives its own deadline, including readiness and lineage reads. */
+export function protectedControllerDatabase(
+    sql: NeonQueryFunction<false, true>,
+    {readOnly, forwardContinuation}: {readOnly: boolean; forwardContinuation: boolean}
+): NeonLeaseSql {
+    return {
+        async query<T extends Record<string, unknown>>(query: string, params: readonly unknown[]) {
+            // A constructor-level signal would expire before later lease and checkpoint operations.
+            // Historical modes retain their existing request options and behavior.
+            const options = forwardContinuation ? {fetchOptions: {signal: AbortSignal.timeout(15_000)}} : undefined;
+            const result = readOnly
+                ? (await sql.transaction(tx => [tx.query(query, [...params])], {readOnly: true, ...options}))[0]
+                : await sql.query(query, [...params], options);
+            return {rows: result.rows as T[]};
+        }
+    };
+}
+
 export async function runProtectedMb03PlaybookCodex(
     env: NodeJS.ProcessEnv = process.env,
     mode: boolean | "inspect-plan-ready" | "verify-recovery-package" | "recover-plan-ready" |
-        "terminal-successor" | "disposable-rehearsal" | "verify-rehearsal-bindings" = false
+        "terminal-successor" | "forward-continuation" | "disposable-rehearsal" | "verify-rehearsal-bindings" = false
 ): Promise<Readonly<Record<string, unknown>>> {
+    // A registered entrypoint is not permission to execute. Keep the hard stop
+    // before reading credentials, constructing clients, or mutating any state.
+    if (mode === "forward-continuation") assertForwardExecutionAuthorized();
     const startedAt = Date.now();
-    const verifyOnly = mode !== false && mode !== "recover-plan-ready" && mode !== "terminal-successor" && mode !== "disposable-rehearsal";
+    const verifyOnly = mode !== false && mode !== "recover-plan-ready" && mode !== "terminal-successor" && mode !== "forward-continuation" && mode !== "disposable-rehearsal";
     const rehearsalMode = mode === "disposable-rehearsal" || mode === "verify-rehearsal-bindings";
     const ackDrill = env.PBOS_REHEARSAL_DRAFT_ACK_DRILL;
     if (ackDrill !== undefined && (mode !== "disposable-rehearsal" || ackDrill !== "withhold-one-create-response")) {
@@ -491,7 +593,7 @@ export async function runProtectedMb03PlaybookCodex(
     // The private writable state must exist. Neither the observer nor this
     // entrypoint is allowed to initialize or silently recover Genesis.
     const mountedState = readProtectedMb03File(config.PBOS_DISPOSABLE_STATE_FILE, 32 * 1024 * 1024, "disposable-state");
-    const readOnlyState = verifyOnly || mode === "terminal-successor";
+    const readOnlyState = verifyOnly || mode === "terminal-successor" || mode === "forward-continuation";
     let routedState = rehearsal || !readOnlyState ? disposableStateObject(config.PBOS_DISPOSABLE_STATE_FILE) : undefined;
     if (rehearsal) {
         if (!routedState) throw Error("REHEARSAL_STATE_MOUNT_MISMATCH");
@@ -526,12 +628,7 @@ export async function runProtectedMb03PlaybookCodex(
     // Read-only database readiness must succeed before the nonce or lease
     // can ever be written. No in-memory fallback is available.
     const sql = neon(config.PBOS_DATABASE_URL, { fullResults: true });
-    const readOnlyDb: NeonLeaseSql = {
-        async query<T extends Record<string, unknown>>(query: string, params: readonly unknown[]) {
-            const [result] = await sql.transaction(tx => [tx.query(query, [...params])], { readOnly: true });
-            return { rows: result.rows as T[] };
-        }
-    };
+    const readOnlyDb = protectedControllerDatabase(sql, {readOnly: true, forwardContinuation: mode === "forward-continuation"});
     const neonVerified = rehearsal
         ? await verifyHostedNeonRehearsalReadiness(readOnlyDb, rehearsal.neonDatabase, config.PBOS_EXPECTED_NEON_ROLE, rehearsal.cleanNeonIdentity)
         : await verifyHostedNeonReadiness(readOnlyDb, HOSTED_NEON_DATABASE, config.PBOS_EXPECTED_NEON_ROLE);
@@ -596,12 +693,7 @@ export async function runProtectedMb03PlaybookCodex(
             config.PBOS_PROVIDER_PUBLIC_KEY_SHA256) {
         throw new Error("Provider signer and independently reviewed public key differ.");
     }
-    const db: NeonLeaseSql = {
-        async query<T extends Record<string, unknown>>(query: string, params: readonly unknown[]) {
-            const result = await sql.query(query, [...params]);
-            return { rows: result.rows as T[] };
-        }
-    };
+    const db = protectedControllerDatabase(sql, {readOnly: false, forwardContinuation: mode === "forward-continuation"});
     const composed = composeHostedNeonExecutor(db, {
         disposableNamespace: config.PBOS_STATE_NAMESPACE,
         trustedPublicKeyPem: operatorPublicKey,
@@ -676,6 +768,34 @@ export async function runProtectedMb03PlaybookCodex(
     }
     if (isRehearsalFile(mission)) throw Error("REHEARSAL_AUTHORITY_ON_MISSION_PATH");
     const composition = { ...worker, input: mission };
+    if (mode === "forward-continuation") {
+        const d = terminalReview.decision;
+        if (env.CLOUD_RUN_TASK_ATTEMPT !== "0" || env.CLOUD_RUN_TASK_INDEX !== "0" || env.CLOUD_RUN_TASK_COUNT !== "1" ||
+            config.PBOS_APPROVAL_PUBLIC_KEY_SHA256 !== recoveryKeyFingerprint ||
+            config.PBOS_MISSION_INPUT_FILE !== "/var/lib/pbos-missions/mission.json" ||
+            config.PBOS_DISPOSABLE_STATE_FILE !== "/var/lib/pbos-missions/genesis-state.json" ||
+            createHash("sha256").update(mountedState).digest("hex") !== d.stateSha256 ||
+            !env.PBOS_GITHUB_APP_WRITER_GRANT_JSON?.trim()) throw Error("FORWARD_CONTROLLER_BINDING");
+        const forward = readProtectedForwardInputs(env, operatorPublicKey);
+        if (mission.approval.payload.nonce !== interruptedPlan.nonce) throw Error("FORWARD_PACKAGE_NONCE");
+        validateProtectedPlaybookMissionFile(mission, originalPlanReadyPublicKey(interruptedPlan, operatorPublicKey),
+            new Date(mission.approval.payload.issuedAt));
+        const github = await GitHubAppPlaybookPrApi.fromRecoveryWriterGrant(
+            env.PBOS_GITHUB_APP_WRITER_GRANT_JSON, forward.approval.payload.expiresAt);
+        const executionName = env.CLOUD_RUN_EXECUTION ?? "";
+        return dispatchProtectedForwardContinuation({composition, approval: forward.approval,
+            ownerNonce: forward.nonce, github, journal: dispatchJournal, supplied: forward.supplied, executionName,
+            observe: async () => {
+                const stateNow = disposableStateObject(config.PBOS_DISPOSABLE_STATE_FILE).read();
+                if (stateNow.generation !== d.stateGeneration ||
+                    createHash("sha256").update(stateNow.bytes).digest("hex") !== d.stateSha256)
+                    throw Error("FORWARD_TERMINAL_STATE_DRIFT");
+                await assertProtectedForwardDurableLineage(readOnlyDb);
+                return observeForwardHost({executionName, ownerNonce: forward.nonce,
+                    rehearsalPacket: forward.rehearsalPacket, imageBuildRunId: forward.imageBuildRunId,
+                    githubReadToken: forward.githubReadToken, googleAccessToken, signal: AbortSignal.timeout(60_000)});
+            }});
+    }
     if (mode === "terminal-successor") {
         const d = terminalReview.decision;
         const raw = env.PBOS_RECOVERY_APPROVAL_JSON;
@@ -769,6 +889,7 @@ if (require.main === module) {
     const verifyOnly = process.argv[2] === "--verify-bindings" && process.argv.length === 3;
     const inspect = process.argv[2] === "--inspect-plan-ready" && process.argv.length === 3;
     const successor = process.argv[2] === "--terminal-successor" && process.argv.length === 3;
+    const forward = process.argv[2] === "--forward-continuation" && process.argv.length === 3;
     const rehearsal = process.argv[2] === "--disposable-rehearsal" && process.argv.length === 3;
     const rehearsalBindings = process.argv[2] === "--verify-rehearsal-bindings" && process.argv.length === 3;
     const recover = process.argv[2] === "--recover-plan-ready" && process.argv.length === 3;
@@ -780,9 +901,9 @@ if (require.main === module) {
     const bootProbe = process.argv[2] === "--verify-worker-image-boot" && process.argv.length === 3;
     const check = bootProbe ? verifyWorkerImageBoot : writerProbe ? verifyRecoveryWriterGrant : journalProbe ? verifyMission001JournalRead :
         stateProbe ? verifyStateWriter : probe ? verifyEvidenceMount : undefined;
-    if (process.argv.length > 2 && !verifyOnly && !inspect && !recoveryPackage && !recover && !successor && !rehearsal && !rehearsalBindings && !check) throw new Error("Unsupported protected controller argument.");
+    if (process.argv.length > 2 && !verifyOnly && !inspect && !recoveryPackage && !recover && !successor && !forward && !rehearsal && !rehearsalBindings && !check) throw new Error("Unsupported protected controller argument.");
     const mode = rehearsalBindings ? "verify-rehearsal-bindings" : rehearsal ? "disposable-rehearsal" :
-        successor ? "terminal-successor" : recover ? "recover-plan-ready" : recoveryPackage ? "verify-recovery-package" : inspect ? "inspect-plan-ready" : verifyOnly;
+        forward ? "forward-continuation" : successor ? "terminal-successor" : recover ? "recover-plan-ready" : recoveryPackage ? "verify-recovery-package" : inspect ? "inspect-plan-ready" : verifyOnly;
     (check ? check(process.env) : runProtectedMb03PlaybookCodex(process.env, mode)).then(result => {
         process.stdout.write(JSON.stringify(result) + "\n");
     }).catch(error => {

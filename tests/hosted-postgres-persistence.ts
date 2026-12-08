@@ -12,6 +12,9 @@ import { CLEAN_REHEARSAL_NEON_DATABASE, HOSTED_NEON_DATABASE,
     verifyHostedNeonRehearsalReadiness, type CleanRehearsalNeonIdentity } from "../pbos/production-runtime/hosted-neon-readiness";
 import { rehearsalCheckpointMissionId } from "../pbos/production-runtime/hosted-approved-mission";
 import { PLAYBOOK_REMOTE_REPOSITORY } from "../pbos/master-builder/playbook-remote-mission";
+import { assertProtectedForwardDurableLineage } from "../pbos/tools/mb03-protected-playbook-codex";
+import { interruptedPlan } from "../pbos/production-runtime/hosted-plan-ready-inspection";
+import terminalReview from "../infra/mb03/mission-001-continuation-review.json";
 
 async function main() {
     const bin = process.env.MB03_TEST_PG_BIN || execFileSync("pg_config", ["--bindir"], { encoding: "utf8" }).trim();
@@ -52,6 +55,45 @@ async function main() {
         for (const migration of ["mb03-fenced-execution-lease", "mb03-fenced-mission-checkpoint", "mb03-durable-mission-approval-nonce"]) {
             await applyMigration(migration, db);
         }
+    }
+    async function verifyForwardLineage() {
+        const database = "forward_lineage";
+        await psql("CREATE DATABASE forward_lineage;");
+        await installRunner(database);
+        const db = connection(database);
+        const readOnlyDb = connection(database, "fixture", true);
+        const nonces = new NeonMissionApprovalNonceLedger(db);
+        const d = terminalReview.decision;
+        const expiresAt = new Date(Date.now() + 600_000).toISOString();
+        const historicalNonces = [interruptedPlan.nonce, d.predecessorNonce];
+        await assert.rejects(assertProtectedForwardDurableLineage(readOnlyDb), /FORWARD_NEON_LINEAGE/);
+        for (const nonce of historicalNonces)
+            assert.equal(await nonces.consume(nonce, d.missionId, d.repository, expiresAt), true);
+        await assertProtectedForwardDurableLineage(readOnlyDb);
+
+        // UUID identity alone cannot prove the scope of either consumed parent.
+        for (const nonce of historicalNonces) {
+            for (const [mission, repository] of [["UNRELATED-MISSION", d.repository], [d.missionId, "fixture/unrelated"]]) {
+                await psql("UPDATE pbos_runner.mission_approval_nonce SET mission_id=:'mission', repository=:'repository' WHERE nonce=:'nonce'::uuid;",
+                    database, ["-v", "mission=" + mission, "-v", "repository=" + repository, "-v", "nonce=" + nonce]);
+                await assert.rejects(assertProtectedForwardDurableLineage(readOnlyDb), /FORWARD_NEON_LINEAGE/);
+            }
+            await psql("UPDATE pbos_runner.mission_approval_nonce SET mission_id=:'mission', repository=:'repository' WHERE nonce=:'nonce'::uuid;",
+                database, ["-v", "mission=" + d.missionId, "-v", "repository=" + d.repository, "-v", "nonce=" + nonce]);
+            await assertProtectedForwardDurableLineage(readOnlyDb);
+        }
+        assert.equal(await nonces.consume(randomUUID(), d.missionId, d.repository, expiresAt), true);
+        await assertProtectedForwardDurableLineage(readOnlyDb);
+
+        // The checkpoint key is mission-wide: another repository must not make an occupied slot look clear.
+        const repository = "fixture/unrelated";
+        const leases = new NeonFencedLeaseProvider(db);
+        const lease = await leases.acquire(`pbos:mission:${repository}:${d.missionId}`, randomUUID());
+        assert.ok(lease);
+        assert.equal(await new NeonFencedMissionCheckpoint(db).commit(lease, d.missionId, repository, 0n,
+            Buffer.from("occupied forward mission checkpoint")), 1n);
+        await leases.release(lease);
+        await assert.rejects(assertProtectedForwardDurableLineage(readOnlyDb), /FORWARD_NEON_LINEAGE/);
     }
     async function verifyRehearsalRole() {
         const database = "pbos_runner";
@@ -303,11 +345,13 @@ async function main() {
         assert.equal(await psql(
             "SELECT state_version || ':' || convert_from(checkpoint_ciphertext,'UTF8') FROM pbos_runner.mission_checkpoint " +
             "WHERE mission_id = 'MB03-MISSION-001';"), "1:MB03-MISSION-001");
+        await verifyForwardLineage();
         await verifyRehearsalRole();
         await verifyCleanRehearsalDatabase();
         console.log(JSON.stringify({postgres: await psql("SHOW server_version;"), leaseContenders: 8, leaseWinners: 1,
             nonceContenders: 8, nonceWinners: 1, checkpointContenders: 2, checkpointWinners: 1,
             staleWriteRejected: true, restoredVersion: 2, restoredNonceReplayRejected: true,
+            forwardLineageScopeVerified: true, forwardMissionCheckpointSlotEnforced: true,
             independentRehearsalCheckpoints: 2, rehearsalCheckpointReplayRejected: true,
             restrictedRehearsalRoleVerified: true, cleanRehearsalDatabaseIsolationVerified: true,
             cleanRehearsalBootstrapVerified: true, originalRehearsalLoginsPreserved: true}));

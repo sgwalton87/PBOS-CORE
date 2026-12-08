@@ -838,9 +838,162 @@ def require_separate_ack_drill(ack, receipt):
         require(valid and left != right, f"The acknowledgment drill requires a separate {key}")
 
 
-def check(packet, review, current, now):
+def check_forward_isolation_profiles(receipt, decision):
+    """Bind both scope-specific profiles to the reviewed mission and signed worker.
+
+    The rehearsal profile is subsequently cryptographically reconstructed and
+    verified by verify_execution -> verify_worker_shutdown. Do not treat this
+    comparison alone as acceptance.
+    """
+    candidate_path = Path(__file__).resolve().parents[2] / "infra/mb03/mission-001-forward-candidate.json"
+    candidate = parse_evidence_json(candidate_path.read_bytes())
+    mission = receipt["missionContract"]["isolationPolicy"]
+    rehearsal = receipt["observedContract"]["isolationPolicy"]
+    signed_profile = receipt["workerShutdownProof"]["archive"]["value"]["provision"]["payload"]["isolationProfile"]
+    require(all(isinstance(value, str) and re.fullmatch(HASH, value)
+                for value in (mission, rehearsal, signed_profile)),
+            "Malformed scope-specific isolation profile")
+    require(mission == candidate["missionIsolationProfile"] == decision["missionIsolationProfile"],
+            "Mission isolation profile differs from reviewed forward scope")
+    require(rehearsal == signed_profile and rehearsal != mission,
+            "Rehearsal isolation profile differs from signed scope or is not distinct")
+    # The candidate's worker policy must not change under a controller-only transition.
+    for field in ("workerImage", "codexBinary", "model", "modelOrigin", "sandboxTeam",
+                  "sandboxProject", "playbookSource", "providerPublicKeySha256", "providerId",
+                  "providerAuthorityId"):
+        require(decision["deployment"][field] == candidate["deployment"][field],
+                "Unreviewed forward worker policy change: " + field)
+
+
+# These fields deliberately differ across scopes; each value is reconstructed
+# from the same immutable implementation and its own approved destination.
+FORWARD_SCOPE_PINS = {
+    "isolationPolicy": "scopeIsolation",
+    "publisherPath": "publicationDestination",
+    "verifierPath": "verificationPolicy",
+}
+
+
+def read_pinned_github_file(repository, path, commit, api):
+    require(isinstance(commit, str) and re.fullmatch(r"[a-f0-9]{40}", commit),
+            "Invalid immutable source commit")
+    record = api(f"repos/{repository}/contents/{path}?ref={commit}")
+    require(record.get("type") == "file" and record.get("path") == path
+            and record.get("encoding") == "base64",
+            "Expected immutable GitHub file: " + path)
+    encoded = record.get("content")
+    require(isinstance(encoded, str) and 0 < len(encoded) <= 2 * 1024 * 1024,
+            "Missing or oversized GitHub file: " + path)
+    raw = base64.b64decode("".join(encoded.splitlines()), validate=True)
+    blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+    require(blob == record.get("sha"), "GitHub blob identity mismatch: " + path)
+    return raw, blob
+
+
+def derive_forward_publication_policies(core_commit, attempt, api=gh_json):
+    """Read-only reconstruction for a forward v2 receipt.
+
+    This binds source and destination policies, not future mission CI success.
+    Image-to-source provenance remains a separate protected rollout requirement.
+    """
+    root = Path(__file__).resolve().parents[2]
+    candidate = parse_evidence_json((root / "infra/mb03/mission-001-forward-candidate.json").read_bytes())
+    require(candidate["executionAuthorized"] is False, "Unexpected candidate authority")
+    destination = attempt_destination(attempt)
+    publisher_paths = (
+        "pbos/production-runtime/fenced-playbook-pr-executor.ts",
+        "pbos/production-runtime/github-app-playbook-pr-api.ts",
+        "pbos/production-runtime/hosted-forward-continuation.ts",
+        "pbos/production-runtime/hosted-playbook-codex-composition.ts",
+        "pbos/production-runtime/rehearsal-destination.ts",
+    )
+    verifier_paths = (
+        "pbos/master-builder/independent-disposable-verifier.ts",
+        "pbos/tools/mb03-verify-terminal-delivery.ts",
+        "pbos/production-runtime/forward-host-observation.ts",
+        "pbos/tools/mb03-protected-playbook-codex.ts",
+        "containers/mb03-controller/rehearsal_gate.py",
+        "pbos/production-runtime/rehearsal-fixture.json",
+        "infra/mb03/mission-001-forward-candidate.json",
+    )
+    def source_pins(paths):
+        result = {}
+        for path in paths:
+            raw, blob = read_pinned_github_file(REPO, path, core_commit, api)
+            require((root / path).read_bytes() == raw,
+                    "Local implementation differs from reviewed source: " + path)
+            result[path] = {"blob": blob, "sha256": hashlib.sha256(raw).hexdigest()}
+        return result
+
+    publisher = source_pins(publisher_paths)
+    verifier = source_pins(verifier_paths)
+    mission_repo = candidate["repository"]
+    mission_base = candidate["publication"]["candidatePublicationBase"]
+    mission_root = "repos/" + mission_repo
+    require(api(mission_root).get("id") == 1273877600, "Mission repository identity mismatch")
+    fixture_root = "repos/" + FIXTURE_REPO
+    fixture = api(fixture_root)
+    require(fixture.get("id") == FIXTURE_ID and fixture.get("private") is True,
+            "Disposable repository identity mismatch")
+    verify_fixture_ref(mission_root, "main", mission_base, api)
+    verify_fixture_ref(fixture_root, destination.base_ref, destination.base_sha, api)
+
+    mission_workflow = ".github/workflows/ci.yml"
+    raw, _ = read_pinned_github_file(mission_repo, mission_workflow, mission_base, api)
+    mission_workflow_sha = hashlib.sha256(raw).hexdigest()
+    require(mission_workflow_sha == "d48ef5d104a49e2a50d6357214c81c8295390d747ba36890bcc8304839777215",
+            "Mission CI policy changed")
+    fixture_raw, fixture_blob = read_pinned_github_file(FIXTURE_REPO, CI_FILE, destination.base_sha, api)
+    require(fixture_blob == destination.workflow_blob, "Disposable CI policy changed")
+    for repository, workflow_id, workflow_path in (
+            (mission_root, 327448423, mission_workflow),
+            (fixture_root, CI_WORKFLOW_ID, CI_FILE)):
+        workflow = api(f"{repository}/actions/workflows/{workflow_id}")
+        require(workflow.get("id") == workflow_id and workflow.get("path") == workflow_path
+                and workflow.get("state") == "active", "Reviewed CI workflow inactive or changed")
+
+    mission_scope = {"repository": mission_repo, "repositoryId": 1273877600,
+                     "baseRef": "main", **candidate["publication"]}
+    fixture_scope = {"repository": FIXTURE_REPO, "repositoryId": FIXTURE_ID,
+                     "baseRef": destination.base_ref, "candidatePublicationBase": destination.base_sha,
+                     "branch": destination.branch, "expectedHeadTree": destination.output_tree,
+                     "path": candidate["publication"]["path"],
+                     "contentSha256": hashlib.sha256(b"# Disposable MB-03 worker edit verified\n").hexdigest()}
+    mission_ci = {"workflowId": 327448423, "workflowPath": mission_workflow,
+                  "workflowSha256": mission_workflow_sha, "event": "workflow_dispatch",
+                  "requiredJobs": ["Dependency security audit", "validate"]}
+    fixture_ci = {"workflowId": CI_WORKFLOW_ID, "workflowPath": CI_FILE,
+                  "workflowSha256": hashlib.sha256(fixture_raw).hexdigest(),
+                  "event": "workflow_dispatch", "requiredJobs": ["Verify exact disposable proposal"]}
+
+    def policy(scope, ci):
+        return {"publisherPath": digest({"schema": "pbos.mb03.publisher-policy.v1",
+                                         "implementation": publisher, "scope": scope}),
+                "verifierPath": digest({"schema": "pbos.mb03.verifier-policy.v1",
+                                        "implementation": verifier, "scope": scope, "ci": ci})}
+
+    return {"mission": policy(mission_scope, mission_ci),
+            "rehearsal": policy(fixture_scope, fixture_ci)}
+
+
+def check_forward_publication_policies(receipt, decision):
+    policies = derive_forward_publication_policies(decision["coreCommit"], receipt["attemptNonce"])
+    for name, contract in (("mission", receipt["missionContract"]), ("rehearsal", receipt["observedContract"])):
+        for field, expected in policies[name].items():
+            require(contract[field] == expected, "Forward " + name + " policy differs: " + field)
+
+
+def check(packet, review, current, now, *, forward_decision=None,
+          independently_observed_parity=None):
     receipt = packet["receipt"]
-    require(receipt["schema"] == "pbos.mb03.disposable-rehearsal.v1" and
+    forward = forward_decision is not None
+    require(not forward or isinstance(independently_observed_parity, dict),
+            "Forward rehearsal requires independently observed parity evidence")
+    require(forward or independently_observed_parity is None,
+            "Forward parity requires external decision")
+    schema = ("pbos.mb03.disposable-rehearsal.forward.v2" if forward
+              else "pbos.mb03.disposable-rehearsal.v1")
+    require(receipt["schema"] == schema and
             receipt["missionId"] == "MB03-MISSION-001", "Rehearsal receipt scope mismatch")
     require(receipt["status"] == "PASS", "Rehearsal receipt does not record PASS")
     require(review["id"] == packet["reviewComment"] and review["issue_url"] == ISSUE and
@@ -868,14 +1021,19 @@ def check(packet, review, current, now):
     require(planned["controllerEntrypoint"] == current["controllerEntrypoint"] and
             observed["controllerEntrypoint"] == current["rehearsalControllerEntrypoint"],
             "Rehearsal controllerEntrypoint differs beyond the authorization mode")
+    if forward:
+        check_forward_parity_bindings(packet, forward_decision, independently_observed_parity)
     for field in PATH_PINS:
+        if forward and field in FORWARD_SCOPE_PINS:
+            continue
         require(isinstance(planned[field], str) and planned[field] and observed[field] == planned[field],
                 f"Rehearsal path mismatch: {field}")
         if field in current:
             require(planned[field] == current[field], f"Rehearsal deployment changed: {field}")
     require(observed["upstreamVersion"] == "3", "Unreviewed upstream secret version")
     differences = []
-    for field, kind in sorted(SUBSTITUTIONS.items()):
+    substitutions = {**SUBSTITUTIONS, **FORWARD_SCOPE_PINS} if forward else SUBSTITUTIONS
+    for field, kind in sorted(substitutions.items()):
         require(isinstance(planned[field], str) and planned[field] and isinstance(observed[field], str)
                 and observed[field] and planned[field] != observed[field], f"Disposable scope not isolated: {field}")
         differences.append({"field": field, "kind": kind, "mission": planned[field], "test": observed[field]})
@@ -1300,14 +1458,121 @@ def verify_ack_drill(receipt):
     return execution_credential_versions(obj, container)
 
 
-def require_passing_rehearsal(controller_mode):
+
+def check_forward_decision_binding(decision, packet):
+    """Bind an independently verified rehearsal to one external decision.
+
+    This is an evidence-binding check, not execution authority.
+    The caller must complete the existing provider verification.
+    """
+    require(isinstance(decision, dict),
+            "Missing external forward decision")
+    require(
+        decision.get("schema") ==
+        "pbos.mb03.forward-deployment-decision.v1",
+        "External forward decision schema mismatch")
+    require(decision.get("executionAuthorized") is False,
+            "Unexpected execution authority")
+    require(decision.get("missionId") == "MB03-MISSION-001",
+            "External decision mission mismatch")
+    require(decision.get("repository") ==
+            "sgwalton87/playbook-platform",
+            "External decision repository mismatch")
+
+    receipt = packet["receipt"]
+    require(receipt["missionId"] == decision["missionId"],
+            "Rehearsal mission mismatch")
+    require(receipt["status"] == "PASS",
+            "Rehearsal has not passed")
+    require(
+        decision.get("rehearsalReceiptSha256") ==
+        digest(receipt),
+        "External decision rehearsal digest mismatch")
+    require(
+        type(decision.get("rehearsalReviewComment")) is int
+        and type(packet.get("reviewComment")) is int
+        and decision["rehearsalReviewComment"] > 0
+        and decision["rehearsalReviewComment"] ==
+        packet["reviewComment"],
+        "External decision review identity mismatch")
+    require(
+        decision.get("deployment") ==
+        receipt["plannedDeployment"],
+        "External decision rehearsal deployment mismatch")
+
+
+
+
+def check_forward_parity_packet(
+        packet, independently_observed):
+    """Authenticate scope-aware parity without granting authority."""
+    from forward_parity import verify_reviewed_forward_parity
+
+    receipt = packet["receipt"]
+    parity = receipt.get("forwardParity")
+    require(isinstance(parity, dict),
+            "Forward rehearsal requires an independently reviewed parity packet")
+
+    require(
+        set(parity) == {"record", "reviewComment"},
+        "Forward parity packet fields mismatch"
+    )
+
+    result = verify_reviewed_forward_parity(
+        receipt["missionContract"],
+        receipt["observedContract"],
+        parity["record"],
+        independently_observed,
+        parity["reviewComment"],
+    )
+
+    require(
+        result["missionExecutionAuthorized"] is False
+        and result["certificationGranted"] is False,
+        "Parity verification granted unexpected authority"
+    )
+
+    return result
+
+
+def check_forward_parity_bindings(packet, decision, independently_observed):
+    """Require both authenticated review and independently reconstructed pins."""
+    require(isinstance(independently_observed, dict),
+            "Forward rehearsal requires independently observed parity evidence")
+    check_forward_decision_binding(decision, packet)
+    receipt = packet["receipt"]
+    require(isinstance(receipt.get("forwardParity"), dict),
+            "Forward rehearsal requires an independently reviewed parity packet")
+    check_forward_isolation_profiles(receipt, decision)
+    check_forward_publication_policies(receipt, decision)
+    return check_forward_parity_packet(packet, independently_observed)
+
+
+
+def require_passing_rehearsal(
+        controller_mode, *, forward_decision=None,
+        independently_observed_parity=None):
     try:
+        forward = forward_decision is not None
+        require((controller_mode == "--forward-continuation") == forward,
+                "Forward rehearsal requires its own controller mode and external decision")
+        require(not forward or isinstance(independently_observed_parity, dict),
+                "Forward rehearsal requires independently observed parity evidence")
+        require(forward or independently_observed_parity is None,
+                "Forward parity requires external decision")
         packet = load_packet()
         receipt = packet["receipt"]
+
+        if forward_decision is not None:
+            check_forward_decision_binding(
+                forward_decision, packet)
+
         number = packet["reviewComment"]
         require(type(number) is int and number > 0, "Missing independent rehearsal review ID")
         review_path = f"repos/{REPO}/issues/comments/{number}"
-        check(packet, gh_json(review_path), deployment(controller_mode), Decimal(time.time_ns()).scaleb(-9))
+        check(packet, gh_json(review_path), deployment(controller_mode),
+              Decimal(time.time_ns()).scaleb(-9), forward_decision=forward_decision,
+              independently_observed_parity=independently_observed_parity)
         verify_execution(receipt)
         verify_github(receipt)
         drill_credentials = verify_ack_drill(receipt)
@@ -1315,7 +1580,14 @@ def require_passing_rehearsal(controller_mode):
                                   drill_versions=drill_credentials.values())
         # Recheck both the serving pins and the reviewer’s decision after the provider queries.
         current = deployment(controller_mode)
-        check(packet, gh_json(review_path), current, Decimal(time.time_ns()).scaleb(-9))
+        check(packet, gh_json(review_path), current,
+              Decimal(time.time_ns()).scaleb(-9), forward_decision=forward_decision,
+              independently_observed_parity=independently_observed_parity)
+
+        if forward_decision is not None:
+            check_forward_decision_binding(
+                forward_decision, packet)
+
     except HandoffError:
         raise
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
@@ -1349,7 +1621,41 @@ def read_review_export(path):
     return parse_evidence_json(read_evidence_export(path, 1024 * 1024))
 
 
-if __name__ == "__main__":
+def verify_forward_rehearsal(decision_path, observed_parity_path):
+    """Read an external decision wrapper and verify its tracked rehearsal receipt.
+
+    This verifies rehearsal evidence only. It neither authenticates a mission
+    signature nor releases the protected controller's execution guard.
+    """
+    wrapper = read_review_export(decision_path)
+    require(isinstance(wrapper, dict) and set(wrapper) == {"decision", "decisionSha256", "status"}
+            and wrapper["status"] == "READY_FOR_INDEPENDENT_DECISION_REVIEW",
+            "Expected an external forward decision review wrapper")
+    decision = wrapper["decision"]
+    require(isinstance(decision, dict)
+            and decision.get("schema") == "pbos.mb03.forward-deployment-decision.v1"
+            and decision.get("executionAuthorized") is False,
+            "External forward decision schema or authority mismatch")
+    claimed = wrapper["decisionSha256"]
+    # Match the TypeScript evidenceJson encoding used by the decision constructor.
+    encoded = json.dumps(decision, sort_keys=True, separators=(",", ":"),
+                         ensure_ascii=False, allow_nan=False).encode("utf-8")
+    require(isinstance(claimed, str) and re.fullmatch(HASH, claimed)
+            and hashlib.sha256(encoded).hexdigest() == claimed,
+            "External forward decision wrapper digest mismatch")
+    require(isinstance(decision.get("coreCommit"), str)
+            and re.fullmatch(r"[a-f0-9]{40}", decision["coreCommit"]),
+            "External forward decision requires an immutable Core commit")
+    observed = read_review_export(observed_parity_path)
+    require(isinstance(observed, dict), "Expected independently observed forward parity evidence")
+    require_passing_rehearsal("--forward-continuation", forward_decision=decision,
+                              independently_observed_parity=observed)
+    return {"status": "FORWARD_REHEARSAL_READBACK_VERIFIED", "coreCommit": decision["coreCommit"],
+            "decisionSha256": claimed, "rehearsalReceiptSha256": decision["rehearsalReceiptSha256"],
+            "missionExecutionAuthorized": False, "certificationGranted": False}
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Read-only inspection of disposable rehearsal evidence")
     commands = parser.add_subparsers(dest="operation", required=True)
     inspect = commands.add_parser("inspect-ci", help="Locate the CI run for an existing reviewed disposable draft")
@@ -1362,9 +1668,9 @@ if __name__ == "__main__":
     storage = commands.add_parser("inspect-storage", help="Compare deployed GCS mounts and journal before running a rehearsal")
     storage.add_argument("--job", required=True)
     controls = commands.add_parser("inspect-broker-credentials", help="Check the deployed staging broker credential version states without reading payloads")
-    controls.add_argument("--controller-mode", choices=("recover-plan-ready", "terminal-successor"), required=True)
+    controls.add_argument("--controller-mode", choices=("recover-plan-ready", "terminal-successor", "forward-continuation"), required=True)
     deployed = commands.add_parser("verify-deployment-exports", help="Check local Cloud Run controller and serving broker JSON exports")
-    deployed.add_argument("--controller-mode", choices=("recover-plan-ready", "terminal-successor"), required=True)
+    deployed.add_argument("--controller-mode", choices=("recover-plan-ready", "terminal-successor", "forward-continuation"), required=True)
     deployed.add_argument("--controller-job", type=Path, required=True)
     deployed.add_argument("--broker-service", type=Path, required=True)
     deployed.add_argument("--broker-revision-export", type=Path, required=True)
@@ -1384,9 +1690,21 @@ if __name__ == "__main__":
     retirement.add_argument("--attempt-nonce", required=True)
     retirement.add_argument("--execution-export", type=Path, required=True)
     retirement.add_argument("--secret-version-exports", type=Path, required=True)
-    args = parser.parse_args()
+    policies = commands.add_parser("inspect-forward-policies", help="Reconstruct forward receipt publication and CI policy pins")
+    policies.add_argument("--core-commit", required=True)
+    policies.add_argument("--attempt", required=True)
+    forward = commands.add_parser("verify-forward-rehearsal", help="Verify the reviewed forward rehearsal against live read-only provider evidence")
+    forward.add_argument("--decision", type=Path, required=True)
+    forward.add_argument("--observed-parity", type=Path, required=True)
+    args = parser.parse_args(argv)
     try:
-        if args.operation == "inspect-draft-ack":
+        if args.operation == "verify-forward-rehearsal":
+            print(json.dumps(verify_forward_rehearsal(args.decision, args.observed_parity)))
+        elif args.operation == "inspect-forward-policies":
+            print(json.dumps({"status": "FORWARD_POLICY_PINS_RECONSTRUCTED",
+                              **derive_forward_publication_policies(args.core_commit, args.attempt),
+                              "missionExecutionAuthorized": False, "certificationGranted": False}))
+        elif args.operation == "inspect-draft-ack":
             proof = inspect_draft_ack(args.execution)
             print(json.dumps({"lostAcknowledgmentProof": proof, "lostAcknowledgmentEvidenceSha256": digest(proof),
                               "independentReviewRequired": True}))
@@ -1432,3 +1750,7 @@ if __name__ == "__main__":
         parser.exit(1, f"Inspection held: {exc}\n")
     except (KeyError, ValueError, TypeError, IndexError, OSError, subprocess.SubprocessError):
         parser.exit(1, "Inspection held: missing or unreadable provider evidence\n")
+
+
+if __name__ == "__main__":
+    main()

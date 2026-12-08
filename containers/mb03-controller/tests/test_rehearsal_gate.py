@@ -288,6 +288,12 @@ class RehearsalGateTest(unittest.TestCase):
         self.assertEqual(gate.recovery_controller_args(args, custody.RecoveryCustody.controller_mode), args)
         self.assertEqual(gate.recovery_controller_args(args, custody.TerminalCustody.controller_mode),
                          [*args[:-1], "--terminal-successor"])
+        forward = [*args[:-1], "--forward-continuation"]
+        self.assertEqual(gate.recovery_controller_args(args, "--forward-continuation"), forward)
+        self.assertEqual(gate.recovery_controller_args(forward, "--forward-continuation"), forward)
+        for mode in ("--recover-plan-ready", "--terminal-successor"):
+            with self.subTest(mode=mode), self.assertRaisesRegex(gate.HandoffError, "arguments"):
+                gate.recovery_controller_args(forward, mode)
         for changed, mode in ((["wrong-default"], "--terminal-successor"), (args, "--verify-bindings")):
             with self.assertRaisesRegex(gate.HandoffError, "arguments"):
                 gate.recovery_controller_args(changed, mode)
@@ -661,6 +667,14 @@ class RehearsalGateTest(unittest.TestCase):
             self.assertEqual(deployed["controllerEntrypoint"], gate.digest({"command": ["/entry"], "args": ["controller", "--terminal-successor"]}))
             self.assertEqual(deployed["rehearsalControllerEntrypoint"],
                              gate.digest({"command": ["/entry"], "args": ["controller", "--disposable-rehearsal"]}))
+            forward = gate.deployment("--forward-continuation", read)
+            self.assertEqual(forward["controllerEntrypoint"],
+                             gate.digest({"command": ["/entry"], "args": ["controller", "--forward-continuation"]}))
+            self.assertEqual(forward["rehearsalControllerEntrypoint"], deployed["rehearsalControllerEntrypoint"])
+            with patch.dict(controller, args=["controller", "--forward-continuation"]):
+                pinned_forward = gate.deployment("--forward-continuation", read)
+                self.assertEqual(pinned_forward["controllerEntrypoint"], forward["controllerEntrypoint"])
+                self.assertNotEqual(pinned_forward["jobSpecSha256"], forward["jobSpecSha256"])
             self.assertEqual(deployed["workerImage"], pins["PBOS_PLAYBOOK_IMAGE"])
             self.assertEqual(deployed["model"], model["value"])
             self.assertEqual(deployed["upstreamVersion"], "3")

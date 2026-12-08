@@ -1,3 +1,12 @@
+import { executeForwardCandidate } from "../hosted-forward-continuation";
+import { verifyForwardCandidateDeliveryClaims } from "../../tools/mb03-verify-terminal-delivery";
+import forwardCandidate from "../../../infra/mb03/mission-001-forward-candidate.json";
+import * as forwardClaims from "../mission-forward-claim";
+import * as hostedComposition from "../hosted-playbook-codex-composition";
+import { forwardCandidateWorkerExecutor } from "../hosted-remote-worker-mission";
+import { verifyForwardCandidateWorkerLifecycle } from "../../tools/mb03-verify-terminal-delivery";
+import type { SignedForwardContinuationApproval } from "../hosted-signed-mission-approval";
+
 import { exactPlaybookCollector } from "./fixtures/exact-playbook-collector";
 import reviewed from "../../../infra/mb03/mission-001-continuation-review.json";
 import { verifySuccessorWorkerEvidence } from "../../tools/mb03-verify-terminal-delivery";
@@ -53,7 +62,7 @@ afterEach(() => {
 });
 
 function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepository.createDisposable, successor = false,
-    fixtureEdit?: string, rehearsal = false) {
+    fixtureEdit?: string, rehearsal = false, forward = false) {
     const keys = generateKeyPairSync("ed25519");
     const providerKeys = generateKeyPairSync("ed25519");
     const root = realpathSync(mkdtempSync(join(tmpdir(), "mb03-playbook-hosted-")));
@@ -61,7 +70,10 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
     const archiveRoot = join(root, "archive");
     mkdirSync(archiveRoot, { mode: 0o700 });
     const nonce = randomUUID();
-    const namespace = rehearsal ? "mb03-rehearsal-" + nonce : "mb03-hosted-staging-fixture";
+    const namespace = forward
+        ? "mb03-stage4-synthetic-20261125"
+        : rehearsal ? "mb03-rehearsal-" + nonce
+        : "mb03-hosted-staging-fixture";
     const state = openState(join(root, "state.json"), namespace);
     const runtime = new ProductionRuntimeService(state);
     const systemId = "PLAYBOOK-SYSTEM-001";
@@ -88,7 +100,7 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
         expiresAt: new Date(Date.now() + 60_000).toISOString(), nonce
     };
     function fixtureApproval<T extends typeof payload | SignedPlanReadyApproval["payload"] |
-        SignedTerminalSuccessorApproval["payload"] | SignedHostedRehearsalApproval["payload"]>(value: T, signingKey = keys.privateKey) {
+        SignedTerminalSuccessorApproval["payload"] | SignedHostedRehearsalApproval["payload"] | SignedForwardContinuationApproval["payload"]>(value: T, signingKey = keys.privateKey) {
         const canonical = JSON.stringify([
             value.schema, value.missionId, value.repository, value.commit,
             value.operatorId, value.scopeDigest, value.issuedAt, value.expiresAt, value.nonce
@@ -108,7 +120,9 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
             connectorId: "sandbox-provider", repository, domainRegistrationIds: ["playbook-staging"]
         }
     };
-    const mission = createRemotePlaybookMission(sourceSha, "reviewed-remote-worker", namespace, nonce, target);
+    const mission = createRemotePlaybookMission(sourceSha,
+        forward ? "vercel-pbos-canary-01" : "reviewed-remote-worker",
+        namespace, nonce, target);
     const identity = { teamId: successor ? d.laterBoot.teamId : "team_Fixture", projectId: successor ? d.laterBoot.projectId : "prj_Fixture", token: "sandbox-controller-secret" };
     const issued = vi.fn(async () => ({
         id: nonce, token: "scoped-model-secret", expiresAt: new Date(Date.now() + 20_000).toISOString()
@@ -1178,3 +1192,600 @@ async function verifyPublicationFixture(f: ReturnType<typeof fixture>, execute: 
     expect(f.checkpoints.commit).toHaveBeenCalledOnce();
     return workerResult;
 }
+
+
+describe("integrated forward candidate worker", () => {
+    it.each(["success", "wrong provider key", "wrong claim"])(
+        "checks the fenced forward worker: %s",
+        async scenario => {
+            const c = forwardCandidate;
+            const p = c.deployment;
+
+            const f = fixture(
+                "MB03-MISSION-001",
+                undefined, true, undefined, false, true
+            );
+
+            // Test-only substitutions. No registered credentials
+            // or live provider transport are used.
+            vi.spyOn(
+                forwardClaims,
+                "assertForwardExecutionAuthorized"
+            ).mockImplementation(() => {});
+
+            vi.spyOn(
+                forwardClaims,
+                "assertForwardCustodianKey"
+            ).mockImplementation(() => {});
+
+            if (scenario !== "wrong provider key") {
+                vi.spyOn(
+                    forwardClaims,
+                    "assertForwardProviderKey"
+                ).mockImplementation(() => {});
+            }
+
+            const policy = {
+                ...f.composition.policy,
+                image: p.workerImage,
+                teamId: p.sandboxTeam,
+                projectId: p.sandboxProject,
+                codexBinaryDigest: p.codexBinary,
+                model: p.model,
+                providerId: p.providerId,
+                authorityId: p.providerAuthorityId,
+                modelLeases: {
+                    ...f.composition.policy.modelLeases,
+                    modelOrigin: p.modelOrigin
+                }
+            };
+
+            f.vm.image = policy.image;
+
+            const provider = new VercelPlaybookProvider(
+                policy, f.api
+            );
+
+            expect(provider.isolationProfile)
+                .toBe(c.missionIsolationProfile);
+
+            const composition = {
+                ...f.composition,
+                policy,
+                adapters: {
+                    ...f.composition.adapters,
+                    trust: {
+                        ...f.composition.adapters.trust,
+                        providerId: p.providerId,
+                        authorityId: p.providerAuthorityId,
+                        isolationProfile: provider.isolationProfile
+                    }
+                }
+            };
+
+            const adapters = prepareHostedPlaybookCodexMission(
+                composition, f.api
+            );
+
+            const { input } = composition;
+
+            const runtime = new ProductionRuntimeService(f.state);
+
+            const run = runtime.begin({
+                ...input.request,
+                runId: reviewed.decision.runId,
+                mission: f.state.missionQueue(
+                    input.request.systemId
+                )[0].title,
+                objective: "forward fixture",
+                rationale: "offline integrated test",
+                disposableAttempt: {
+                    namespace: adapters.admission.disposableNamespace,
+                    attemptId: input.approval.payload.nonce,
+                    missionId: c.missionId,
+                    approvalDigest: createHash("sha256")
+                        .update(input.approval.signatureBase64)
+                        .digest("hex"),
+                    scopeDigest: input.approval.payload.scopeDigest
+                }
+            });
+
+            runtime.transition(run.runId, "QUEUED", "fixture");
+            runtime.transition(run.runId, "STARTING", "fixture");
+            runtime.transition(run.runId, "FAILED", "fixture");
+
+            f.state.saveMissionQueue(
+                f.state.missionQueue(input.request.systemId).map(
+                    q => ({
+                        ...q,
+                        status: "BLOCKED",
+                        blockedRunId: run.runId
+                    })
+                ),
+                input.request.systemId
+            );
+
+            const historical = adapters.runner.terminalSuccessorContext(
+                run.runId, input
+            );
+
+            const original = readFileSync(
+                join(f.root, "state.json")
+            );
+
+            const nonce = randomUUID();
+
+            const signed = f.fixtureApproval({
+                schema: "pbos.hosted-forward-continuation.v1" as const,
+                missionId: c.missionId,
+                repository: c.repository,
+                commit: c.originalSource,
+                operatorId: "viveca-walton",
+                scopeDigest: forwardClaims.forwardCandidateDigest,
+                issuedAt: new Date(Date.now() - 1000).toISOString(),
+                expiresAt: new Date(Date.now() + 60000).toISOString(),
+                nonce
+            });
+
+            const lease = {
+                resource: "pbos:mission:" + c.repository + ":" + c.missionId,
+                ownerId: randomUUID(),
+                fencingToken: 1n
+            };
+
+            const claim = {
+                generation: scenario === "wrong claim"
+                    ? c.spentGeneration : "123",
+                nonce,
+                decisionSha256: forwardClaims.forwardCandidateDigest
+            };
+
+            const committed = vi.fn((_bytes: Uint8Array) => {});
+
+            const createExecutor = () =>
+                forwardCandidateWorkerExecutor(
+                    input, adapters, lease,
+                    signed, committed, claim
+                );
+
+            if (scenario !== "success") {
+                expect(createExecutor).toThrow();
+                expect(f.api.create).not.toHaveBeenCalled();
+                expect(f.issued).not.toHaveBeenCalled();
+                expect(f.checkpoints.commit).not.toHaveBeenCalled();
+                return;
+            }
+
+            const start = Date.now() - 1000;
+            const result = await createExecutor()(historical);
+
+            const archive = adapters.trust.archive;
+            const digest = result.evidenceIds[0];
+
+            const worker = f.composition.adapters.trust.archive.read(
+                digest
+            ) as Parameters<typeof verifyForwardCandidateWorkerLifecycle>[0];
+
+            expect(worker.schema)
+                .toBe("pbos.mb03.hosted-forward-worker.v1");
+
+            expect(verifyForwardCandidateWorkerLifecycle(
+                worker, nonce,
+                adapters.admission.trustedPublicKeyPem,
+                adapters.trust,
+                {...input.mission, attemptId: nonce},
+                start, Date.now()
+            ).status).toBe("STOPPED_AND_REVOKED");
+
+            expect(f.api.create).toHaveBeenCalledOnce();
+            expect(f.vm.stop).toHaveBeenCalledOnce();
+            expect(f.revoked).toHaveBeenCalledOnce();
+            expect(f.checkpoints.commit).toHaveBeenCalledOnce();
+            expect(committed).toHaveBeenCalledOnce();
+
+            expect(readFileSync(
+                join(f.root, "state.json")
+            )).toEqual(original);
+        }
+    );
+});
+
+describe("integrated forward coordinator", () => {
+    it.each([
+        "success",
+        "concurrent provider reservation",
+        "base drift",
+        "deployment drift",
+        "existing draft",
+        "duplicate claim",
+        "lost claim acknowledgment",
+        "lost draft acknowledgment"
+    ])(
+        "checks full forward continuation: %s",
+        async scenario => {
+            const c = forwardCandidate;
+            const p = c.deployment;
+
+            const f = fixture(
+                "MB03-MISSION-001",
+                undefined, true, undefined, false, true
+            );
+
+            // Test-only substitutions. No registered credentials
+            // or live provider transport are used.
+            vi.spyOn(
+                forwardClaims,
+                "assertForwardExecutionAuthorized"
+            ).mockImplementation(() => {});
+
+            vi.spyOn(
+                forwardClaims,
+                "assertForwardCustodianKey"
+            ).mockImplementation(() => {});
+
+            if (scenario !== "wrong provider key") {
+                vi.spyOn(
+                    forwardClaims,
+                    "assertForwardProviderKey"
+                ).mockImplementation(() => {});
+            }
+
+            const policy = {
+                ...f.composition.policy,
+                image: p.workerImage,
+                teamId: p.sandboxTeam,
+                projectId: p.sandboxProject,
+                codexBinaryDigest: p.codexBinary,
+                model: p.model,
+                providerId: p.providerId,
+                authorityId: p.providerAuthorityId,
+                modelLeases: {
+                    ...f.composition.policy.modelLeases,
+                    modelOrigin: p.modelOrigin
+                }
+            };
+
+            f.vm.image = policy.image;
+
+            const provider = new VercelPlaybookProvider(
+                policy, f.api
+            );
+
+            expect(provider.isolationProfile)
+                .toBe(c.missionIsolationProfile);
+
+            const composition = {
+                ...f.composition,
+                policy,
+                adapters: {
+                    ...f.composition.adapters,
+                    trust: {
+                        ...f.composition.adapters.trust,
+                        providerId: p.providerId,
+                        authorityId: p.providerAuthorityId,
+                        isolationProfile: provider.isolationProfile
+                    }
+                }
+            };
+
+            const adapters = prepareHostedPlaybookCodexMission(
+                composition, f.api
+            );
+
+            const { input } = composition;
+
+            const runtime = new ProductionRuntimeService(f.state);
+
+            const run = runtime.begin({
+                ...input.request,
+                runId: reviewed.decision.runId,
+                mission: f.state.missionQueue(
+                    input.request.systemId
+                )[0].title,
+                objective: "forward fixture",
+                rationale: "offline integrated test",
+                disposableAttempt: {
+                    namespace: adapters.admission.disposableNamespace,
+                    attemptId: input.approval.payload.nonce,
+                    missionId: c.missionId,
+                    approvalDigest: createHash("sha256")
+                        .update(input.approval.signatureBase64)
+                        .digest("hex"),
+                    scopeDigest: input.approval.payload.scopeDigest
+                }
+            });
+
+            runtime.transition(run.runId, "QUEUED", "fixture");
+            runtime.transition(run.runId, "STARTING", "fixture");
+            runtime.transition(run.runId, "FAILED", "fixture");
+
+            f.state.saveMissionQueue(
+                f.state.missionQueue(input.request.systemId).map(
+                    q => ({
+                        ...q,
+                        status: "BLOCKED",
+                        blockedRunId: run.runId
+                    })
+                ),
+                input.request.systemId
+            );
+
+            const historical = adapters.runner.terminalSuccessorContext(
+                run.runId, input
+            );
+
+            const original = readFileSync(
+                join(f.root, "state.json")
+            );
+
+            const nonce = randomUUID();
+
+            const signed = f.fixtureApproval({
+                schema: "pbos.hosted-forward-continuation.v1" as const,
+                missionId: c.missionId,
+                repository: c.repository,
+                commit: c.originalSource,
+                operatorId: "viveca-walton",
+                scopeDigest: forwardClaims.forwardCandidateDigest,
+                issuedAt: new Date(Date.now() - 1000).toISOString(),
+                expiresAt: new Date(Date.now() + 60000).toISOString(),
+                nonce
+            });
+
+
+            Object.assign(composition.adapters.admission, {
+                durableStateVerified: async () => true
+            });
+
+            const d = reviewed.decision;
+            const uri = d.reservation;
+
+            const rows: Record<string, unknown> = {
+                [uri + "#" + c.originalGeneration]: {
+                    sourceSha: c.originalSource,
+                    bindingDigest: d.reservationBinding
+                },
+                [d.predecessorReservation + "#" + c.parentGeneration]: {
+                    decisionSha256: d.predecessorDecisionSha256,
+                    nonce: d.predecessorNonce,
+                    parentGeneration: c.originalGeneration
+                },
+                [uri + ".successor-2#" + c.spentGeneration]: {
+                    decisionSha256: reviewed.decisionSha256,
+                    originalGeneration: c.originalGeneration,
+                    parentGeneration: c.parentGeneration,
+                    nonce: c.spentNonce
+                }
+            };
+
+            const parents = structuredClone(rows);
+            const slot = uri + ".successor-3#123";
+
+            if (scenario === "duplicate claim") {
+                rows[slot] =
+                    forwardClaims.expectedForwardClaim(nonce);
+            }
+
+            const journal = {
+                claimMission001Forward: vi.fn(async (
+                    attempt: string
+                ) => {
+                    if (slot in rows)
+                        throw Error("SUCCESSOR_ALREADY_RESERVED");
+
+                    rows[slot] =
+                        forwardClaims.expectedForwardClaim(attempt);
+
+                    if (scenario === "lost claim acknowledgment")
+                        throw Error("fixture claim response lost");
+
+                    return "123";
+                })
+            };
+
+            const github = new GitHubAppPlaybookPrApi(
+                "fixture",
+                () => { throw Error("Unexpected GitHub network request"); }
+            );
+
+            let branch: string | undefined;
+            const head = "c".repeat(40);
+            let draftCount = 0;
+
+            vi.spyOn(github, "getBranchSha")
+                .mockImplementation(async (_, ref) => {
+                    if (ref === "main")
+                        return scenario === "base drift"
+                            ? head : c.publication.candidatePublicationBase;
+
+                    if (branch) return branch;
+                    throw Error("GITHUB_BRANCH_NOT_FOUND");
+                });
+
+            const tree = vi.spyOn(github, "assertCommitTree")
+                .mockResolvedValue(undefined);
+
+            vi.spyOn(github, "assertUnpublished")
+                .mockImplementation(async () => {
+                    if (scenario === "existing draft" || branch)
+                        throw Error("FORWARD_PUBLICATION_EXISTS");
+                });
+
+            vi.spyOn(github, "getTrackedFileBlob")
+                .mockResolvedValue(d.beforeBlob);
+
+            vi.spyOn(github, "findPullRequest")
+                .mockResolvedValue(null);
+
+            vi.spyOn(github, "assertSingleTrackedEdit")
+                .mockResolvedValue(undefined);
+
+            vi.spyOn(github, "createBranch")
+                .mockImplementation(async (_, __, from) => {
+                    branch = from;
+                });
+
+            vi.spyOn(github, "updateTrackedFile")
+                .mockImplementation(async output => {
+                    expect(output.path).toBe(c.publication.path);
+
+                    expect(createHash("sha256")
+                        .update(output.content).digest("hex"))
+                        .toBe(c.publication.contentSha256);
+
+                    branch = head;
+                    return head;
+                });
+
+            const draft = vi.spyOn(github, "createPullRequest")
+                .mockImplementation(async () => {
+                    draftCount++;
+
+                    if (scenario === "lost draft acknowledgment")
+                        throw Error("fixture draft response lost");
+
+                    return {
+                        number: 1,
+                        url: "https://github.com/sgwalton87/playbook-platform/pull/1",
+                        baseSha: c.publication.candidatePublicationBase,
+                        headSha: head
+                    };
+                });
+
+            const inspect = async () => ({
+                ...forwardClaims.expectedForwardObservation(),
+                ...(scenario === "deployment drift"
+                    ? {executionCount: c.baselineCount + 1}
+                    : {})
+            });
+
+            const readObject = (key: string) => rows[key];
+
+            if (scenario === "concurrent provider reservation") {
+                const prepare = hostedComposition.prepareHostedPlaybookCodexMission;
+                vi.spyOn(hostedComposition, "prepareHostedPlaybookCodexMission")
+                    .mockImplementation((bound, sandbox) => prepare({
+                        ...bound,
+                        policy: { ...bound.policy, dispatch: {
+                            reserve: async (binding, signal) => {
+                                const attempts = await Promise.allSettled([
+                                    bound.policy.dispatch.reserve(binding, signal),
+                                    bound.policy.dispatch.reserve(binding, signal)
+                                ]);
+                                expect(attempts.map(attempt => attempt.status))
+                                    .toEqual(["fulfilled", "rejected"]);
+                                expect((attempts[1] as PromiseRejectedResult).reason.message)
+                                    .toBe("FORWARD_PROVIDER_BINDING");
+                            }
+                        } }
+                    }, sandbox));
+            }
+
+            const execute = () => executeForwardCandidate(
+                composition, signed, nonce, github,
+                journal, inspect, readObject,
+                "pbos-mb03-playbook-codex-forwardfixture",
+                f.api
+            );
+
+            const started = Date.now() - 1000;
+
+            if (scenario === "success" || scenario === "concurrent provider reservation") {
+                const receipt = await execute();
+
+                expect(receipt.certificationGranted).toBe(false);
+
+                expect(receipt.claimReceipt.claimGeneration)
+                    .toBe("123");
+
+                expect(receipt.draft.headSha).toBe(head);
+
+                expect(verifyForwardCandidateDeliveryClaims(
+                    forwardClaims.expectedForwardObservation(),
+                    receipt.claimReceipt, nonce, "123",
+                    readObject
+                ).status).toBe(
+                    "FORWARD_CANDIDATE_CLAIMS_VERIFIED"
+                );
+
+                const worker =
+                    f.composition.adapters.trust.archive.read(
+                        receipt.workerEvidenceSha256
+                    ) as Parameters<
+                        typeof verifyForwardCandidateWorkerLifecycle
+                    >[0];
+
+                expect(receipt.checkpoint).toEqual({
+                    version: "1",
+                    fenceOwner: worker.binding.fence,
+                    fencingToken: (f.checkpoints.commit.mock.calls[0][0] as { fencingToken: bigint })
+                        .fencingToken.toString()
+                });
+
+                expect(verifyForwardCandidateWorkerLifecycle(
+                    worker, nonce,
+                    composition.adapters.admission.trustedPublicKeyPem,
+                    composition.adapters.trust,
+                    {...input.mission, attemptId: nonce},
+                    started, Date.now()
+                ).status).toBe("STOPPED_AND_REVOKED");
+
+                const {receiptSha256, ...body} = receipt;
+
+                expect(f.composition.adapters.trust.archive.read(
+                    receiptSha256
+                )).toEqual(body);
+
+                expect(tree).toHaveBeenCalledWith(
+                    c.repository, head,
+                    c.publication.expectedHeadTree
+                );
+
+                expect(f.api.create).toHaveBeenCalledOnce();
+                expect(f.vm.stop).toHaveBeenCalledOnce();
+                expect(f.revoked).toHaveBeenCalledOnce();
+                expect(f.checkpoints.commit).toHaveBeenCalledOnce();
+                expect(draft).toHaveBeenCalledOnce();
+                expect(journal.claimMission001Forward)
+                    .toHaveBeenCalledOnce();
+
+                await expect(execute()).rejects.toThrow();
+
+                expect(draftCount).toBe(1);
+
+            } else {
+                await expect(execute()).rejects.toThrow();
+
+                if (scenario === "lost draft acknowledgment") {
+                    expect(draftCount).toBe(1);
+
+                    await expect(execute()).rejects.toThrow();
+
+                    expect(draftCount).toBe(1);
+                    expect(f.api.create).toHaveBeenCalledOnce();
+                } else {
+                    expect(draft).not.toHaveBeenCalled();
+                    expect(f.api.create).not.toHaveBeenCalled();
+                }
+
+                if (scenario === "lost claim acknowledgment") {
+                    expect(rows[slot]).toEqual(
+                        forwardClaims.expectedForwardClaim(nonce)
+                    );
+
+                    await expect(execute()).rejects.toThrow();
+
+                    expect(f.api.create).not.toHaveBeenCalled();
+                }
+            }
+
+            for (const key of Object.keys(parents)) {
+                expect(rows[key]).toEqual(parents[key]);
+            }
+
+            expect(readFileSync(
+                join(f.root, "state.json")
+            )).toEqual(original);
+        }
+    );
+});
