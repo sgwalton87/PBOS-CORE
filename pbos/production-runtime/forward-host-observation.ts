@@ -462,9 +462,9 @@ export function readForwardImagePublication(zip: Buffer): {image: string; contro
     }
     assert.equal(offset, end, "FORWARD_IMAGE_ARTIFACT_DIRECTORY");
     assert.ok(members.has("mb03-readiness-pinned.yaml"), "FORWARD_IMAGE_ARTIFACT_NAME");
-    const images = members.get("mb03-readiness-pinned.yaml")!.toString("utf8").split(/\r?\n/).filter(line => /^\s*image\s*:/.test(line));
+    const images = members.get("mb03-readiness-pinned.yaml")!.toString("utf8").split(/\r?\n/).filter(line => /^\s*(?:-\s+)?image\s*:/.test(line));
     const line = one(images, "FORWARD_IMAGE_ARTIFACT_IMAGE");
-    const image = /^\s*image: (\S+)\s*$/.exec(line)?.[1];
+    const image = /^\s*(?:-\s+)?image: (\S+)\s*$/.exec(line)?.[1];
     assert.ok(image && IMAGE_RE.test(image), "FORWARD_IMAGE_ARTIFACT_IMAGE");
     const controllerManifest = members.get("mb03-controller-manifest.json");
     if (controllerManifest) resolveForwardControllerExecutionImage(image, controllerManifest);

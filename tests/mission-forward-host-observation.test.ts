@@ -1,7 +1,9 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { deflateRawSync } from "node:zlib";
 import candidate from "../infra/mb03/mission-001-forward-candidate.json";
 import fixturePins from "../pbos/production-runtime/rehearsal-fixture.json";
@@ -163,7 +165,9 @@ function networkFixture(index?: ReturnType<typeof imageIndex>) {
         provider.current.spec.template.spec.containers[0].image = index.child;
     }
     const packet = receiptFixture(deriveForwardHostDeployment(provider.job, provider.service, provider.revision));
-    const archive = index ? zipMembers([["mb03-readiness-pinned.yaml", `kind: Job\n  image: ${index.root}\n`], ["mb03-controller-manifest.json", index.raw]]) : zip(`kind: Job\n  image: ${image}\n`);
+    const publishedYaml = readFileSync("job.mb03-readiness.yaml", "utf8")
+        .replace("REPLACE_WITH_APPROVED_CONTROLLER_IMAGE_DIGEST", index?.root ?? image);
+    const archive = index ? zipMembers([["mb03-readiness-pinned.yaml", publishedYaml], ["mb03-controller-manifest.json", index.raw]]) : zip(publishedYaml);
     const reviewer = {id: 359396399, login: "PlaybookNoReply"};
     const responses: Record<string, Json> = Object.fromEntries(Object.entries(structuredClone(sources)).map(([path, value]) => ["https://api.github.com/" + path, value]));
     responses[root + "/issues/comments/1"] = {id: 1, issue_url: root + "/issues/95", user: reviewer, body: "Independently verified MB-03 rehearsal PASS " + pd(packet.receipt), updated_at: "2026-12-07T00:01:00Z"};
@@ -281,6 +285,34 @@ describe("authenticated forward host observation", () => {
         expect(resolveForwardControllerExecutionImage(rootImage, raw)).toBe(rootImage);
         expect(() => readForwardImagePublication(zipMembers([["mb03-readiness-pinned.yaml", `image: ${image}\n`], ["mb03-readiness-pinned.yaml", `image: ${image}\n`]]))).toThrow("FORWARD_IMAGE_ARTIFACT_NAME");
         expect(() => readForwardImagePublication(zipMembers([["mb03-readiness-pinned.yaml", `image: ${image}\n`], ["foreign.json", raw]]))).toThrow("FORWARD_IMAGE_ARTIFACT_NAME");
+    });
+
+    it("reads the actual readiness template rendered by the image publication script", () => {
+        const dir = mkdtempSync(join(tmpdir(), "mb03-forward-image-publication-"));
+        try {
+            const raw = readFileSync("infra/mb03/writer-readiness-controller.index.json");
+            const rootImage = image.slice(0, image.lastIndexOf("@") + 1) + "sha256:" + evidenceDigest(raw);
+            const output = join(dir, "mb03-readiness-pinned.yaml");
+            expect(execFileSync("sh", ["containers/mb03-controller/pin-readiness.sh", rootImage, output],
+                {encoding: "utf8", timeout: 10000})).toBe("MB03_PIN:READY_FOR_SEPARATE_READ_ONLY_REVIEW\n");
+            const yaml = readFileSync(output, "utf8");
+            expect(yaml).toContain("- image: " + rootImage);
+            const archive = zipMembers([["mb03-readiness-pinned.yaml", yaml], ["mb03-controller-manifest.json", raw]]);
+            expect(readForwardImagePublication(archive)).toEqual({image: rootImage, controllerManifest: raw});
+        } finally { rmSync(dir, {recursive: true, force: true}); }
+    });
+
+    it.each([
+        ["mixed duplicate declarations", `- image: ${image}\nimage: ${image}\n`],
+        ["duplicate sequence declarations", `- image: ${image}\n- image: ${image}\n`],
+        ["commented declaration", `# image: ${image}\n`],
+        ["commented sequence declaration", `# - image: ${image}\n`],
+        ["inline comment", `- image: ${image} # comment\n`],
+        ["quoted image", `- image: "${image}"\n`],
+        ["unquoted trailing text", `- image: ${image} garbage\n`],
+        ["invalid sequence marker", `-image: ${image}\n`]
+    ])("rejects an ambiguous or unsupported image line: %s", (_name, yaml) => {
+        expect(() => readForwardImageArtifact(zip(yaml))).toThrow("FORWARD_IMAGE_ARTIFACT_IMAGE");
     });
 
     it.each(["missing", "wrong-reviewer", "wrong-digest"])("rejects %s forward parity before provider state is accepted", async kind => {
