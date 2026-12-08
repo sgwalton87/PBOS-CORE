@@ -138,11 +138,19 @@ export class GcsRemoteDispatchJournal {
     }
 
     /** No workflow entrypoint until a forward decision receives separate execution approval. */
-    async claimMission001Forward(nonce: string, signal: AbortSignal): Promise<string> {
+    async claimMission001Forward(
+        nonce: string,
+        signal: AbortSignal,
+        decisionSha256?: string
+    ): Promise<string> {
         assertForwardExecutionAuthorized();
         if (this.bucket !== "pbos-genesis-staging-mb03-dispatch-journal") throw Error("SUCCESSOR_JOURNAL_BUCKET");
         const name = this.reservationName("sgwalton87/playbook-platform", "MB03-MISSION-001") + ".successor-3";
-        const response = await this.createOnly(name, expectedForwardClaim(nonce), signal);
+        const response = await this.createOnly(
+            name,
+            expectedForwardClaim(nonce, decisionSha256),
+            signal
+        );
         if (response.status !== 200) {
             await response.body?.cancel();
             throw Error(response.status === 412 ? "SUCCESSOR_ALREADY_RESERVED" : "SUCCESSOR_CLAIM_UNCONFIRMED");

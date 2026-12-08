@@ -1,3 +1,10 @@
+
+import {
+    verifyAuthenticatedForwardDecision,
+    constructForwardDeploymentDecision,
+    type ForwardDecisionInputs
+} from "./mission-forward-decision";
+
 /**
  * Engineering-only forward admission sequencing.
  * Production authority remains disabled until the final
@@ -30,6 +37,12 @@ export interface ForwardCandidateSubmission {
 export async function submitForwardCandidateOnce<T>(input: {
     nonce: string;
     ownerConfirmedNonce: string;
+    authenticatedDecision?: {
+        supplied: ReturnType<
+            typeof constructForwardDeploymentDecision
+        >;
+        observed: ForwardDecisionInputs;
+    };
     approval: SignedForwardContinuationApproval;
     registeredPublicKey: string;
     inspect: () => Promise<unknown>;
@@ -45,14 +58,41 @@ export async function submitForwardCandidateOnce<T>(input: {
     // This guard deliberately denies every live invocation.
     assertForwardExecutionAuthorized();
 
-    expectedForwardClaim(input.nonce);
+    const external = input.authenticatedDecision
+        ? structuredClone(input.authenticatedDecision)
+        : undefined;
+
+    const decisionSha256 = external
+        ? external.supplied.decisionSha256
+        : forwardCandidateDigest;
+
+    expectedForwardClaim(input.nonce, decisionSha256);
 
     assert.equal(input.nonce, input.ownerConfirmedNonce);
+
+    if (external) {
+        assert.equal(
+            external.supplied.decision.nonce,
+            input.nonce
+        );
+    }
 
     const approval = structuredClone(input.approval);
     const key = input.registeredPublicKey;
 
     function verifySignature() {
+        if (external) {
+            verifyAuthenticatedForwardDecision({
+                supplied: external.supplied,
+                observed: external.observed,
+                approval,
+                registeredPublicKey: key,
+                ownerConfirmedNonce: input.ownerConfirmedNonce,
+                now: new Date()
+            });
+            return;
+        }
+
         assertForwardCustodianKey(key);
         assert.equal(approval.payload.nonce, input.nonce);
         assert.equal(input.nonce, input.ownerConfirmedNonce);
@@ -74,7 +114,9 @@ export async function submitForwardCandidateOnce<T>(input: {
     async function inspect() {
         assert.deepEqual(
             await input.inspect(),
-            expectedForwardObservation()
+            expectedForwardObservation(
+                external?.supplied.decision.deployment
+            )
         );
     }
 
@@ -85,11 +127,12 @@ export async function submitForwardCandidateOnce<T>(input: {
 
     // One create-only reservation. Never retry an uncertain POST.
     const generation = await input.journal.claimMission001Forward(
-        input.nonce, input.signal
+        input.nonce, input.signal, decisionSha256
     );
 
     verifyForwardClaimReadback(
-        input.nonce, generation, input.readObject
+        input.nonce, generation, input.readObject,
+        decisionSha256
     );
 
     await inspect();
@@ -99,6 +142,6 @@ export async function submitForwardCandidateOnce<T>(input: {
     return input.submitOnce({
         generation,
         nonce: input.nonce,
-        decisionSha256: forwardCandidateDigest
+        decisionSha256
     }, input.signal);
 }

@@ -62,9 +62,11 @@ export function verifyForwardParentReadback(
             parentGeneration: candidate.parentGeneration, nonce: candidate.spentNonce});
 }
 
-export function expectedForwardObservation() {
+export function expectedForwardObservation(
+    deployment: typeof candidate.deployment = candidate.deployment
+) {
     return structuredClone({
-        deployment: candidate.deployment,
+        deployment,
         publication: candidate.publication,
         originalSource: candidate.originalSource,
         missionIsolationProfile: candidate.missionIsolationProfile,
