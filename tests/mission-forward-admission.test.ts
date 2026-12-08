@@ -1,4 +1,9 @@
 import {
+    constructForwardDeploymentDecision,
+    type ForwardDecisionInputs
+} from "../pbos/production-runtime/mission-forward-decision";
+
+import {
     forwardCandidateWorkerExecutor
 } from "../pbos/production-runtime/hosted-remote-worker-mission";
 
@@ -404,5 +409,198 @@ describe("protected forward worker entry", () => {
             undefined as never,
             undefined as never
         )).toThrow("FORWARD_EXECUTION_NOT_AUTHORIZED");
+    });
+});
+
+
+function externalFixture(loseClaimAck = false) {
+    const f = fixture(true, loseClaimAck);
+
+    const deployment = {
+        ...structuredClone(candidate.deployment),
+        controllerImage:
+            "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:" +
+            "a".repeat(64),
+        controllerEntrypoint: "b".repeat(64),
+        jobGeneration:
+            (BigInt(candidate.deployment.jobGeneration) + 1n)
+            .toString(),
+        jobSpecSha256: "c".repeat(64)
+    };
+
+    const observed: ForwardDecisionInputs = {
+        coreCommit: "d".repeat(40),
+        deployment,
+        observedDeployment: structuredClone(deployment),
+        executionCount: candidate.baselineCount,
+        latestExecution: candidate.latestExecution,
+        nonce,
+        rehearsalReceiptSha256: "e".repeat(64),
+        rehearsalReviewComment: 123
+    };
+
+    const supplied =
+        constructForwardDeploymentDecision(observed);
+
+    f.input.inspect.mockResolvedValue(
+        forward.expectedForwardObservation(deployment)
+    );
+
+    const input = {
+        ...f.input,
+        authenticatedDecision: {supplied, observed},
+        approval: signed(nonce, {
+            scopeDigest: supplied.decisionSha256
+        })
+    };
+
+    return {...f, input, supplied, observed};
+}
+
+describe("external decision admission integration", () => {
+
+    it("writes the authenticated digest into exactly one reservation", async () => {
+        const f = externalFixture();
+
+        const result = await submitForwardCandidateOnce(
+            f.input
+        );
+
+        expect(result).toEqual({
+            generation: "123",
+            nonce,
+            decisionSha256: f.supplied.decisionSha256
+        });
+
+        expect(
+            f.rows[uri + ".successor-3#123"]
+        ).toEqual(
+            forward.expectedForwardClaim(
+                nonce, f.supplied.decisionSha256
+            )
+        );
+
+        expect(f.posts()).toBe(1);
+        expect(f.input.submitOnce).toHaveBeenCalledOnce();
+
+        for (const key of Object.keys(f.before)) {
+            expect(f.rows[key]).toEqual(f.before[key]);
+        }
+    });
+
+    it("rejects a historical signature for an external decision", async () => {
+        const f = externalFixture();
+
+        f.input.approval = signed();
+
+        await expect(
+            submitForwardCandidateOnce(f.input)
+        ).rejects.toThrow();
+
+        expect(f.posts()).toBe(0);
+        expect(f.input.submitOnce).not.toHaveBeenCalled();
+    });
+
+    it("rejects an altered external decision before reservation", async () => {
+        const f = externalFixture();
+
+        f.supplied.decision.coreCommit = "f".repeat(40);
+
+        await expect(
+            submitForwardCandidateOnce(f.input)
+        ).rejects.toThrow();
+
+        expect(f.posts()).toBe(0);
+    });
+
+    it("rejects deployment drift before reservation", async () => {
+        const f = externalFixture();
+
+        f.input.inspect.mockResolvedValue(
+            forward.expectedForwardObservation()
+        );
+
+        await expect(
+            submitForwardCandidateOnce(f.input)
+        ).rejects.toThrow();
+
+        expect(f.posts()).toBe(0);
+    });
+
+    it("rejects deployment drift after reservation", async () => {
+        const f = externalFixture();
+
+        f.input.inspect
+            .mockResolvedValueOnce(
+                forward.expectedForwardObservation(
+                    f.observed.deployment
+                )
+            )
+            .mockResolvedValueOnce(
+                forward.expectedForwardObservation()
+            );
+
+        await expect(
+            submitForwardCandidateOnce(f.input)
+        ).rejects.toThrow();
+
+        expect(f.posts()).toBe(1);
+        expect(f.input.submitOnce).not.toHaveBeenCalled();
+    });
+
+    it("preserves the external reservation after lost acknowledgment", async () => {
+        const f = externalFixture(true);
+
+        await expect(
+            submitForwardCandidateOnce(f.input)
+        ).rejects.toThrow("fixture claim response lost");
+
+        expect(f.posts()).toBe(1);
+
+        expect(
+            f.rows[uri + ".successor-3#123"]
+        ).toEqual(
+            forward.expectedForwardClaim(
+                nonce, f.supplied.decisionSha256
+            )
+        );
+
+        await expect(
+            submitForwardCandidateOnce(f.input)
+        ).rejects.toThrow("SUCCESSOR_ALREADY_RESERVED");
+
+        expect(f.input.submitOnce).not.toHaveBeenCalled();
+    });
+
+    it("does not submit twice after a lost submission acknowledgment", async () => {
+        const f = externalFixture();
+
+        f.input.submitOnce.mockRejectedValueOnce(
+            Error("fixture submission response lost")
+        );
+
+        await expect(
+            submitForwardCandidateOnce(f.input)
+        ).rejects.toThrow("fixture submission response lost");
+
+        await expect(
+            submitForwardCandidateOnce(f.input)
+        ).rejects.toThrow("SUCCESSOR_ALREADY_RESERVED");
+
+        expect(f.input.submitOnce).toHaveBeenCalledOnce();
+    });
+
+    it("admits only one concurrent external-decision submission", async () => {
+        const f = externalFixture();
+
+        const outcomes = await Promise.allSettled([
+            submitForwardCandidateOnce(f.input),
+            submitForwardCandidateOnce(f.input)
+        ]);
+
+        expect(outcomes.map(x => x.status).sort())
+            .toEqual(["fulfilled", "rejected"]);
+
+        expect(f.input.submitOnce).toHaveBeenCalledOnce();
     });
 });
