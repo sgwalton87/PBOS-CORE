@@ -213,8 +213,16 @@ def inspect_storage_access(plan, read=read_gcloud):
         staging_bucket_metadata(bucket, read)
     evaluated_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     checks = [check_storage_permission(case, evaluated_at, read) for case in plan["checks"]]
+    # Policy Troubleshooter runs against bucket resources with a supplied object
+    # condition context. Its result is a policy diagnostic, not a provider-native
+    # effective-permission receipt for the runtime principal on the object path.
+    # A positive or negative match must not silently certify object-write access.
     return {**plan, "status": "REHEARSAL_STORAGE_IAM_INSPECTED", "evaluatedAt": evaluated_at,
-            "checks": checks, "matchesExpected": all(case["matches"] for case in checks)}
+            "checks": checks, "matchesExpected": all(case["matches"] for case in checks),
+            "inspectionScope": "BUCKET_CONTEXT_POLICY_TROUBLESHOOTER",
+            "effectiveObjectWriteVerified": False,
+            "effectiveObjectWriteProofRequired": "PROVIDER_NATIVE_RUNTIME_PRINCIPAL_RECEIPT",
+            "executionGate": "BLOCKED_PENDING_EFFECTIVE_OBJECT_WRITE_PROOF"}
 
 
 def read_object_metadata(bucket, key, *, token):
