@@ -19,6 +19,8 @@ The canonical plan contains 24 checks. Twelve non-CREATE permissions
 use the supported existing read-only JSON testIamPermissions API
 and must all pass before a session is attempted.
 
+Before initiating any CREATE session, the executable must use the runtime service account's existing object-read permission to GET the current attempt's state object metadata, confirm its exact identity and generation `1796885104160993`, and stop on drift, unavailable metadata, or identity mismatch. This is a live, read-only preflight inside the executable. The neighboring attempt's generation cannot be verified under the restricted runtime identity and still requires a separate, fresh owner-authorized preflight readback before launching the job; the executable does not claim to replace that external gate.
+
 Twelve CREATE permissions:
 Allowed indices: 1,3,7,9
 Forbidden indices: 10,12,13,17,18,20,22,23
