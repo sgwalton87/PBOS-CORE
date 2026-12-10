@@ -35,3 +35,5 @@ jobs:
           test "$code" -ne 0
           echo "$output" | grep -q 'RUNTIME_OBJECT_IAM_PROBE_BLOCKED'
           echo "$output" | grep -q '"effectiveObjectWriteVerified": false'
+          echo "$output" | grep -q '"reasonCode": "OBJECT_CREATE_TEST_UNSUPPORTED_FOR_EXACT_PATH"'
+          echo "$output" | grep -q '"stage": "PROVIDER_METHOD_PREFLIGHT"'
