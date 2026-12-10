@@ -15,7 +15,7 @@ import re
 import sys
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
-from rehearsal_storage_access import CREATE, PRINCIPAL, storage_access_plan
+from rehearsal_storage_access import CREATE, PRINCIPAL, storage_access_plan, read_object_metadata
 from runtime_object_iam_probe import runtime_identity_and_token, test_permission
 from writer_handoff import HandoffError, require
 
@@ -128,6 +128,24 @@ def cancel_path(location, bucket, object_name):
     return parsed.path + "?" + parsed.query
 
 
+def assert_state_generation_fresh(token, read_object=read_object_metadata):
+    """Check the current attempt's state generation before creating any session.
+
+    The runtime is allowed to read its own state. The neighboring attempt
+    requires a separate operator-authorized generation readback.
+    """
+    name = STATE_ROOT + "genesis-state.json"
+    try:
+        record = read_object(BUCKET, name, token=token)
+    except Exception:
+        raise ProbeBlocked("STATE_GENERATION_READ_INCONCLUSIVE") from None
+    if not isinstance(record, dict) or record.get("bucket") != BUCKET or record.get("name") != name:
+        raise ProbeBlocked("STATE_GENERATION_IDENTITY_MISMATCH")
+    if str(record.get("generation")) != STATE_GENERATION:
+        raise ProbeBlocked("STATE_GENERATION_DRIFT")
+    return True
+
+
 def run_one(case, token, request=http_request):
     headers = {"Content-Type": "application/json; charset=UTF-8",
                "X-Upload-Content-Type": "application/octet-stream",
@@ -173,7 +191,8 @@ def run_one(case, token, request=http_request):
 
 
 def evaluate(*, identity_and_token=runtime_identity_and_token,
-             request=http_request, read_check=test_permission):
+             request=http_request, read_check=test_permission,
+             state_generation_check=assert_state_generation_fresh):
     plan = storage_access_plan(ATTEMPT, NEIGHBOR)
     cases = exact_cases(plan)
     try:
@@ -199,6 +218,16 @@ def evaluate(*, identity_and_token=runtime_identity_and_token,
                              "observed": result.get("observed"), "matches": True})
     if len(read_records) != 12:
         raise ProbeBlocked("INCOMPLETE_READ_PERMISSION_MATRIX")
+    # A historical operator readback is not a fresh runtime verification.
+    # No upload session may start when the observed owned state has drifted.
+    try:
+        state_verified = state_generation_check(token)
+    except ProbeBlocked:
+        raise
+    except Exception:
+        raise ProbeBlocked("STATE_GENERATION_READ_INCONCLUSIVE") from None
+    if state_verified is not True:
+        raise ProbeBlocked("STATE_GENERATION_NOT_VERIFIED")
 
     create_records = []
     for case in cases:
