@@ -3,6 +3,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from urllib.parse import quote
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -24,7 +25,8 @@ class ResumableCreatePermissionProofTest(unittest.TestCase):
     @staticmethod
     def location(case):
         return ("https://storage.googleapis.com/upload/storage/v1/b/" + case["bucket"]
-                + "/o?uploadType=resumable&name=test&upload_id=SESSION_SECRET_DO_NOT_LOG")
+                + "/o?uploadType=resumable&name=" + quote(case["object"], safe="")
+                + "&upload_id=SESSION_SECRET_DO_NOT_LOG")
 
     def allowed_request(self, case):
         def request(method, path, **kwargs):
@@ -99,7 +101,7 @@ class ResumableCreatePermissionProofTest(unittest.TestCase):
 
     def test_session_url_must_match_gcs_host_and_bucket(self):
         valid = self.location(self.allowed)
-        self.assertIn("upload_id", probe.cancel_path(valid, self.allowed["bucket"]))
+        self.assertIn("upload_id", probe.cancel_path(valid, self.allowed["bucket"], self.allowed["object"]))
         for url in (None, "", "http://storage.googleapis.com/upload/storage/v1/b/"
                     + self.allowed["bucket"] + "/o?upload_id=abc",
                     "https://attacker.example/upload/storage/v1/b/"
@@ -107,7 +109,26 @@ class ResumableCreatePermissionProofTest(unittest.TestCase):
                     valid.replace(self.allowed["bucket"], "different-bucket"),
                     valid.replace("upload_id=", "invalid=")):
             with self.subTest(url=url), self.assertRaises(probe.ProbeBlocked):
-                probe.cancel_path(url, self.allowed["bucket"])
+                probe.cancel_path(url, self.allowed["bucket"], self.allowed["object"])
+
+    def test_session_must_match_exact_object_and_unique_upload_id(self):
+        valid = self.location(self.allowed)
+        encoded_name = quote(self.allowed["object"], safe="")
+        for url in (
+            valid.replace("name=" + encoded_name, "name=wrong-object"),
+            valid + "&name=other",
+            valid + "&upload_id=ANOTHER",
+            valid.replace("uploadType=resumable", "uploadType=media"),
+            valid.replace("upload_id=SESSION_SECRET_DO_NOT_LOG", "upload_id="),
+        ):
+            with self.subTest(url=url), self.assertRaises(probe.ProbeBlocked):
+                probe.cancel_path(url, self.allowed["bucket"], self.allowed["object"])
+
+    def test_403_with_session_location_is_not_accepted_as_denial(self):
+        with self.assertRaisesRegex(probe.ProbeBlocked,
+                                    "CREATE_CASE_10_DENIAL_WITH_SESSION_LOCATION"):
+            probe.run_one(self.denied, "runtime-fixture",
+                          lambda *a, **k: (403, self.location(self.denied)))
 
     def test_full_12_case_matrix_only_POST_and_cancel_DELETE(self):
         def request(method, path, **kwargs):
