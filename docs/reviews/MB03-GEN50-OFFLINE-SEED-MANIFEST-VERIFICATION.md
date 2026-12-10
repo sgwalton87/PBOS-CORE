@@ -43,3 +43,16 @@ The direct in-place replacement of IAM condition strings produces different **se
 **Still blocked before staging rebind:** independently accept these exact proposed job/IAM/managed-folder bytes and verified disposable state, obtain a separately scoped Executive Director decision, refresh provider generations/etags and fail closed on drift. The synthetic seed remains private on the Mac and is not staged in cloud storage.
 
 **Still blocked before dispatch:** fresh signer/custodian authorization, short-lived credentials, new nonce and fenced lease, unused journal reservation, executed-worker and three-response proof, and separate exact-attempt executive dispatch authorization. Neither preparation review nor green tests authorizes these actions. Mission 001's real forward guard remains unchanged.
+
+## Corrected six-field authority binding (supersedes five-field preview)
+
+Read-only comparison of the authenticated live Cloud Run rehearsal job, the locally verified 669-byte disposable seed, and the source-rendered private manifest found an omission in the earlier five-field preview: `PBOS_DISPOSABLE_AUTHORITY_ID` would have remained bound to the historical attempt, not the new seed. That preview must **not** be used for staging rebind.
+
+The already verified private rehearsal manifest matches the new seed's disposable authority. Exactly six differences from the current job were observed: four environment values (`PBOS_DISPOSABLE_AUTHORITY_ID`, `PBOS_REHEARSAL_STORAGE_ID`, `PBOS_STATE_NAMESPACE`, `PBOS_REHEARSAL_STATE_SHA256`) and two FUSE mount paths (`execution-state`, `evidence-state`). Controller image, service account, commands, other env values, and other volumes are unchanged.
+
+- Verified private manifest SHA-256: `8afe4782c579a52525afd5e6d9f9f35a3194abba49b402ddfd761057d095298b`.
+- Corrected candidate full job spec canonical JSON SHA-256: `58407e7e508025e75d52375a1f68fb5532f5e0061b48fbd9b49cd8ec593ce592`.
+- Corrected candidate job template canonical JSON SHA-256: `3d209f5dc0ee25578917b0f35a8b301c3d3fac79043622a0207cb3a98f826ed0`.
+- Superseded five-field full-spec hash: `005dd1e17e0645374b56a6984c46813ccbdb169a0f6848edca5c465f46d584c4`; superseded five-field template hash: `e7a4b8386f0627f34f6ad603509679f461801aedf8c1510ece9ab0743acc97a5`.
+
+The disposable authority identifier and full private manifest remain on the operator Mac and are not committed. Earlier secret-version references were used for structural verification only; separately approved fresh signer/custodian, protected credential references, Neon role, job/IAM/folder rebind, and exact-attempt execution authority are not established. Both execution flags remain false. **No Cloud Run, IAM, folder, seed, lease, journal, Genesis or production mutation occurred.**

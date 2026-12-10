@@ -60,7 +60,7 @@
     }
   },
   "jobChanges": {
-    "blocker": "exact spec cannot be approved until genuine seed, full configuration, and new digest are frozen",
+    "blocker": "Verified offline six-field private manifest only. Fresh signer/custody, Neon credential references, independent exact-plan review, and separately scoped Executive staging authorization remain required.",
     "envOnlyWhenFreshSeedApproved": [
       {
         "name": "PBOS_REHEARSAL_STORAGE_ID",
@@ -77,10 +77,16 @@
         "name": "PBOS_REHEARSAL_STATE_SHA256",
         "old": "d0d7928b73c34cc46bcbbef9c103ce2c4f724d352fe28728c9a63ab92e2b1fb3",
         "proposed": "d27b69ca1bceecc9d3885469b6e2cb7dd6681099b3d8ae845a1ed040a60d279f"
+      },
+      {
+        "name": "PBOS_DISPOSABLE_AUTHORITY_ID",
+        "old": "WITHHELD_PREVIOUS_PRIVATE_UUID",
+        "proposed": "WITHHELD_NEW_PRIVATE_UUID",
+        "blocker": "USE_VERIFIED_PRIVATE_MANIFEST; NEVER_PUBLICLY_DISCLOSE_OR_APPLY_PLACEHOLDERS"
       }
     ],
     "preserveOtherFields": true,
-    "proposedFullJobDigest": null,
+    "proposedFullJobDigest": "58407e7e508025e75d52375a1f68fb5532f5e0061b48fbd9b49cd8ec593ce592",
     "readOnlyMountPatch": [
       {
         "new": "only-dir=rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state,uid=1000,gid=1000,file-mode=0400,dir-mode=0500",
@@ -94,7 +100,10 @@
         "unchangedBucket": "pbos-genesis-staging-mb03-rehearsal",
         "volume": "evidence-state"
       }
-    ]
+    ],
+    "proposedTemplateDigest": "3d209f5dc0ee25578917b0f35a8b301c3d3fac79043622a0207cb3a98f826ed0",
+    "proposedPrivateManifestDigest": "8afe4782c579a52525afd5e6d9f9f35a3194abba49b402ddfd761057d095298b",
+    "redactedValuesRequirePrivateReview": true
   },
   "notYetCleared": [
     "independent approval and authorized staging upload of existing locally verified synthetic seed",

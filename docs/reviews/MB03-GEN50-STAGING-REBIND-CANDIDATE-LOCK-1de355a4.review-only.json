@@ -1,6 +1,7 @@
 {
   "attemptId": "1de355a4-a25a-44bd-8086-ba546b5613b0",
   "authorizationGates": [
+    "Prior five-field template invalid. Review six-field private-rendered job including new disposable seed authority; public redactions are not executable values.",
     "Independent exact-plan verification against frozen job/IAM/managed-folder hashes",
     "Separate Executive Director authorization limited to staging-only configuration and synthetic seed placement",
     "Fresh generation, IAM etag and old/new folder readback immediately before any protected compare-and-swap",
@@ -10,11 +11,18 @@
   ],
   "cloudRun": {
     "bothExecutionApprovalFlagsRemainFalse": true,
-    "candidateFullSpecSHA256": "005dd1e17e0645374b56a6984c46813ccbdb169a0f6848edca5c465f46d584c4",
-    "candidateTemplateSHA256": "e7a4b8386f0627f34f6ad603509679f461801aedf8c1510ece9ab0743acc97a5",
+    "candidateFullSpecSHA256": "58407e7e508025e75d52375a1f68fb5532f5e0061b48fbd9b49cd8ec593ce592",
+    "candidateTemplateSHA256": "3d209f5dc0ee25578917b0f35a8b301c3d3fac79043622a0207cb3a98f826ed0",
     "currentFullSpecSHA256": "0230acccc32accf4b67cf39a90d2ffe280f900535fda432ea4ea58deb4b4ba62",
     "currentTemplateSHA256": "3110744a296d318118c31c102173b2398f550506663e9f77b5a5d04588b76ff4",
     "exactFieldChanges": [
+      {
+        "kind": "env",
+        "name": "PBOS_DISPOSABLE_AUTHORITY_ID",
+        "before": "WITHHELD_PREVIOUS_PRIVATE_UUID",
+        "after": "WITHHELD_NEW_PRIVATE_UUID",
+        "privateValueWithheld": true
+      },
       {
         "after": "1de355a4-a25a-44bd-8086-ba546b5613b0",
         "before": "9397d8a8-a7d8-4274-a72b-7f7490fb2543",
@@ -54,7 +62,11 @@
     "region": "us-west1",
     "resourceVersionObserved": "AAZiJHn+eCs",
     "serviceAccount": "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com",
-    "uid": "485557e6-0c7a-4bfa-9a7c-178a996e7b38"
+    "uid": "485557e6-0c7a-4bfa-9a7c-178a996e7b38",
+    "privateVerifiedManifestSHA256": "8afe4782c579a52525afd5e6d9f9f35a3194abba49b402ddfd761057d095298b",
+    "newAuthorityMatchesSeedAndPrivateManifest": true,
+    "prior5FieldCandidateSuperseded": true,
+    "publicArtifactIsNotDeployableManifest": true
   },
   "coreSource": "cafa7f12ad00f8e8bd9bd4bf07854a8fdf6bd8f4",
   "iam": [
@@ -102,11 +114,18 @@
     "sizeBytes": 669,
     "status": "OFFLINE_VERIFIED_NOT_PROVIDER_STAGED"
   },
-  "status": "READY_FOR_EXACT_PLAN_REVIEW_ONLY__NO_EXECUTION_AUTHORITY",
+  "status": "CORRECTED_SIX_FIELD_PRIVATE_MANIFEST_MATCH__REVIEW_ONLY__NO_STAGING_AUTHORITY",
   "tests": {
     "exactHeadCIFailed": 0,
     "exactHeadCISkipped": 6,
     "exactHeadCISuccess": 3,
     "targetedPinnedSourcePassed": 150
+  },
+  "correction": {
+    "reason": "Old five-field candidate lacked PBOS_DISPOSABLE_AUTHORITY_ID rebinding",
+    "correctedFieldCount": 6,
+    "privateManifestDigest": "8afe4782c579a52525afd5e6d9f9f35a3194abba49b402ddfd761057d095298b",
+    "privateValuesNotPublished": true,
+    "credentialAndCustodyReviewPending": true
   }
 }
