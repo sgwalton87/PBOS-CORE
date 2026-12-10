@@ -20,8 +20,7 @@ access, Genesis changes or original protected job updates are necessary.
 
 ## Build, deploy and run (only after those gates are satisfied)
 From the PBOS-CORE checkout, use a staging-only isolated build context that
-contains `Dockerfile.mb03-runtime-object-iam-probe` and
-`containers/mb03-controller/*.py` (not local secrets or unrelated files).
+contains the Dockerfile and Python source, plus the three tracked nonsecret routing/synthetic fixture files explicitly copied. No original Genesis records or private local files.
 The exact reviewed image must be published to an approved staging-only
 artifact registry. Set `IMAGE` to its verified immutable digest.
 
@@ -33,7 +32,7 @@ Service account:
 
 Entrypoint:
 ```text
-python3 /probe/runtime_object_iam_probe.py
+python3 /app/containers/mb03-controller/runtime_object_iam_probe.py
  --attempt-nonce 1de355a4-a25a-44bd-8086-ba546b5613b0
  --neighbor-attempt-nonce 9397d8a8-a7d8-4274-a72b-7f7490fb2543
 ```

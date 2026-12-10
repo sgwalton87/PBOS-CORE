@@ -1,9 +1,12 @@
-# Isolated nonmission read-only IAM verification image.
-# Does not include secrets, Genesis files, or Cloud Run controller entrypoints.
+# Independent read-only verification container. No secret or Genesis-state payloads.
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
-WORKDIR /probe
-COPY containers/mb03-controller/*.py /probe/
+RUN apt-get update && apt-get install -y --no-install-recommends nodejs ca-certificates     && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY containers/mb03-controller/*.py /app/containers/mb03-controller/
+COPY pbos/genesis-state/mb03-storage-routes.cjs /app/pbos/genesis-state/mb03-storage-routes.cjs
+COPY pbos/genesis-state/mb03-storage-routes.json /app/pbos/genesis-state/mb03-storage-routes.json
+COPY pbos/production-runtime/rehearsal-fixture.json /app/pbos/production-runtime/rehearsal-fixture.json
 RUN useradd --uid 65532 --no-create-home --shell /usr/sbin/nologin probe
 USER 65532:65532
-ENTRYPOINT ["python3", "/probe/runtime_object_iam_probe.py"]
+ENTRYPOINT ["python3", "/app/containers/mb03-controller/runtime_object_iam_probe.py"]
