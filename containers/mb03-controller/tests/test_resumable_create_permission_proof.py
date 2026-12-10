@@ -145,7 +145,8 @@ class ResumableCreatePermissionProofTest(unittest.TestCase):
         receipt = probe.evaluate(identity_and_token=lambda: (probe.PRINCIPAL, "runtime-fixture"),
                                  request=request,
                                  read_check=lambda case, token: {"matches":True,
-                                                                  "observed":case["expected"]})
+                                                                  "observed":case["expected"]},
+                                 state_generation_check=lambda token: True)
         self.assertEqual(receipt["createChecksPassed"], 12)
         self.assertEqual(receipt["positiveCreate"], 4)
         self.assertEqual(receipt["negativeCreate"], 8)
@@ -159,6 +160,35 @@ class ResumableCreatePermissionProofTest(unittest.TestCase):
         self.assertEqual(sum(x[0] == "DELETE" for x in self.calls), 4)
         self.assertEqual(set(x[0] for x in self.calls), {"POST", "DELETE"})
         self.assertNotIn("runtime-fixture", json.dumps(receipt))
+
+    def test_live_state_generation_read_matches_exact_object(self):
+        name = probe.STATE_ROOT + "genesis-state.json"
+        def current(bucket, key, *, token):
+            self.assertEqual((bucket, key, token), (probe.BUCKET, name, "runtime-fixture"))
+            return {"bucket": bucket, "name": key, "generation": probe.STATE_GENERATION}
+        self.assertTrue(probe.assert_state_generation_fresh("runtime-fixture", read_object=current))
+
+    def test_stale_state_generation_blocks_before_session_start(self):
+        def stale(bucket, name, *, token):
+            return {"bucket": bucket, "name": name, "generation": "1"}
+        with self.assertRaisesRegex(probe.ProbeBlocked, "STATE_GENERATION_DRIFT"):
+            probe.evaluate(
+                identity_and_token=lambda: (probe.PRINCIPAL, "runtime-fixture"),
+                request=lambda *a, **k: self.fail("No POST or DELETE on stale generation"),
+                read_check=lambda case, token: {"matches": True, "observed": case["expected"]},
+                state_generation_check=lambda token: probe.assert_state_generation_fresh(
+                    token, read_object=stale))
+
+    def test_unavailable_state_metadata_blocks_before_session_start(self):
+        def unavailable(bucket, name, *, token):
+            raise OSError("provider unavailable")
+        with self.assertRaisesRegex(probe.ProbeBlocked, "STATE_GENERATION_READ_INCONCLUSIVE"):
+            probe.evaluate(
+                identity_and_token=lambda: (probe.PRINCIPAL, "runtime-fixture"),
+                request=lambda *a, **k: self.fail("No POST or DELETE on missing readback"),
+                read_check=lambda case, token: {"matches": True, "observed": case["expected"]},
+                state_generation_check=lambda token: probe.assert_state_generation_fresh(
+                    token, read_object=unavailable))
 
     def test_failed_noncreate_check_prevents_all_session_calls(self):
         with self.assertRaisesRegex(probe.ProbeBlocked, "READ_CASE_00_MISMATCH"):
