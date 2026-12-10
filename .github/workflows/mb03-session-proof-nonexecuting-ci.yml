@@ -1,0 +1,41 @@
+name: MB-03 Exact Session IAM Proof - NONEXECUTING CI
+
+on:
+  pull_request:
+    paths:
+      - "containers/mb03-controller/resumable_create_permission_proof.py"
+      - "containers/mb03-controller/tests/test_resumable_create_permission_proof.py"
+      - "Dockerfile.mb03-session-create-proof"
+      - ".github/workflows/mb03-session-proof-nonexecuting-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  exact-24-case-protocol-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test exact Gen50 24-case proof contract
+        run: python3 -B -m unittest discover -s containers/mb03-controller/tests -p test_resumable_create_permission_proof.py -v
+      - name: Build isolated container without cloud authority
+        run: docker build -f Dockerfile.mb03-session-create-proof -t mb03-session-proof:review .
+      - name: Ensure container is inert by default
+        shell: bash
+        run: |
+          set -euo pipefail
+          result=$(docker run --rm mb03-session-proof:review             --attempt-nonce 1de355a4-a25a-44bd-8086-ba546b5613b0             --neighbor-attempt-nonce 9397d8a8-a7d8-4274-a72b-7f7490fb2543)
+          echo "$result" | grep -q 'MB03_REVIEW_ONLY_NO_PROVIDER_CALLS'
+          echo "$result" | grep -q '"authorizedToExecute": false'
+          echo "$result" | grep -q '"noDataUploads": true'
+      - name: Refuse wrong attempt before cloud identity
+        shell: bash
+        run: |
+          set +e
+          result=$(docker run --rm mb03-session-proof:review             --attempt-nonce 9397d8a8-a7d8-4274-a72b-7f7490fb2543             --neighbor-attempt-nonce 1de355a4-a25a-44bd-8086-ba546b5613b0 --execute 2>&1)
+          status=$?
+          set -e
+          test "$status" -ne 0
+          echo "$result" | grep -q 'ATTEMPT_OR_NEIGHBOR_MISMATCH'
