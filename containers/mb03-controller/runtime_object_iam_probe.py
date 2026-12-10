@@ -18,6 +18,21 @@ from writer_handoff import HandoffError, require
 METADATA_HOST = "metadata.google.internal"
 STORAGE_HOST = "storage.googleapis.com"
 PERMISSIONS = frozenset((CREATE, DELETE, READ, BUCKET_READ))
+# Cloud Storage JSON objects.testIamPermissions returns HTTP 400 for
+# storage.objects.create on an object name, even for a project-owner caller.
+# This cannot serve as the exact-attempt effective write-proof gate.
+UNSUPPORTED_CREATE_REASON = "OBJECT_CREATE_TEST_UNSUPPORTED_FOR_EXACT_PATH"
+
+
+class ProofMethodUnsupported(HandoffError):
+    """The requested provider method cannot prove a required Gate A capability."""
+
+
+def assert_provider_method_can_prove_plan(plan):
+    """Check *before* reading runtime tokens or making any provider requests."""
+    checks = plan["checks"]
+    if any(c["permission"] == CREATE and c["object"] is not None for c in checks):
+        raise ProofMethodUnsupported(UNSUPPORTED_CREATE_REASON)
 
 
 def metadata_value(path, connect=http.client.HTTPConnection):
@@ -50,6 +65,8 @@ def test_permission(case, token, request=None):
     bucket, object_name, permission = case["bucket"], case["object"], case["permission"]
     require(permission in PERMISSIONS and isinstance(bucket, str) and bucket,
             "Unexpected permission request")
+    if object_name is not None and permission == CREATE:
+        raise ProofMethodUnsupported(UNSUPPORTED_CREATE_REASON)
     if object_name is None:
         require(permission == BUCKET_READ, "Object-less check must be bucket metadata")
         path = "/storage/v1/b/" + quote(bucket, safe="") + "/iam/testPermissions"
@@ -85,6 +102,9 @@ def test_permission(case, token, request=None):
 
 
 def execute_probe(plan, *, identity_and_token=runtime_identity_and_token, check=test_permission):
+    # No token, network call, or apparent success for a method that cannot
+    # certify the specific state/evidence/journal create rights.
+    assert_provider_method_can_prove_plan(plan)
     identity, token = identity_and_token()
     require(identity == PRINCIPAL, "Incorrect audited runtime identity")
     checks = []
@@ -110,13 +130,28 @@ def main():
         result = execute_probe(plan)
         print(json.dumps(result, sort_keys=True))
         return 0 if result["matchesExpected"] else 1
-    except (HandoffError, ValueError, TypeError, KeyError, OSError, json.JSONDecodeError):
-        # Never expose access tokens, raw HTTP responses, secrets, or stack traces.
-        print(json.dumps({"status": "RUNTIME_OBJECT_IAM_PROBE_BLOCKED",
-                          "reason": "Identity or provider verification inconclusive",
-                          "effectiveObjectWriteVerified": False,
-                          "rehearsalExecutionAuthorized": False,
-                          "missionExecutionAuthorized": False}), flush=True)
+    except ProofMethodUnsupported:
+        print(json.dumps({
+            "status": "RUNTIME_OBJECT_IAM_PROBE_BLOCKED",
+            "stage": "PROVIDER_METHOD_PREFLIGHT",
+            "reasonCode": UNSUPPORTED_CREATE_REASON,
+            "requiredAction": "SEPARATELY_REVIEWED_EXACT_SCOPE_WRITE_PROOF",
+            "effectiveObjectWriteVerified": False,
+            "rehearsalExecutionAuthorized": False,
+            "missionExecutionAuthorized": False,
+        }, sort_keys=True), flush=True)
+        return 1
+    except (HandoffError, ValueError, TypeError, KeyError, OSError):
+        # Keep a bounded public diagnostic; never print raw tokens, HTTP
+        # responses, private fixture data, or exception text.
+        print(json.dumps({
+            "status": "RUNTIME_OBJECT_IAM_PROBE_BLOCKED",
+            "stage": "RUNTIME_IDENTITY_OR_PROVIDER",
+            "reasonCode": "RUNTIME_OR_PROVIDER_INCONCLUSIVE",
+            "effectiveObjectWriteVerified": False,
+            "rehearsalExecutionAuthorized": False,
+            "missionExecutionAuthorized": False,
+        }, sort_keys=True), flush=True)
         return 1
 
 

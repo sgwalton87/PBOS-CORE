@@ -46,6 +46,31 @@ Run once and collect only the resulting structured permission matrix,
 authenticated runtime principal, immutable image digest, Cloud Run execution
 ID, and a provider log URL. **Do not publish access tokens or raw credentials.**
 
+## Correction after the authorized one-shot attempt
+
+The December 10 one-shot runtime verification execution
+pbos-mb03-runtime-iam-audit-1de355a4-prg7h exited 1 with only a
+generic BLOCKED log. That log cannot establish the precise failure
+stage. In a separate read-only reproduction, an authenticated
+project-owner request to Cloud Storage JSON objects.testIamPermissions
+returned HTTP 400 Invalid argument for storage.objects.create at the
+reviewed object paths, while read checks returned HTTP 200.
+
+The previous JSON method is not suitable to prove effective exact-path
+object-creation permissions. The program now detects the generation-50
+object-create matrix BEFORE obtaining a runtime identity token or
+making network requests. It reports the named reason code
+OBJECT_CREATE_TEST_UNSUPPORTED_FOR_EXACT_PATH, retains
+effectiveObjectWriteVerified=false, and exits with failure.
+
+The single authorized execution was consumed. Do not run it again.
+The next test must be a new separately authorized, independently
+reviewed exact-scope provider-backed write proof or a genuinely
+supported nonmutating create-permission test. A disposable prefix
+write alone cannot certify the reserved state, lock and journal paths.
+No existing permission, nonce, journal, Genesis record or signing
+requirement is relaxed.
+
 ## Decision rules
 - Each `CAN_ACCESS` claim requires an actual 200 JSON API response under the
   expected runtime identity that includes the exact requested permission.
