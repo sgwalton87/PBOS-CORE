@@ -1,0 +1,112 @@
+{
+  "attemptId": "1de355a4-a25a-44bd-8086-ba546b5613b0",
+  "authorizationGates": [
+    "Independent exact-plan verification against frozen job/IAM/managed-folder hashes",
+    "Separate Executive Director authorization limited to staging-only configuration and synthetic seed placement",
+    "Fresh generation, IAM etag and old/new folder readback immediately before any protected compare-and-swap",
+    "No old-and-new worker broad privilege overlap; preserve all other IAM, secrets and image bindings",
+    "Both execution flags false during preparation; no protected dispatch or journal reservation",
+    "Later distinct signed attempt envelope, new nonce, fenced lease, bounded worker response and explicit dispatch approval"
+  ],
+  "cloudRun": {
+    "bothExecutionApprovalFlagsRemainFalse": true,
+    "candidateFullSpecSHA256": "005dd1e17e0645374b56a6984c46813ccbdb169a0f6848edca5c465f46d584c4",
+    "candidateTemplateSHA256": "e7a4b8386f0627f34f6ad603509679f461801aedf8c1510ece9ab0743acc97a5",
+    "currentFullSpecSHA256": "0230acccc32accf4b67cf39a90d2ffe280f900535fda432ea4ea58deb4b4ba62",
+    "currentTemplateSHA256": "3110744a296d318118c31c102173b2398f550506663e9f77b5a5d04588b76ff4",
+    "exactFieldChanges": [
+      {
+        "after": "1de355a4-a25a-44bd-8086-ba546b5613b0",
+        "before": "9397d8a8-a7d8-4274-a72b-7f7490fb2543",
+        "kind": "env",
+        "name": "PBOS_REHEARSAL_STORAGE_ID"
+      },
+      {
+        "after": "mb03-rehearsal-1de355a4-a25a-44bd-8086-ba546b5613b0",
+        "before": "mb03-rehearsal-9397d8a8-a7d8-4274-a72b-7f7490fb2543",
+        "kind": "env",
+        "name": "PBOS_STATE_NAMESPACE"
+      },
+      {
+        "after": "d27b69ca1bceecc9d3885469b6e2cb7dd6681099b3d8ae845a1ed040a60d279f",
+        "before": "d0d7928b73c34cc46bcbbef9c103ce2c4f724d352fe28728c9a63ab92e2b1fb3",
+        "kind": "env",
+        "name": "PBOS_REHEARSAL_STATE_SHA256"
+      },
+      {
+        "after": "only-dir=rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state,uid=1000,gid=1000,file-mode=0400,dir-mode=0500",
+        "before": "only-dir=rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/state,uid=1000,gid=1000,file-mode=0400,dir-mode=0500",
+        "kind": "fuse",
+        "name": "execution-state"
+      },
+      {
+        "after": "only-dir=rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/evidence,uid=1000,gid=1000,file-mode=0600,dir-mode=0700",
+        "before": "only-dir=rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/evidence,uid=1000,gid=1000,file-mode=0600,dir-mode=0700",
+        "kind": "fuse",
+        "name": "evidence-state"
+      }
+    ],
+    "executionCountObserved": 22,
+    "generationObserved": 25,
+    "imageAndUnrelatedFieldsPreserved": true,
+    "job": "pbos-mb03-playbook-rehearsal",
+    "project": "pbos-genesis-staging",
+    "region": "us-west1",
+    "resourceVersionObserved": "AAZiJHn+eCs",
+    "serviceAccount": "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com",
+    "uid": "485557e6-0c7a-4bfa-9a7c-178a996e7b38"
+  },
+  "coreSource": "cafa7f12ad00f8e8bd9bd4bf07854a8fdf6bd8f4",
+  "iam": [
+    {
+      "addCount": 2,
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "candidatePolicySHA256": "172cd3a55810e4774b31325dcf30a952a9a4e3bd6805e706ee5438cff80201ff",
+      "currentPolicySHA256": "9e7893e108ac08cce6494fae6decb915ba117f67b1ffb5607d7900e88757e44b",
+      "observedETag": "CBY=",
+      "preserveUnrelated": true,
+      "removeCount": 2
+    },
+    {
+      "addCount": 1,
+      "bucket": "pbos-genesis-staging-mb03-rehearsal-journal",
+      "candidatePolicySHA256": "099a9217d7dc06b7d588935e70df8903a27dd6122c234400563c84a43018ee0f",
+      "currentPolicySHA256": "ca1ed575145669bdda555e13ff0660933f3f58fd631be4df8a331bf32f0a23c3",
+      "observedETag": "CBY=",
+      "preserveUnrelated": true,
+      "removeCount": 1
+    }
+  ],
+  "intent": "NON_EXECUTING_REVIEW_ONLY__DO_NOT_APPLY",
+  "managedFolders": {
+    "newFolderExists": false,
+    "newPrefix": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/",
+    "oldObservedEtag": "CAE=",
+    "oldPrefix": "rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/",
+    "oldWorkerViewerRole": "roles/storage.objectViewer",
+    "proposedNewRole": "roles/storage.objectViewer (managed folder only)",
+    "removeOldWorkerReaderOnlyAfterApprovedPlan": true,
+    "retainOldFolderAndObjects": true
+  },
+  "objects": {
+    "newJournal": "NOT_FOUND_404__NOT_AN_AUTHORIZATION",
+    "newSeed": "NOT_FOUND_404__NOT_AN_AUTHORIZATION"
+  },
+  "pr": "https://github.com/sgwalton87/PBOS-CORE/pull/319",
+  "reviewedEvidenceHead": "fd3af9c24e99801042c629fd78e8823dfa80e32d",
+  "schema": "pbos.mb03.generation50.staging-rebind-candidate-lock.v1",
+  "seed": {
+    "localFileMode": "0600",
+    "originalGenesisAccessedByThisCheck": false,
+    "sha256": "d27b69ca1bceecc9d3885469b6e2cb7dd6681099b3d8ae845a1ed040a60d279f",
+    "sizeBytes": 669,
+    "status": "OFFLINE_VERIFIED_NOT_PROVIDER_STAGED"
+  },
+  "status": "READY_FOR_EXACT_PLAN_REVIEW_ONLY__NO_EXECUTION_AUTHORITY",
+  "tests": {
+    "exactHeadCIFailed": 0,
+    "exactHeadCISkipped": 6,
+    "exactHeadCISuccess": 3,
+    "targetedPinnedSourcePassed": 150
+  }
+}
