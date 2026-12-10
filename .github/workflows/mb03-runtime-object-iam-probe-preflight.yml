@@ -1,0 +1,35 @@
+name: MB-03 Runtime IAM Probe — NONEXECUTING Preflight
+
+on:
+  pull_request:
+    paths:
+      - "containers/mb03-controller/runtime_object_iam_probe.py"
+      - "containers/mb03-controller/rehearsal_storage_access.py"
+      - "containers/mb03-controller/tests/test_runtime_object_iam_probe.py"
+      - "Dockerfile.mb03-runtime-object-iam-probe"
+      - ".github/workflows/mb03-runtime-object-iam-probe-preflight.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-isolated-readonly-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Python test and fail-closed cases
+        run: python3 -B -m unittest discover -s containers/mb03-controller/tests -p test_runtime_object_iam_probe.py -v
+      - name: Build dedicated probe image without cloud credentials
+        run: docker build --file Dockerfile.mb03-runtime-object-iam-probe --tag mb03-runtime-iam-probe:ci .
+      - name: Verify entrypoint is fail-closed without runtime identity
+        shell: bash
+        run: |
+          set +e
+          output=$(docker run --rm mb03-runtime-iam-probe:ci --attempt-nonce 1de355a4-a25a-44bd-8086-ba546b5613b0 --neighbor-attempt-nonce 9397d8a8-a7d8-4274-a72b-7f7490fb2543 2>&1)
+          code=$?
+          set -e
+          test "$code" -ne 0
+          echo "$output" | grep -q 'RUNTIME_OBJECT_IAM_PROBE_BLOCKED'
+          echo "$output" | grep -q '"effectiveObjectWriteVerified": false'
