@@ -72,7 +72,7 @@
     "existingServiceAccount": "PRESERVE",
     "unrelatedVolumesSecretsPolicies": "PRESERVE",
     "environmentFlags": "KEEP BOTH MISSION and REHEARSAL EXECUTION APPROVED=false until separate reviewed execution admission",
-    "exactSeedSha256": "NOT_YET_AVAILABLE — DO NOT REUSE OLD SEED",
+    "exactSeedSha256": "d27b69ca1bceecc9d3885469b6e2cb7dd6681099b3d8ae845a1ed040a60d279f",
     "exactProposedJobSpecSha256": "NOT_YET_AVAILABLE — dependent on signed seed, inspected full spec and separate review",
     "exactProposedIamPolicySha256": "NOT_YET_AVAILABLE — dependent on full provider-read policy and separate review"
   },
@@ -96,7 +96,7 @@
     "state": "SEPARATELY_SIGNED_AND_REVIEWED_MISSION_ONLY"
   },
   "blockers": [
-    "No new disposable Genesis seed or approved seed hash exists at new state object",
+    "New disposable seed generated, integrity/admission verified locally; staged GCS state is still absent and requires separate authorization",
     "No exact new rehearsal job spec has been independently reviewed and authorized for CAS rebind",
     "No new managed folder or attempt-scoped FUSE/IAM write/read grant is approved for this attempt",
     "No verified fresh signed custodian/owner decision for this attempt",
@@ -112,5 +112,16 @@
     "Fresh custodian signature and independent attempt-specific security decision plus executive dispatch authorization.",
     "One governed disposable rehearsal execution, durable seven-stage evidence, single GitHub draft and exact CI.",
     "Independent acceptance, then separate MB-03 repeatability proof and Mission 001 admission."
-  ]
+  ],
+  "localSeedEvidence": {
+    "status": "REHEARSAL_SEED_ADMISSION_VERIFIED",
+    "sourceCommit": "cafa7f12ad00f8e8bd9bd4bf07854a8fdf6bd8f4",
+    "stateSha256": "d27b69ca1bceecc9d3885469b6e2cb7dd6681099b3d8ae845a1ed040a60d279f",
+    "receiptSha256": "c62ec48813b1da47a66cd1c8ba15882c83c24a64441085b6fd5c463a4ba00b6e",
+    "seedBytes": 669,
+    "queueHead": "MB03-MISSION-001",
+    "authorizationFlags": "both false",
+    "noCloudMutation": true,
+    "privateAuthorityId": "WITHHELD"
+  }
 }
