@@ -30,6 +30,8 @@ jobs:
           output=$(docker run --rm mb03-runtime-iam-probe:ci --attempt-nonce 1de355a4-a25a-44bd-8086-ba546b5613b0 --neighbor-attempt-nonce 9397d8a8-a7d8-4274-a72b-7f7490fb2543 2>&1)
           code=$?
           set -e
+          # This runner has no cloud metadata/token; diagnostics must be bounded.
+          echo "$output" | tail -c 3000
           test "$code" -ne 0
           echo "$output" | grep -q 'RUNTIME_OBJECT_IAM_PROBE_BLOCKED'
           echo "$output" | grep -q '"effectiveObjectWriteVerified": false'
