@@ -1,0 +1,85 @@
+{
+  "approvedForMutation": false,
+  "attemptId": "1de355a4-a25a-44bd-8086-ba546b5613b0",
+  "exactCoreSource": "cafa7f12ad00f8e8bd9bd4bf07854a8fdf6bd8f4",
+  "existingJob": {
+    "args": [
+      "./node_modules/.bin/tsx",
+      "pbos/tools/mb03-protected-playbook-codex.ts",
+      "--verify-rehearsal-bindings"
+    ],
+    "command": [
+      "/usr/local/bin/mb03-stage-secrets"
+    ],
+    "generation": 25,
+    "immutableImage": "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:ce27d24d25f4e2111d6ba9e1b291ed805270fc674b9e5af5c54a7741b17c2c38",
+    "missionApprovalFlag": "false",
+    "name": "pbos-mb03-playbook-rehearsal",
+    "rehearsalApprovalFlag": "false",
+    "sourceReadbackSha256": "10003a079f1093da1949603069b4b6ee2e7fbb3336d6257c1063e2c5094c5fa4",
+    "uid": "485557e6-0c7a-4bfa-9a7c-178a996e7b38",
+    "workloadServiceAccount": "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com"
+  },
+  "nonExecutableHolds": [
+    {
+      "currentValueSha256": "ebc0c817293f819becbd81e5e3d45b127d6989f99a8fc6fbaa92e4bfea51cf5c",
+      "field": "PBOS_REHEARSAL_STATE_SHA256",
+      "newValue": null,
+      "reason": "New disposable seed does not exist; SHA must come from independently verified new seed before freeze"
+    },
+    {
+      "field": "Cloud Run resource version/etag",
+      "reason": "Obtain fresh provider version before separate approved compare-and-swap replacement",
+      "value": null
+    },
+    {
+      "field": "PBOS_DISPOSABLE_AUTHORITY_ID",
+      "reason": "Review old binding and authorize a new exact signed attempt; do not copy authority",
+      "value": null
+    },
+    {
+      "field": "attempt-specific source and mission input",
+      "reason": "Fresh signed one-file package and seed must be independently verified",
+      "value": null
+    }
+  ],
+  "notDeployable": true,
+  "proposedLiteralDeltas": [
+    {
+      "from": "only-dir=rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/state,uid=1000,gid=1000,file-mode=0400,dir-mode=0500",
+      "kind": "gcsFuseVolumeMountOption",
+      "name": "execution-state",
+      "to": "only-dir=rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state,uid=1000,gid=1000,file-mode=0400,dir-mode=0500"
+    },
+    {
+      "from": "only-dir=rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/evidence,uid=1000,gid=1000,file-mode=0600,dir-mode=0700",
+      "kind": "gcsFuseVolumeMountOption",
+      "name": "evidence-state",
+      "to": "only-dir=rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/evidence,uid=1000,gid=1000,file-mode=0600,dir-mode=0700"
+    },
+    {
+      "from": "9397d8a8-a7d8-4274-a72b-7f7490fb2543",
+      "kind": "literalEnv",
+      "name": "PBOS_REHEARSAL_STORAGE_ID",
+      "to": "1de355a4-a25a-44bd-8086-ba546b5613b0"
+    },
+    {
+      "from": "mb03-rehearsal-9397d8a8-a7d8-4274-a72b-7f7490fb2543",
+      "kind": "literalEnv",
+      "name": "PBOS_STATE_NAMESPACE",
+      "to": "mb03-rehearsal-1de355a4-a25a-44bd-8086-ba546b5613b0"
+    }
+  ],
+  "schema": "pbos.mb03.gen50-job-rebind-review-only.v1",
+  "scope": "NON-EXECUTING review artifact. This describes only four fully specified non-sensitive replacement fields. It is NOT a full validated executable job manifest. Signer, nonce, lease, seed, complete policy, security review, execution authorization and provider readback remain separate.",
+  "unchangedPins": [
+    "controller OCI digest",
+    "container command and entrypoint",
+    "workload service account",
+    "secrets and secret refs",
+    "all unrelated volumes",
+    "controller --verify-rehearsal-bindings mode",
+    "mission and rehearsal execution flags false",
+    "original Genesis"
+  ]
+}
