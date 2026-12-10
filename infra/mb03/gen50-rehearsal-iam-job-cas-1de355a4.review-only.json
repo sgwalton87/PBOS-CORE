@@ -73,10 +73,10 @@
         "proposed": "mb03-rehearsal-1de355a4-a25a-44bd-8086-ba546b5613b0"
       },
       {
-        "blocker": "REAL_NEW_DISPOSABLE_SEED_SHA_REQUIRED",
+        "blocker": "LOCALLY_VERIFIED_SEED_NOT_YET_PROVIDER_STAGED_OR_INDEPENDENTLY_APPROVED",
         "name": "PBOS_REHEARSAL_STATE_SHA256",
         "old": "d0d7928b73c34cc46bcbbef9c103ce2c4f724d352fe28728c9a63ab92e2b1fb3",
-        "proposed": null
+        "proposed": "d27b69ca1bceecc9d3885469b6e2cb7dd6681099b3d8ae845a1ed040a60d279f"
       }
     ],
     "preserveOtherFields": true,
@@ -97,7 +97,7 @@
     ]
   },
   "notYetCleared": [
-    "new real disposable state seed and hash",
+    "independent approval and authorized staging upload of existing locally verified synthetic seed",
     "exact job/IAM plan independent security acceptance",
     "executive permission for staging-only CAS rebind",
     "new worker isolation test",
@@ -127,5 +127,17 @@
   "schema": "pbos.mb03.gen50.review-only-iam-job-cas-plan.v1",
   "sourceCommit": "cafa7f12ad00f8e8bd9bd4bf07854a8fdf6bd8f4",
   "sourceOfTruth": "Live authenticated Cloud Run rehearsal spec and three authenticated Cloud Storage IAM policy readbacks",
-  "warning": "READ-ONLY PROPOSAL; DO NOT APPLY, DEPLOY, CREATE, SIGN, OR DISPATCH FROM THIS FILE"
+  "warning": "READ-ONLY PROPOSAL; DO NOT APPLY, DEPLOY, CREATE, SIGN, OR DISPATCH FROM THIS FILE",
+  "localSeedEvidence": {
+    "status": "REHEARSAL_SEED_ADMISSION_VERIFIED",
+    "sourceCommit": "cafa7f12ad00f8e8bd9bd4bf07854a8fdf6bd8f4",
+    "stateSha256": "d27b69ca1bceecc9d3885469b6e2cb7dd6681099b3d8ae845a1ed040a60d279f",
+    "receiptSha256": "c62ec48813b1da47a66cd1c8ba15882c83c24a64441085b6fd5c463a4ba00b6e",
+    "bytes": 669,
+    "namespace": "mb03-rehearsal-1de355a4-a25a-44bd-8086-ba546b5613b0",
+    "queueHead": "MB03-MISSION-001",
+    "bothExecutionFlagsFalse": true,
+    "privateStateAndReceipt": "STORED_ON_OPERATOR_MAC_NOT_IN_GITHUB_OR_GCS",
+    "privateAuthorityId": "WITHHELD_FROM_PUBLIC_REVIEW_FILE"
+  }
 }
