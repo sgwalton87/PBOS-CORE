@@ -1,0 +1,131 @@
+{
+  "attemptId": "1de355a4-a25a-44bd-8086-ba546b5613b0",
+  "controller": {
+    "executionApproved": false,
+    "generation": 50,
+    "image": "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:ce27d24d25f4e2111d6ba9e1b291ed805270fc674b9e5af5c54a7741b17c2c38",
+    "name": "pbos-mb03-playbook-codex"
+  },
+  "iamChanges": {
+    "journalBucket": {
+      "name": "pbos-genesis-staging-mb03-rehearsal-journal",
+      "patch": {
+        "action": "REPLACE_ONLY_APPROVED_WORKER_BINDING_AFTER_FRESH_ETAG_READBACK",
+        "member": "serviceAccount:pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com",
+        "previousCondition": "resource.type == 'storage.googleapis.com/Object' && (resource.name == 'projects/_/buckets/pbos-genesis-staging-mb03-rehearsal-journal/objects/pbos-dispatch/rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543')",
+        "proposedCondition": "resource.type == 'storage.googleapis.com/Object' && (resource.name == 'projects/_/buckets/pbos-genesis-staging-mb03-rehearsal-journal/objects/pbos-dispatch/rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0')",
+        "resource": "pbos-genesis-staging-mb03-rehearsal-journal",
+        "role": "projects/pbos-genesis-staging/roles/pbosMb03RehearsalObjectCreator"
+      },
+      "preserveMetadataReaderAndOtherBindings": true,
+      "readbackEtag": "CBY="
+    },
+    "newManagedFolder": {
+      "blocker": "REQUIRES_OWNER_AND_INDEPENDENT_SECURITY_APPROVAL",
+      "exists": false,
+      "member": "serviceAccount:pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com",
+      "name": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/",
+      "proposedGrant": "roles/storage.objectViewer",
+      "scope": "NEW_ATTEMPT_FOLDER_ONLY"
+    },
+    "oldManagedFolder": {
+      "name": "rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/",
+      "observedEtag": "CAE=",
+      "proposedAction": "REMOVE_OLD_WORKER_VIEWER_ONLY_AFTER_INDEPENDENT_REVIEW; RETAIN_FOLDER_AND_OBJECTS",
+      "readRole": "roles/storage.objectViewer",
+      "workerHasRead": true
+    },
+    "rehearsalBucket": {
+      "name": "pbos-genesis-staging-mb03-rehearsal",
+      "patches": [
+        {
+          "action": "REPLACE_ONLY_APPROVED_WORKER_BINDING_AFTER_FRESH_ETAG_READBACK",
+          "member": "serviceAccount:pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com",
+          "previousCondition": "resource.type == 'storage.googleapis.com/Object' && (resource.name.startsWith('projects/_/buckets/pbos-genesis-staging-mb03-rehearsal/objects/rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/evidence/'))",
+          "proposedCondition": "resource.type == 'storage.googleapis.com/Object' && (resource.name.startsWith('projects/_/buckets/pbos-genesis-staging-mb03-rehearsal/objects/rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/evidence/'))",
+          "resource": "pbos-genesis-staging-mb03-rehearsal",
+          "role": "projects/pbos-genesis-staging/roles/pbosMb03RehearsalObjectCreator"
+        },
+        {
+          "action": "REPLACE_ONLY_APPROVED_WORKER_BINDING_AFTER_FRESH_ETAG_READBACK",
+          "member": "serviceAccount:pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com",
+          "previousCondition": "resource.type == 'storage.googleapis.com/Object' && (resource.name == 'projects/_/buckets/pbos-genesis-staging-mb03-rehearsal/objects/rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/state/genesis-state.json' || resource.name == 'projects/_/buckets/pbos-genesis-staging-mb03-rehearsal/objects/rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/state/genesis-state.json.lock')",
+          "proposedCondition": "resource.type == 'storage.googleapis.com/Object' && (resource.name == 'projects/_/buckets/pbos-genesis-staging-mb03-rehearsal/objects/rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state/genesis-state.json' || resource.name == 'projects/_/buckets/pbos-genesis-staging-mb03-rehearsal/objects/rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state/genesis-state.json.lock')",
+          "resource": "pbos-genesis-staging-mb03-rehearsal",
+          "role": "projects/pbos-genesis-staging/roles/pbosMb03RehearsalStateWriter"
+        }
+      ],
+      "readbackEtag": "CBY=",
+      "retainAllOtherPrincipalsAndBindings": true
+    }
+  },
+  "jobChanges": {
+    "blocker": "exact spec cannot be approved until genuine seed, full configuration, and new digest are frozen",
+    "envOnlyWhenFreshSeedApproved": [
+      {
+        "name": "PBOS_REHEARSAL_STORAGE_ID",
+        "old": "9397d8a8-a7d8-4274-a72b-7f7490fb2543",
+        "proposed": "1de355a4-a25a-44bd-8086-ba546b5613b0"
+      },
+      {
+        "name": "PBOS_STATE_NAMESPACE",
+        "old": "mb03-rehearsal-9397d8a8-a7d8-4274-a72b-7f7490fb2543",
+        "proposed": "mb03-rehearsal-1de355a4-a25a-44bd-8086-ba546b5613b0"
+      },
+      {
+        "blocker": "REAL_NEW_DISPOSABLE_SEED_SHA_REQUIRED",
+        "name": "PBOS_REHEARSAL_STATE_SHA256",
+        "old": "d0d7928b73c34cc46bcbbef9c103ce2c4f724d352fe28728c9a63ab92e2b1fb3",
+        "proposed": null
+      }
+    ],
+    "preserveOtherFields": true,
+    "proposedFullJobDigest": null,
+    "readOnlyMountPatch": [
+      {
+        "new": "only-dir=rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state,uid=1000,gid=1000,file-mode=0400,dir-mode=0500",
+        "old": "only-dir=rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/state,uid=1000,gid=1000,file-mode=0400,dir-mode=0500",
+        "unchangedBucket": "pbos-genesis-staging-mb03-rehearsal",
+        "volume": "execution-state"
+      },
+      {
+        "new": "only-dir=rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/evidence,uid=1000,gid=1000,file-mode=0600,dir-mode=0700",
+        "old": "only-dir=rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/evidence,uid=1000,gid=1000,file-mode=0600,dir-mode=0700",
+        "unchangedBucket": "pbos-genesis-staging-mb03-rehearsal",
+        "volume": "evidence-state"
+      }
+    ]
+  },
+  "notYetCleared": [
+    "new real disposable state seed and hash",
+    "exact job/IAM plan independent security acceptance",
+    "executive permission for staging-only CAS rebind",
+    "new worker isolation test",
+    "fresh signer/custodian/owner nonce and short-lived authority",
+    "lease and journal one-shot claim",
+    "executed worker and model response receipt",
+    "exact one draft PR, CI, seven stages, shutdown, independent acceptance"
+  ],
+  "operationalSafety": {
+    "applyRequiresFreshIAM_EtagsAndJobGeneration": true,
+    "avoidOverlapOfOldAndNewReadGrants": true,
+    "doNotChangeModeOrApprovalFlagsOnRebind": true,
+    "noHistoricalEvidenceOrGenesisMutation": true,
+    "noUnreviewedSecretOrKeyAccess": true,
+    "requireRevocationPropagationAndNegativeTests": true,
+    "stopOnUnexpectedIAMDriftOrAmbiguousWrite": true
+  },
+  "rehearsal": {
+    "existingMode": "--verify-rehearsal-bindings",
+    "name": "pbos-mb03-playbook-rehearsal",
+    "observedExecutions": 22,
+    "observedGeneration": 25,
+    "observedUid": "485557e6-0c7a-4bfa-9a7c-178a996e7b38",
+    "retainBothExecutionApprovalFlagsFalse": true,
+    "serviceAccount": "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com"
+  },
+  "schema": "pbos.mb03.gen50.review-only-iam-job-cas-plan.v1",
+  "sourceCommit": "cafa7f12ad00f8e8bd9bd4bf07854a8fdf6bd8f4",
+  "sourceOfTruth": "Live authenticated Cloud Run rehearsal spec and three authenticated Cloud Storage IAM policy readbacks",
+  "warning": "READ-ONLY PROPOSAL; DO NOT APPLY, DEPLOY, CREATE, SIGN, OR DISPATCH FROM THIS FILE"
+}
