@@ -13,7 +13,7 @@ import http.client
 import json
 import re
 import sys
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from rehearsal_storage_access import CREATE, PRINCIPAL, storage_access_plan
 from runtime_object_iam_probe import runtime_identity_and_token, test_permission
@@ -108,18 +108,23 @@ def initiation_path(case):
                          "ifGenerationMatch": case["ifGenerationMatch"]}))
 
 
-def cancel_path(location, bucket):
+def cancel_path(location, bucket, object_name):
     # Location is a *bearer capability*. Never log, persist or return it.
     if not isinstance(location, str) or len(location) > 4096:
         raise ProbeBlocked("SESSION_LOCATION_MISSING_OR_INVALID")
     parsed = urlsplit(location)
     prefix = "/upload/storage/v1/b/" + quote(bucket, safe="") + "/o"
+    try:
+        query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
+    except ValueError:
+        raise ProbeBlocked("SESSION_LOCATION_QUERY_INVALID") from None
     if not (parsed.scheme == "https" and parsed.hostname == CLOUD_HOST
             and parsed.port in (None, 443) and parsed.path == prefix
-            and re.search(r"(?:^|&)upload_id=", parsed.query)
-            and not parsed.username and not parsed.password
-            and not parsed.fragment):
-        raise ProbeBlocked("SESSION_LOCATION_NOT_EXACT_STORAGE_HOST")
+            and not parsed.username and not parsed.password and not parsed.fragment
+            and query.get("uploadType") == ["resumable"]
+            and query.get("name") == [object_name]
+            and len(query.get("upload_id", [])) == 1 and bool(query["upload_id"][0])):
+        raise ProbeBlocked("SESSION_LOCATION_NOT_EXACT_STORAGE_OBJECT")
     return parsed.path + "?" + parsed.query
 
 
@@ -134,6 +139,9 @@ def run_one(case, token, request=http_request):
         raise ProbeBlocked("CREATE_CASE_%02d_INIT_TRANSPORT_INCONCLUSIVE" %
                            case["caseIndex"]) from None
     if status == 403:
+        if location:
+            raise ProbeBlocked("CREATE_CASE_%02d_DENIAL_WITH_SESSION_LOCATION" %
+                               case["caseIndex"])
         if case["expected"] == "CANNOT_ACCESS":
             return {"caseIndex": case["caseIndex"],
                     "observed": "DENIED_403", "matches": True, "sessionStarted": False}
@@ -144,7 +152,7 @@ def run_one(case, token, request=http_request):
     # Immediately cancel every accepted session, *including* unexpected grants.
     # There is no code path that performs a data upload.
     try:
-        path = cancel_path(location, case["bucket"])
+        path = cancel_path(location, case["bucket"], case["object"])
     except ProbeBlocked:
         raise ProbeBlocked("CREATE_CASE_%02d_MISSING_VALID_SESSION_LOCATION" %
                            case["caseIndex"]) from None
