@@ -220,6 +220,10 @@ class RehearsalStorageAccessTest(unittest.TestCase):
         result = access.inspect_storage_access(self.plan, reader)
         self.assertEqual(result["status"], "REHEARSAL_STORAGE_IAM_INSPECTED")
         self.assertTrue(result["matchesExpected"])
+        self.assertEqual(result["inspectionScope"], "BUCKET_CONTEXT_POLICY_TROUBLESHOOTER")
+        self.assertFalse(result["effectiveObjectWriteVerified"])
+        self.assertEqual(result["effectiveObjectWriteProofRequired"], "PROVIDER_NATIVE_RUNTIME_PRINCIPAL_RECEIPT")
+        self.assertEqual(result["executionGate"], "BLOCKED_PENDING_EFFECTIVE_OBJECT_WRITE_PROOF")
         self.assertFalse(result["rehearsalExecutionAuthorized"])
         self.assertFalse(result["missionExecutionAuthorized"])
         self.assertEqual(result["checks"], [{**case, "observed": case["expected"], "matches": True}
