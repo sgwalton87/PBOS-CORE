@@ -109,6 +109,12 @@ def validate(packet, now):
         else:
             require(match == (before if i == 2 else "0"), f"MEDIA_{i}_MATCH")
         correlate(row)
+        if i:
+            require(evidence_time(rows[i-1]["time"]) <= evidence_time(row["time"]), "MEDIA_SEQUENCE_TIME")
+        if 1 <= i <= 3:
+            require(before == rows[i-1]["after"], "MEDIA_SEQUENCE_GENERATION")
+        if i == 3:
+            require(match == rows[0]["after"], "MEDIA_SEQUENCE_STALE")
 
 
 def check_artifact(packet, body, now):
