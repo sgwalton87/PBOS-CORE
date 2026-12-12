@@ -136,7 +136,7 @@ CREATE TABLE mb03_a1.evidence (
     submitted timestamptz NOT NULL DEFAULT clock_timestamp(),
     claim uuid UNIQUE,
     sending_at timestamptz CHECK (sending_at IS NULL OR (claim IS NOT NULL AND sending_at >= submitted)),
-    receipt text CHECK (claim IS NOT NULL AND octet_length(receipt) BETWEEN 1 AND 4096)
+    receipt text CHECK (receipt IS NULL OR (claim IS NOT NULL AND sending_at IS NOT NULL AND octet_length(receipt) BETWEEN 1 AND 4096))
 );
 REVOKE ALL ON TABLE mb03_a1.evidence FROM PUBLIC;
 

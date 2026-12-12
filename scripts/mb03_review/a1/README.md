@@ -40,3 +40,7 @@ No second publication follows an ambiguous response. On failure preserve the spe
 ## Remaining release work
 
 The adapters need production-quality authenticated hosts for approved inputs, non-retrying transport, observer reads, revocation, credential issuance, private retention and validator signing. Confirm the observer and publisher are ready before spending a reservation. Verify all 24 authorization boundaries including state and lock access. The synchronous state writer still requires independently enforced authorization at the provider. This code cannot establish effective IAM. Retain the publication hold, empty trust registry and disabled execution flags until the relevant separate decisions.
+
+## Integration checks
+
+The provider-review workflow creates a disposable Unix-socket PostgreSQL cluster, installs the locked test client under fixture and runs integration.cjs in five fresh databases. Two restricted controller connections race for one entry. A separate restricted publisher connection receives the signed synthetic return. The launcher, provider reads, authorization decisions, credentials and storage response are simulated. The fixture signs only with ephemeral test keys in its own process. The success path verifies a single matching receipt. Losing the response or receiving a mismatched digest must produce no receipt and no second POST. Withdrawal during token retrieval and a stale fence must each prevent the POST. A stale owner cannot report a successful lease release. This suite exercises no live permissions.

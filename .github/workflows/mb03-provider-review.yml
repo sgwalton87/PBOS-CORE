@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - scripts/mb03_review/**
+      - pbos/production-runtime/mission001-*.ts
+      - pbos/tools/mb03-protected-playbook-codex.ts
       - pbos/master-builder/storage-handoff.ts
       - pbos/master-builder/mb03-storage-trust.json
       - pbos/master-builder/tests/storage-handoff.test.ts
@@ -24,6 +26,11 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -B -m unittest discover -s scripts/mb03_review -v
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm ci --prefix scripts/mb03_review/a1/fixture --ignore-scripts --no-audit --no-fund
       - name: Exercise one-use claims on disposable PostgreSQL
         shell: bash
         run: |
@@ -35,3 +42,7 @@ jobs:
           pg_ctl -w start -o "-k $PGHOST -c listen_addresses=''"
           trap 'pg_ctl -w stop' EXIT
           psql -X -v ON_ERROR_STOP=1 -f scripts/mb03_review/storage-slots.sql -f scripts/mb03_review/test_slots.sql
+          export NODE_PATH="$PWD/scripts/mb03_review/a1/fixture/node_modules"
+          for scenario in success lost-response revoke-during-token stale-fence wrong-digest; do
+            node --import tsx scripts/mb03_review/a1/integration.cjs "$scenario"
+          done
