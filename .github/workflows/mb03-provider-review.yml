@@ -1,0 +1,21 @@
+name: MB03 offline storage evidence review
+on:
+  pull_request:
+    paths:
+      - scripts/mb03_review/**
+      - containers/mb03-controller/rehearsal_storage_access.py
+      - containers/mb03-controller/resumable_create_permission_proof.py
+      - containers/mb03-controller/rehearsal_gate.py
+      - pbos/genesis-state/mb03-storage-routes.*
+      - .github/workflows/mb03-provider-review.yml
+permissions:
+  contents: read
+jobs:
+  synthetic-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s scripts/mb03_review -v
