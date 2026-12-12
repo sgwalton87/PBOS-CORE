@@ -38,7 +38,7 @@ import { probeVercelWorkerBoot, rehearsalWorker, VercelPlaybookProvider } from "
 import { PLAYBOOK_REMOTE_REPOSITORY } from "../master-builder/playbook-remote-mission";
 import { GcsRemoteDispatchJournal } from "../master-builder/remote-dispatch-journal";
 import { HttpsModelLeaseIssuer } from "../master-builder/remote-model-credential";
-import { requireStorageTrust, storageAdmission, type StorageAdmission } from "../master-builder/storage-handoff";
+import { requireStorageTrust } from "../master-builder/storage-handoff";
 import { GcsHostedEvidence } from "../master-builder/gcs-hosted-evidence";
 import { rehearsalDraftAckDrill } from "../production-runtime/rehearsal-draft-ack-drill";
 import { GitHubAppPlaybookPrApi } from "../production-runtime/github-app-playbook-pr-api";
@@ -344,9 +344,9 @@ function sanitizedFailure(error: unknown): string {
         .slice(0, 500);
 }
 
-function hostedEvidence(directory: string | undefined, admission?: StorageAdmission) {
+function hostedEvidence(directory: string | undefined) {
     if (directory !== "/var/lib/pbos-evidence") throw new Error("Unexpected evidence mount.");
-    return new GcsHostedEvidence(directory, googleAccessToken, fetch, admission);
+    return new GcsHostedEvidence(directory, googleAccessToken, fetch);
 }
 
 async function verifyProbeIdentity(env: NodeJS.ProcessEnv, readinessJob = false) {
@@ -563,7 +563,9 @@ export async function runProtectedMb03PlaybookCodex(
     if (!await verifyHost()) {
         throw new Error("Protected Cloud Run worker identity is not attested.");
     }
-    const dispatchJournal = new GcsRemoteDispatchJournal(config.PBOS_DISPATCH_JOURNAL_BUCKET, googleAccessToken);
+    let a1: Awaited<ReturnType<typeof enterMission001>> | undefined;
+    const dispatchJournal = new GcsRemoteDispatchJournal(config.PBOS_DISPATCH_JOURNAL_BUCKET, googleAccessToken, fetch,
+        mode === "disposable-rehearsal" ? async () => !!a1 && await a1.workerCurrent() : undefined);
     await dispatchJournal.verifyProtection(AbortSignal.timeout(5000));
     if (mode === "disposable-rehearsal") requireStorageTrust();
     const operatorPublicKey = readPublicKeyForReadiness(
@@ -691,9 +693,9 @@ export async function runProtectedMb03PlaybookCodex(
             providerPublicKeySha256: config.PBOS_PROVIDER_PUBLIC_KEY_SHA256
         };
     }
-    let a1: Awaited<ReturnType<typeof enterMission001>> | undefined;
     if (mode === "disposable-rehearsal") {
-        if (!rehearsal || !packageSha || !mission || !isRehearsalFile(mission)) throw Error("A1_SCOPE");
+        if (!rehearsal || !packageSha || !mission || !isRehearsalFile(mission) ||
+            !ackDrill || rehearsalWriter?.writerBotId !== 365019426) throw Error("A1_SCOPE");
         assertRehearsalQueueAdmission(state, config.PBOS_STATE_NAMESPACE, rehearsal.nonce);
         const durable = new NeonDisposableGenesisState(readOnlyDb, config.PBOS_STATE_NAMESPACE);
         if (!await durable.matchesBinding(config.PBOS_EXPECTED_STATE_SET_SHA256, config.PBOS_DISPOSABLE_AUTHORITY_ID))
@@ -751,16 +753,17 @@ export async function runProtectedMb03PlaybookCodex(
         signer: providerSigningKey,
         playbook: mission!.target,
         dispatch: dispatchJournal,
+        ...(a1 && { rehearsalCurrent: a1.workerCurrent }),
         modelLeases: new HttpsModelLeaseIssuer(config.PBOS_MODEL_ADMIN_ORIGIN, config.PBOS_MODEL_ORIGIN,
             async () => config.PBOS_MODEL_ADMIN_CREDENTIAL)
     };
+    const archive = hostedEvidence(config.PBOS_EVIDENCE_DIRECTORY);
     const trust = {
         authorityId: policy.authorityId,
         providerId: policy.providerId,
         publicKey: createPublicKey(providerPublicKey),
         isolationProfile: new VercelPlaybookProvider(policy).isolationProfile,
-        archive: hostedEvidence(config.PBOS_EVIDENCE_DIRECTORY, rehearsal
-            ? storageAdmission(db, rehearsal.nonce, rehearsal.executionName, a1?.current) : undefined),
+        archive: a1 ? {preserve:a1.preserve, readBytes:archive.readBytes.bind(archive)} : archive,
         timeoutMs: 60_000
     };
     const worker = {

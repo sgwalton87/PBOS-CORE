@@ -8,7 +8,8 @@ type AccessToken = (signal: AbortSignal) => Promise<string>;
 
 /** Requires bucket metadata read and create-only object access on the independent journal. */
 export class GcsRemoteDispatchJournal {
-    constructor(private readonly bucket: string, private readonly token: AccessToken, private readonly http = fetch) {
+    constructor(private readonly bucket: string, private readonly token: AccessToken, private readonly http = fetch,
+        private readonly rehearsalCurrent?: () => Promise<boolean>) {
         if (!/^[a-z0-9][a-z0-9-]{8,61}[a-z0-9]$/.test(bucket)) throw new Error("A dedicated dispatch journal bucket is required.");
     }
 
@@ -197,6 +198,9 @@ export class GcsRemoteDispatchJournal {
         const endpoint = new URL(`https://storage.googleapis.com/upload/storage/v1/b/${this.bucket}/o`);
         endpoint.search = new URLSearchParams({ uploadType: "media", name, ifGenerationMatch: "0" }).toString();
         const token = await this.verifiedAccessToken(signal);
+        if (this.bucket === storagePolicy.rehearsalJournalBucket && this.rehearsalCurrent &&
+            !await this.rehearsalCurrent()) throw Error("REHEARSAL_JOURNAL_REVOKED");
+        signal.throwIfAborted();
         return this.http(endpoint, { method: "POST", redirect: "error", signal,
             headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
             body: evidenceJson(data) });

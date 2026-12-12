@@ -148,6 +148,7 @@ export interface VercelCanaryPolicy {
     readonly modelLeases: Pick<HttpsModelLeaseIssuer, "modelOrigin" | "issue" | "revoke">;
     readonly playbook?: PlaybookRemoteTarget;
     readonly scriptedAckDrill?: boolean;
+    readonly rehearsalCurrent?: () => Promise<boolean>;
 }
 export interface VercelPlaybookPolicy extends VercelCanaryPolicy {
     readonly playbook: PlaybookRemoteTarget;
@@ -637,6 +638,12 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
             path: assertPlaybookRemoteTarget(target).path, before: target.before, after: target.after } : CANARY_TARGET;
     }
 
+    private async checkRehearsal(signal: AbortSignal) {
+        if (this.policy.rehearsalCurrent && !await this.policy.rehearsalCurrent())
+            throw Error("Rehearsal authority lost.");
+        signal.throwIfAborted();
+    }
+
     private async credentials() {
         const identity = await this.policy.credentials();
         if (identity.teamId !== this.policy.teamId || identity.projectId !== this.policy.projectId ||
@@ -682,6 +689,7 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
         if (attempt.disposed) throw new Error("Vercel sandbox disposed before dispatch reservation.");
         await this.policy.dispatch.reserve(binding, signal);
         signal.throwIfAborted();
+        if (this.policy.rehearsalCurrent) await this.checkRehearsal(signal);
         // The SDK measures timeout from provider start, after the create request.
         // Leave the broker's existing margin for that transit, then check actual expiry.
         const timeout = deadline - Date.now() - MODEL_LEASE_DEADLINE_MARGIN_MS;
@@ -703,8 +711,10 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
         else if (expiresAt <= Date.now()) findings.push("EXPIRED");
         else if (expiresAt > deadline) findings.push("EXPIRY_AFTER_DEADLINE");
         if (findings.length) throw new Error("Sandbox provisioning rejected: " + findings.join(","));
+        if (this.policy.rehearsalCurrent) await this.checkRehearsal(signal);
         await this.bootstrap(vm, binding.mission.sourceSha, signal);
         signal.throwIfAborted();
+        if (this.policy.rehearsalCurrent) await this.checkRehearsal(signal);
         if (attempt.disposed) throw new Error("Vercel sandbox disposed before credential issuance.");
         // The broker's scope is the original signed binding. Its lease will not outlive the sandbox.
         attempt.model = this.policy.modelLeases.issue(binding, signal);
@@ -713,6 +723,7 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
             throw new Error("The scoped model credential outlives the Vercel session.");
         }
         signal.throwIfAborted();
+        if (this.policy.rehearsalCurrent) await this.checkRehearsal(signal);
         if (attempt.disposed) throw new Error("Vercel sandbox disposed before network policy update.");
         const modelHost = new URL(this.policy.modelLeases.modelOrigin).hostname;
         await vm.updateNetworkPolicy({ allow: { [modelHost]: [
@@ -739,6 +750,7 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
         const vm = attempt.sandbox;
         const lease = await attempt.model;
         signal.throwIfAborted();
+        if (this.policy.rehearsalCurrent) await this.checkRehearsal(signal);
         if (attempt.executing || attempt.disposed) throw new Error("Vercel Sandbox dispatch is already used.");
         attempt.executing = true;
         const time = () => Math.min(Date.parse(binding.deadline), Date.parse(lease.expiresAt), vm.expiresAt?.getTime() ?? 0) - Date.now();

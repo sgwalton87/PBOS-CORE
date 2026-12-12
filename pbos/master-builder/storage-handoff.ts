@@ -153,3 +153,18 @@ export function storageAdmission(db: NeonLeaseSql, attempt: string, execution: s
         current: binding => checkSlot(binding, false)
     };
 }
+
+/** A1 uses separate signing domains. An old media packet or review cannot
+ * authorize an A1 operation. Trust roots still come only from the release. */
+export function verifyA1Signature(role: Role, payload: RecordData, signature: unknown, at: number) {
+    requireStorageTrust();
+    const now = Date.now();
+    const key = root(role, at, now);
+    const publicKey = createPublicKey({format:"jwk",key:{kty:"OKP",crv:"Ed25519",
+        x:Buffer.from(key.publicKey,"hex").toString("base64url")}});
+    check(typeof signature === "string" && /^[a-f0-9]{128}$/.test(signature) &&
+        verify(null, a1SigningBytes(role,payload),publicKey,Buffer.from(signature,"hex")), "A1_SIGNATURE");
+}
+export function a1SigningBytes(role: Role, payload: RecordData) {
+    return Buffer.from("mb03.storage.a1/" + role + "/" + hash(payload));
+}

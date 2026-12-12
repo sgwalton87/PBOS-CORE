@@ -41,6 +41,9 @@ async function stateRequest({ object, op, generation, bytes, token, recovery }, 
             const response = await http(url, options);
             if (response.ok) return response;
             await response.body?.cancel();
+            // A1 permits one send per mutation, including throttled responses.
+            if (method !== "GET" && process.env.PBOS_REHEARSAL_STORAGE_ID === "1de355a4-a25a-44bd-8086-ba546b5613b0")
+                throw Error("STATE_HTTP_" + response.status);
             if (response.status !== 429 || attempt >= 2) throw Error("STATE_HTTP_" + response.status);
             const after = response.headers.get("retry-after");
             let delay = 1000 * (2 ** attempt);

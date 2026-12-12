@@ -2,19 +2,20 @@
 
 [Executive scope](https://github.com/sgwalton87/PBOS-CORE/issues/324#issuecomment-7660826454) · [Independent design decision](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7660975270)
 
-This is undeployed database source for the first two controls. The protected rehearsal controller now calls the entry functions. No operational grants or schema changes have been applied. No function attests Google identity or validates a signature. Treat caller-supplied values as untrusted until the responsible service independently authenticates them.
+This is undeployed source for the launcher, operation observer, controller and evidence publisher. No operational grants or schema changes have been applied. SQL never authenticates a cloud identity or certifies an approval. Each service must independently obtain the approved inputs. The adapters have no default credentials or executable entrypoint.
 
 | Actor | Sole capability | Required evidence before calling |
 |---|---|---|
 | Issuer | Insert only signed, immutable input columns through a restricted service | Gate A, release pins, custody signature, expiry and separate dispatch decision bound to the same manifest |
-| Launcher | reserve | Freshly re-read job, image and policy pins, live revocation check, approved cost, journal and operator checks |
+| Launcher | reserve, begin_launch, attach_operation | Freshly re-read job, image and policy pins, live revocation check, approved cost, journal and operator checks |
 | Provider observer | bind_execution | Exact launch operation linked to that reservation, authenticated resource, service account, actual image, generation, single task and zero retries |
-| Controller | binding_status, enter_once, entry_current | Attested task identity matching that binding and current signed package |
+| Controller | binding_status, enter_once, entry_current, submit_bytes, delivery | Attested task identity matching that binding and current signed package |
+| Independent publisher | claim_bytes, begin_upload, complete_bytes | Signed rule, original signed package, independent current authority, provider receipts and exact destination |
 | Emergency operator | revoke_attempt | Authenticated stop request |
 
-Use separate roles with no owner inheritance, table updates, schema creation or cross-role execution. The owner needs SELECT on the original nonce column. No role may clear a reservation. Commit each transition before acting on its result. A null, false, error, timed-out commit or ambiguous response never permits another launch. Retain the original operation reference privately for read-only reconciliation.
+Use separate roles with no owner inheritance, table updates, schema creation or cross-role execution. The owner needs SELECT on the original nonce column and the resource, owner_id, fencing_token and expires_at lease columns. Keep live_worker and claim_current private to that owner. No role may clear a reservation. Commit each transition before acting on its result. A null, false, error, timed-out commit or ambiguous response never permits another launch. Retain the original operation reference privately for read-only reconciliation.
 
-The controller must remain inert until the observer binds the execution. Arrange the observer independently of task completion. Waiting for the launch operation to finish before binding would deadlock the task. If the authenticated execution cannot be correlated while the task is running, stop. Never select the most recent execution. The observer supplies the canonical project ID path. SQL extracts the short execution name for the controller and storage slots. Publication receipts retain the full resource path. The suffix follows the existing controller rule of lowercase letters and digits within a 63-character name.
+The controller must remain inert until the observer binds the execution. Arrange the observer independently of task completion. Waiting for the launch operation to finish before binding would deadlock the task. If the authenticated execution cannot be correlated while the task is running, stop. Never select the most recent execution. The observer accepts only the staging project ID or its fixed project number. SQL extracts the short execution name for the controller and storage slots. Publication receipts retain the full resource path. The suffix follows the existing controller rule of lowercase letters and digits within a 63-character name.
 
 The existing [package](../../../pbos/tools/mb03-mission-package.ts) equates storage ID and nonce. The reservation UUID is separate. Leave atomic nonce consumption to the [existing admission path](../../../pbos/production-runtime/hosted-approved-mission.ts). A read of nonce absence does not lock that ledger. Disable alternate launch paths before activation. Never amend a spent nonce or reissue for this attempt.
 
@@ -22,7 +23,20 @@ The issuer must pin SHA-256 of the exact signed mission file bytes in package_sh
 
 The controller checks the private entry capability at startup, lease acquisition, renewal, fence checks, nonce recording and evidence claim and publication checks. It does not include the capability in receipts. Cleanup retains the original lease release path.
 
-After entry, revocation must also be enforced by the independent service before every effect. This schema alone cannot stop a running task. Remaining integration includes the signed A1 manifest, launcher and provider observer, independent operation enforcement, private receipt collection and reconciliation. Keep publication and dispatch disabled until reviewed.
+## Dispatch and observation
 
+[observer.ts](observer.ts) requires separate authenticated hosts. The launcher checks the live approved pins, reserves once, consumes the send transition and passes only the reviewed job name and etag to a non-retrying Cloud Run v2 RunJob transport. Persist the operation reference immediately. The observer independently reads that operation and the exact named execution. [Google declares Execution as the operation metadata](https://github.com/googleapis/googleapis/blob/master/google/cloud/run/v2/job.proto). A pending observation permits bounded GETs of that operation until expiry. Never replay the launch. A changed deployment, missing identity or unknown outcome blocks further action.
 
-The existing storage verifier still requires trusted keys and an independently issued exact slot. The controller cannot create that slot. A1 still needs the independent service that authenticates the final bytes and authorizes the exact destination under the signed rule. Do not issue a placeholder or use the direct upload method. Until this service is integrated, the entry changes alone cannot complete a rehearsal.
+The approved inputs must include the digest of the canonical v2 task template, resolved container image, generation, creator and etag from a fresh authenticated read. Never use the observed candidate as its own expected value. Verify the normalized v2 fields with provider evidence before release. The controller requires the signed lost-ack drill and writer bot 365019426 for this attempt.
+
+## Independent evidence publication
+
+The old media packet verifier remains available for historical review. A1 sends the exact frozen bytes to a private single-use SQL row, with the current worker lease and consumed nonce. The controller polls for a signed delivery receipt. It never invokes the old pre-created slot lookup for A1. Keep its evidence mount read-only and independently establish that it cannot write the evidence prefix directly.
+
+Run [publisher.ts](publisher.ts) separately with no worker or controller access to its database role, validator signer or storage credentials. The reviewer signs the deterministic rule before execution. The validator signs the exact delivery receipt afterward. Both use the reviewed trust registry and distinct A1 domains. The publisher verifies the independently supplied package, provision, return, exact output digest, disposal and live worker fence. Only the digest-derived create-only destination is allowed. A successful response must match the object name, generation, size and MD5. The retain adapter must archive provider metadata privately and return its SHA-256. A provider reply is still subject to independent audit correlation.
+
+No second publication follows an ambiguous response. On failure preserve the spent claim, private candidate and available provider records for read-only reconciliation. Failure or cleanup evidence must not use a second protected upload. Never log database parameters, claim IDs, bearer values or raw receipts. Apply approved private retention and removal policy to the candidate row.
+
+## Remaining release work
+
+The adapters need production-quality authenticated hosts for approved inputs, non-retrying transport, observer reads, revocation, credential issuance, private retention and validator signing. Confirm the observer and publisher are ready before spending a reservation. Verify all 24 authorization boundaries including state and lock access. The synchronous state writer still requires independently enforced authorization at the provider. This code cannot establish effective IAM. Retain the publication hold, empty trust registry and disabled execution flags until the relevant separate decisions.
