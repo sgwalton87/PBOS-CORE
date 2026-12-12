@@ -50,7 +50,9 @@ def sign(role, payload):
     console.log(JSON.stringify([Buffer.from(x,"base64url").toString("hex"),
         sign(null,Buffer.from(process.argv[1]),privateKey).toString("hex")]));
     """
-    return json.loads(subprocess.check_output(["node", "-e", js, v.signing_message(role, payload)]))
+    public, signature = json.loads(subprocess.check_output(["node", "-e", js, v.signing_message(role, payload)]))
+    return dict(owner="github:359396399" if role == "reviewer" else "fixture-validator",
+                publicKey=public, validFrom=STAMP, validUntil="2026-12-13T00:00:00Z"), signature
 
 
 class Review(unittest.TestCase):
@@ -88,6 +90,10 @@ class Review(unittest.TestCase):
             self.assertFalse(result["authorizedToExecute"])
             with patch.dict(v.TRUSTED_KEYS, dict(reviewer=vk)), self.assertRaisesRegex(ValueError, "SIGNER_SEPARATION"):
                 v.review(self.p, SOURCE, NOW, BODY, receipts)
+            with patch.dict(v.TRUST, revoked=[vk["publicKey"]]), self.assertRaisesRegex(ValueError, "INACTIVE_ROOT"):
+                v.review(self.p, SOURCE, NOW, BODY, receipts)
+            with patch.dict(vk, validUntil=STAMP), self.assertRaisesRegex(ValueError, "INACTIVE_ROOT"):
+                v.review(self.p, SOURCE, NOW, BODY, receipts)
             for field, value, reason in (("comment", 2, "SIGNATURE"), ("reviewer", 1, "MISMATCH"),
                                          ("validator", "a"*64, "MISMATCH")):
                 with patch.dict(reviewer, {field:value}), self.assertRaisesRegex(ValueError, reason):
@@ -112,14 +118,21 @@ class Review(unittest.TestCase):
             paths[3].write_text(json.dumps(dict(validator=attestation, reviewer=decision)))
             argv = ["review", *map(str, paths[:3]), "--receipts", str(paths[3])]
             for delay, expected in [(0, "STORAGE_REVIEW_ONLY"), (900, "EXPIRED_DURING_REVIEW")]:
+                candidate = Path(tmp) / f"export-{delay}"
                 times = [NOW*10**9, (NOW+delay)*10**9]
-                with patch.object(v.sys, "argv", argv), patch.object(v.time, "time_ns", side_effect=times), \
+                with patch.object(v.sys, "argv", argv + ["--handoff", str(candidate)]), patch.object(v.time, "time_ns", side_effect=times), \
                         patch("sys.stdout", new_callable=io.StringIO) as out:
                     self.assertEqual(v.main(), int(delay > 0))
                     report = json.loads(out.getvalue())
                     self.assertEqual(report["status"], expected)
                     self.assertFalse(report["authorizedToExecute"])
                     self.assertEqual(report["protectedAdmission"], "BLOCKED")
+                    self.assertEqual(candidate.exists(), delay == 0)
+                    if not delay:
+                        self.assertEqual(candidate.stat().st_mode & 0o777, 0o600)
+                        exported = json.loads(candidate.read_text())
+                        self.assertEqual(exported["body"].encode(), BODY)
+                        self.assertEqual(v.digest(exported["binding"]), report["bindingSha256"])
 
     def test_real_bytes_required(self):
         with self.assertRaisesRegex(ValueError, "ARTIFACT_DIGEST"):

@@ -1,3 +1,4 @@
+import { claimEvidence, type StorageAdmission } from "./storage-handoff";
 import { createHash } from "node:crypto";
 import { prepareHostedEvidence, verifyPreparedEvidence } from "./prepared-evidence";
 import { RemoteEvidenceArchive } from "./remote-evidence-archive";
@@ -31,7 +32,7 @@ export class GcsHostedEvidence {
     private readonly mounted: RemoteEvidenceArchive;
 
     constructor(directory: string, private readonly token: (signal: AbortSignal) => Promise<string>,
-        private readonly http = fetch) {
+        private readonly http = fetch, private readonly admission?: StorageAdmission) {
         this.mounted = new RemoteEvidenceArchive(directory, 90);
     }
 
@@ -64,7 +65,9 @@ export class GcsHostedEvidence {
         // a fresh timestamp (and therefore a different name) on this path.
         storageRoutes();
         if (process.env.PBOS_REHEARSAL_STORAGE_ID !== undefined) {
-            throw Error("Reviewed rehearsal artifact required.");
+            if (!this.admission) throw Error("Reviewed rehearsal artifact required.");
+            const claim = await claimEvidence(value, this.admission);
+            return this.#publish(claim.body, claim.digest, claim.beforePost);
         }
         const prepared = prepareHostedEvidence(value);
         return this.preservePrepared(prepared.body, prepared.digest);
@@ -72,6 +75,11 @@ export class GcsHostedEvidence {
 
     /** Integrity check only. Admission and authorization belong to the caller. */
     async preservePrepared(body: string, expectedDigest: string): Promise<string> {
+        if (this.admission) throw Error("Direct publication disabled on governed writer.");
+        return this.#publish(body, expectedDigest);
+    }
+
+    async #publish(body: string, expectedDigest: string, beforePost?: () => Promise<void>): Promise<string> {
         const { bucket, name, digest } = verifyPreparedEvidence(body, expectedDigest);
         const bytes = Buffer.from(body);
         const endpoint = new URL("https://storage.googleapis.com/upload/storage/v1/b/" + bucket + "/o");
@@ -80,6 +88,7 @@ export class GcsHostedEvidence {
         const signal = AbortSignal.timeout(10_000);
         const authorization = await this.authorization(signal);
         const md5 = createHash("md5").update(bytes).digest("base64");
+        if (beforePost) await beforePost();
         // Identity lookup may outlive the evidence or its routing context.
         verifyPreparedEvidence(body, expectedDigest);
         // A lost POST acknowledgment or unreadable 200 body leaves the result unknown.

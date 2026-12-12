@@ -4,6 +4,7 @@ from decimal import Decimal
 from functools import lru_cache
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import time
@@ -13,14 +14,15 @@ import subprocess
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "containers/mb03-controller"))
 
 from rehearsal_gate import (PROJECT, REGION, REHEARSAL_JOB, REVIEWER, digest, evidence_time,
-                            parse_evidence_json, read_evidence_export, valid_generation)
+                            parse_evidence_json, read_evidence_export, read_review_export, valid_generation)
 from rehearsal_storage_access import PRINCIPAL, storage_access_plan
 from resumable_create_permission_proof import ATTEMPT, NEIGHBOR, STATE_GENERATION, NEIGHBOR_STATE_GENERATION
 from writer_handoff import HandoffError, require
 
 # Populated only by a separately reviewed change after out-of-band source authentication.
 # Never accept pins from an evidence packet, CLI argument or environment variable.
-TRUSTED_KEYS = {}
+TRUST = read_review_export(Path(__file__).resolve().parents[2] / "pbos/master-builder/mb03-storage-trust.json")
+TRUSTED_KEYS = TRUST["keys"]
 MAX_AGE = 900
 SCOPE = dict(schema="mb03.media.v2", project=PROJECT, region=REGION, job=REHEARSAL_JOB,
              principal=PRINCIPAL, controllerGeneration="50", rehearsalGeneration="26",
@@ -135,8 +137,14 @@ def signing_message(role, payload):
     return "mb03.storage.v2/" + role + "/" + digest(payload)
 
 
-def authenticate(role, payload, signature):
-    key = TRUSTED_KEYS.get(role)
+def authenticate(role, payload, signature, now):
+    root = TRUSTED_KEYS.get(role)
+    require(TRUST["version"] == 1 and isinstance(root, dict), "UNTRUSTED_" + role.upper())
+    fields(root, "owner publicKey validFrom validUntil", "ROOT_FIELDS")
+    key = root["publicKey"]
+    require(key not in TRUST["revoked"] and isinstance(root["owner"], str) and re.fullmatch("[a-zA-Z0-9:@._-]{1,128}", root["owner"])
+            and evidence_time(root["validFrom"]) <= evidence_time(payload["time"]) <= now
+            < evidence_time(root["validUntil"]), "INACTIVE_ROOT")
     require(sha(key) and isinstance(signature, str) and re.fullmatch("[a-f0-9]{128}", signature),
             "UNTRUSTED_" + role.upper())
     request = dict(key=key, signature=signature, message=signing_message(role, payload))
@@ -162,7 +170,7 @@ def review(packet, source, now, body, receipts=None):
     latest = max(evidence_time(r["time"]) for r in packet["decisions"] + packet["media"])
     require(validator["packet"] == key and validator["verdict"] == "AUTHENTICATED_ALL_24_AND_5"
             and latest <= evidence_time(validator["time"]) <= now, "VALIDATOR_MISMATCH")
-    authenticate("validator", {k: v for k, v in validator.items() if k != "signature"}, validator["signature"])
+    authenticate("validator", {k: v for k, v in validator.items() if k != "signature"}, validator["signature"], now)
     result.update(policy="VERIFIED", generation="VERIFIED", effectiveObjectWriteVerified=True,
                   status="AWAITING_INDEPENDENT_REVIEW")
     if "reviewer" in receipts:
@@ -174,10 +182,31 @@ def review(packet, source, now, body, receipts=None):
                 and decision["packet"] == key and decision["validator"] == digest(validator)
                 and decision["verdict"] == "ACCEPT_STORAGE_EVIDENCE"
                 and evidence_time(validator["time"]) <= evidence_time(decision["time"]) <= now, "REVIEW_MISMATCH")
-        require(TRUSTED_KEYS.get("reviewer") != TRUSTED_KEYS.get("validator"), "SIGNER_SEPARATION")
-        authenticate("reviewer", {k: v for k, v in decision.items() if k != "signature"}, decision["signature"])
+        first, second = TRUSTED_KEYS["validator"], TRUSTED_KEYS.get("reviewer")
+        require(isinstance(second, dict) and first["publicKey"] != second.get("publicKey")
+                and first["owner"] != second.get("owner") and second.get("owner") == f"github:{REVIEWER}",
+                "SIGNER_SEPARATION")
+        authenticate("reviewer", {k: v for k, v in decision.items() if k != "signature"}, decision["signature"], now)
         result.update(independentAcceptance="ACCEPTED", status="STORAGE_REVIEW_ONLY")
     return result
+
+
+def handoff(packet, receipts, body):
+    """Private candidate only. Issuing a slot requires separate admission and fresh context checks."""
+    proof = json.dumps(dict(packet=packet, **receipts), sort_keys=True, separators=(",", ":"))
+    artifact = parse_evidence_json(body.decode("utf-8"))
+    target = packet["decisions"][7]
+    times = [packet["observed"], packet["expires"], *(r["time"] for r in receipts.values()),
+             *(key[field] for key in TRUSTED_KEYS.values() for field in ("validFrom", "validUntil"))]
+    require(all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z", stamp)
+                for stamp in times), "HANDOFF_TIME")
+    expiry = evidence_time(packet["expires"]) * 1000
+    require(expiry == int(expiry), "HANDOFF_TIME")
+    binding = dict(packet=digest(packet), review=digest(receipts["reviewer"]), evidence=packet["evidence"],
+                   context=packet["context"], policy=packet["policy"], execution=artifact["execution"],
+                   attempt=ATTEMPT, bucket=target["bucket"], name=target["object"],
+                   expires=int(expiry), trust=digest(TRUST))
+    return dict(binding=binding, bindingSha256=digest(binding), proof=proof, body=body.decode("utf-8"))
 
 
 def main():
@@ -186,6 +215,7 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("artifact", type=Path)
     parser.add_argument("--receipts", type=Path)
+    parser.add_argument("--handoff", type=Path)
     args = parser.parse_args()
     try:
         packet = parse_evidence_json(read_evidence_export(args.packet, 1024 * 1024))
@@ -196,6 +226,12 @@ def main():
             require(type(receipts) is dict, "RECEIPT_FIELDS")
         result = review(packet, source, Decimal(time.time_ns()) / 10**9, body, receipts)
         require(Decimal(time.time_ns()) / 10**9 < evidence_time(packet["expires"]), "EXPIRED_DURING_REVIEW")
+        if args.handoff:
+            require(result["status"] == "STORAGE_REVIEW_ONLY", "HANDOFF_BLOCKED")
+            candidate = handoff(packet, receipts, body)
+            with os.fdopen(os.open(args.handoff, os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o600), "w") as out:
+                json.dump(candidate, out)
+            result["bindingSha256"] = candidate["bindingSha256"]
     except (subprocess.SubprocessError, OSError, ValueError, TypeError, OverflowError, RecursionError) as exc:
         result = dict(status=str(exc) if isinstance(exc, HandoffError) else "INVALID_EXPORT",
                       effectiveObjectWriteVerified=False, authorizedToExecute=False, protectedAdmission="BLOCKED")
