@@ -127,15 +127,17 @@ export async function claimEvidence(value: unknown, host: StorageAdmission) {
 
 
 /** Narrow database capability. No interface for provisioning, extending or rearming slots. */
-export function storageAdmission(db: NeonLeaseSql, attempt: string, execution: string): StorageAdmission {
+export function storageAdmission(db: NeonLeaseSql, attempt: string, execution: string,
+    entryCurrent?: () => Promise<boolean>): StorageAdmission {
     const slots = new Map<string,string>();
     async function checkSlot(binding: StorageBinding, consume: boolean) {
         const slot = slots.get(binding.evidence);
         if (!slot || binding.attempt !== attempt || binding.execution !== execution) return false;
+        if (consume && entryCurrent && !await entryCurrent()) return false;
         const { rows } = await db.query(
             "SELECT mb03_storage.check_slot($1::uuid,$2::text,$3::boolean) AS ok",
             [slot, hash(binding), consume]);
-        return rows.length === 1 && rows[0].ok === true;
+        return rows.length === 1 && rows[0].ok === true && (!entryCurrent || await entryCurrent());
     }
     return {
         async load(value) {

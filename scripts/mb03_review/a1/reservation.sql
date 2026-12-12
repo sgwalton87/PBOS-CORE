@@ -9,6 +9,7 @@ REVOKE ALL ON SCHEMA mb03_a1 FROM PUBLIC;
 CREATE TABLE mb03_a1.admission (
     attempt uuid PRIMARY KEY CHECK (attempt = '1de355a4-a25a-44bd-8086-ba546b5613b0'),
     manifest text NOT NULL CHECK (manifest ~ '^[a-f0-9]{64}$' AND manifest <> repeat('0',64)),
+    package_sha text NOT NULL CHECK (package_sha ~ '^[a-f0-9]{64}$' AND package_sha <> repeat('0',64)),
     release_digest text NOT NULL CHECK (release_digest ~ '^sha256:[a-f0-9]{64}$'
         AND release_digest <> 'sha256:' || repeat('0',64)),
     job_generation bigint NOT NULL CHECK (job_generation > 0),
@@ -16,9 +17,11 @@ CREATE TABLE mb03_a1.admission (
     expires timestamptz NOT NULL CHECK (expires > valid_from AND expires <= valid_from + interval '900 seconds'),
     reservation uuid UNIQUE,
     reserved_at timestamptz,
-    execution text UNIQUE CHECK (execution ~ '^pbos-mb03-playbook-rehearsal-[a-z0-9]{5}$'),
+    execution text UNIQUE CHECK (length(execution) <= 63 AND execution ~ '^pbos-mb03-playbook-rehearsal-[a-z0-9]+$'),
     bound_at timestamptz,
+    entry_id uuid UNIQUE,
     started_at timestamptz,
+    CHECK ((entry_id IS NULL) = (started_at IS NULL)),
     revoked_at timestamptz,
     CHECK ((reservation IS NULL) = (reserved_at IS NULL)),
     CHECK ((execution IS NULL) = (bound_at IS NULL)),
@@ -51,25 +54,42 @@ RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
         WHERE a.reservation=p_reservation AND a.manifest=p_manifest AND a.release_digest=p_image
           AND a.job_generation=p_generation AND a.execution IS NULL AND a.revoked_at IS NULL
           AND clock_timestamp() >= a.valid_from AND clock_timestamp() < a.expires
-          AND p_resource ~ '^projects/pbos-genesis-staging/locations/us-west1/jobs/pbos-mb03-playbook-rehearsal/executions/pbos-mb03-playbook-rehearsal-[a-z0-9]{5}$'
+          AND NOT EXISTS (SELECT 1 FROM pbos_runner.mission_approval_nonce n WHERE n.nonce=a.attempt)
+          AND p_resource ~ '^projects/pbos-genesis-staging/locations/us-west1/jobs/pbos-mb03-playbook-rehearsal/executions/pbos-mb03-playbook-rehearsal-[a-z0-9]+$'
         RETURNING 1
     ) SELECT EXISTS(SELECT FROM bound)
 $$;
 
--- One controller entry only. A true result still requires the normal signed
--- approval, nonce, journal and lease controls before any worker action.
-CREATE FUNCTION mb03_a1.enter_once(p_attempt uuid, p_manifest text, p_execution text,
-    p_image text, p_generation bigint)
+-- Poll only an existing, live reservation. Never poll enter_once itself.
+CREATE FUNCTION mb03_a1.binding_status(p_attempt uuid, p_package text, p_execution text)
+RETURNS text LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
+    SELECT CASE WHEN a.execution IS NULL THEN 'pending'
+                WHEN a.execution=p_execution THEN a.manifest ELSE 'denied' END
+    FROM mb03_a1.admission a WHERE a.attempt=p_attempt
+      AND a.package_sha=p_package AND a.reservation IS NOT NULL AND a.revoked_at IS NULL
+      AND a.started_at IS NULL AND clock_timestamp() >= a.valid_from AND clock_timestamp() < a.expires
+      AND NOT EXISTS (SELECT 1 FROM pbos_runner.mission_approval_nonce n WHERE n.nonce=a.attempt)
+$$;
+
+-- The observer has checked release_digest and job_generation at binding.
+-- Only the controller that won entry receives the private capability.
+CREATE FUNCTION mb03_a1.enter_once(p_attempt uuid, p_manifest text, p_package text, p_execution text)
+RETURNS uuid LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
+    UPDATE mb03_a1.admission a SET started_at=clock_timestamp(),entry_id=gen_random_uuid()
+    WHERE a.attempt=p_attempt AND a.manifest=p_manifest AND a.execution=p_execution
+      AND a.package_sha=p_package AND a.started_at IS NULL AND a.revoked_at IS NULL
+      AND clock_timestamp() >= a.valid_from AND clock_timestamp() < a.expires
+      AND NOT EXISTS (SELECT 1 FROM pbos_runner.mission_approval_nonce n WHERE n.nonce=a.attempt)
+    RETURNING a.entry_id
+$$;
+
+CREATE FUNCTION mb03_a1.entry_current(p_attempt uuid, p_manifest text, p_package text,
+    p_execution text, p_entry uuid)
 RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
-    WITH entered AS (
-        UPDATE mb03_a1.admission a SET started_at=clock_timestamp()
-        WHERE a.attempt=p_attempt AND a.manifest=p_manifest AND a.execution=p_execution
-          AND a.release_digest=p_image AND a.job_generation=p_generation
-          AND a.started_at IS NULL AND a.revoked_at IS NULL
-          AND clock_timestamp() >= a.valid_from AND clock_timestamp() < a.expires
-          AND NOT EXISTS (SELECT 1 FROM pbos_runner.mission_approval_nonce n WHERE n.nonce=a.attempt)
-        RETURNING 1
-    ) SELECT EXISTS(SELECT FROM entered)
+    SELECT EXISTS (SELECT FROM mb03_a1.admission a
+        WHERE a.attempt=p_attempt AND a.manifest=p_manifest AND a.package_sha=p_package
+          AND a.execution=p_execution AND a.entry_id=p_entry AND a.revoked_at IS NULL
+          AND clock_timestamp() >= a.started_at AND clock_timestamp() < a.expires)
 $$;
 
 CREATE FUNCTION mb03_a1.revoke_attempt(p_attempt uuid)
