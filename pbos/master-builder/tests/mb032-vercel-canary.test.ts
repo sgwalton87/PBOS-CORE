@@ -425,6 +425,8 @@ describe("independent replay anchor and narrow model leases", () => {
         expect(http.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
         const upload = new URL(String(http.mock.calls[1][0]));
         expect(upload.pathname).toBe(`/upload/storage/v1/b/${bucket}/o`);
+        expect(upload.searchParams.getAll("uploadType")).toEqual(["media"]);
+        expect(http.mock.calls[1][1]?.redirect).toBe("error");
         expect(upload.searchParams.get("name")).toBe(name);
         expect(upload.searchParams.get("ifGenerationMatch")).toBe("0");
     });
