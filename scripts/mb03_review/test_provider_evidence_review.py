@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import tempfile
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -14,9 +15,17 @@ STAMP = "2026-12-12T20:00:00Z"
 NOW = int(v.evidence_time(STAMP))
 
 
-def fixture():
+BODY = json.dumps(dict(schema="mb03.retained.v1", bucket=v.plan()[7]["bucket"],
+                       evidencePrefix=v.plan()[7]["object"].rsplit("/", 1)[0], job=v.REHEARSAL_JOB,
+                       execution=v.REHEARSAL_JOB+"-fixture", preparedAt=NOW*1000,
+                       retainUntil="2027-03-12T20:15:00.000Z", value={"fixture":True}),
+                  sort_keys=True, separators=(",", ":")).encode()
+
+
+def fixture(body=BODY):
+    content = hashlib.sha256(body).hexdigest()
     decisions, media = [], []
-    for i, row in enumerate(v.matrix("a" * 64)):
+    for i, row in enumerate(v.matrix(content)):
         allowed = i < 10
         row["decision"] = row.pop("expected")
         decisions.append(dict(row, reference=f"auth-{i}", time=STAMP,
@@ -26,45 +35,100 @@ def fixture():
                           ifGenerationMatch=["0", "0", "4", "3", "0"][i],
                           status=status, result=outcome, before=[None, "4", "4", "4", None][i],
                           after=["4", "4", "5", "4", None][i], reference=f"media-{i}", time=STAMP))
-    return dict(scope=v.SCOPE.copy(), context="b"*64, policy="c"*64, evidence="a"*64,
+    return dict(scope=v.SCOPE.copy(), context="b"*64, policy="c"*64, evidence=content,
                 state=v.STATE_GENERATION, neighborState=v.NEIGHBOR_STATE_GENERATION,
                 observed=STAMP, expires="2026-12-12T20:15:00Z", decisions=decisions, media=media,
                 source=hashlib.sha256(SOURCE).hexdigest())
+
+
+def sign(role, payload):
+    # Ephemeral fixture key. No private material leaves this subprocess.
+    js = """
+    const {generateKeyPairSync, sign} = require("node:crypto");
+    const {privateKey, publicKey} = generateKeyPairSync("ed25519");
+    const x = publicKey.export({format:"jwk"}).x;
+    console.log(JSON.stringify([Buffer.from(x,"base64url").toString("hex"),
+        sign(null,Buffer.from(process.argv[1]),privateKey).toString("hex")]));
+    """
+    return json.loads(subprocess.check_output(["node", "-e", js, v.signing_message(role, payload)]))
 
 
 class Review(unittest.TestCase):
     def setUp(self):
         self.p = fixture()
         self.key = v.digest(self.p)
-        self.pins = dict.fromkeys(("policy", "authorization", "generation"), self.p["source"])
 
     def test_no_self_certification(self):
-        self.assertEqual(v.PINS, {})
-        result = v.review(self.p, SOURCE, NOW)
+        self.assertEqual(v.TRUSTED_KEYS, {})
+        result = v.review(self.p, SOURCE, NOW, BODY)
         self.assertFalse(result["effectiveObjectWriteVerified"])
         self.assertFalse(result["authorizedToExecute"])
-        self.assertEqual(result["status"], "MISSING_TRUSTED_POLICY")
-        self.p["pins"] = self.pins
+        self.assertEqual(result["status"], "MISSING_VALIDATOR_RECEIPT")
+        with self.assertRaisesRegex(ValueError, "RECEIPT_FIELDS"):
+            v.review(self.p, SOURCE, NOW, BODY, {"keys": {}})
+        self.p["pins"] = {}
         with self.assertRaisesRegex(ValueError, "PACKET_FIELDS"):
-            v.review(self.p, SOURCE, NOW)
+            v.review(self.p, SOURCE, NOW, BODY)
 
     def test_separate_decisions_and_binding(self):
-        with patch.dict(v.PINS, {self.key: self.pins}):
-            self.pins["authorization"] = "f"*64
-            self.assertFalse(v.review(self.p, SOURCE, NOW)["effectiveObjectWriteVerified"])
-            self.pins["authorization"] = self.p["source"]
-            self.assertEqual(v.review(self.p, SOURCE, NOW)["status"], "AWAITING_INDEPENDENT_REVIEW")
-            self.pins["acceptance"] = dict(reviewer=v.REVIEWER, issue=95, comment=1, packet=self.key,
-                                           verdict="ACCEPT_STORAGE_EVIDENCE", time=STAMP)
-            result = v.review(self.p, SOURCE, NOW)
+        validator = dict(packet=self.key, time=STAMP, verdict="AUTHENTICATED_ALL_24_AND_5")
+        vk, validator["signature"] = sign("validator", validator)
+        reviewer = dict(reviewer=v.REVIEWER, issue=95, comment=1, packet=self.key,
+                        validator=v.digest(validator), verdict="ACCEPT_STORAGE_EVIDENCE", time=STAMP)
+        rk, reviewer["signature"] = sign("reviewer", reviewer)
+        receipts = dict(validator=validator)
+        with self.assertRaisesRegex(ValueError, "UNTRUSTED_VALIDATOR"):
+            v.review(self.p, SOURCE, NOW, BODY, receipts)
+        with patch.dict(v.TRUSTED_KEYS, dict(validator=vk, reviewer=rk)):
+            self.assertEqual(v.review(self.p, SOURCE, NOW, BODY, receipts)["status"], "AWAITING_INDEPENDENT_REVIEW")
+            receipts["reviewer"] = reviewer
+            result = v.review(self.p, SOURCE, NOW, BODY, receipts)
             self.assertTrue(result["effectiveObjectWriteVerified"])
             self.assertEqual(result["independentAcceptance"], "ACCEPTED")
             self.assertFalse(result["authorizedToExecute"])
-            self.pins["acceptance"]["reviewer"] = 1
-            with self.assertRaisesRegex(ValueError, "REVIEW_MISMATCH"):
-                v.review(self.p, SOURCE, NOW)
+            with patch.dict(v.TRUSTED_KEYS, dict(reviewer=vk)), self.assertRaisesRegex(ValueError, "SIGNER_SEPARATION"):
+                v.review(self.p, SOURCE, NOW, BODY, receipts)
+            for field, value, reason in (("comment", 2, "SIGNATURE"), ("reviewer", 1, "MISMATCH"),
+                                         ("validator", "a"*64, "MISMATCH")):
+                with patch.dict(reviewer, {field:value}), self.assertRaisesRegex(ValueError, reason):
+                    v.review(self.p, SOURCE, NOW, BODY, receipts)
+            with patch.dict(validator, signature="0"*128), self.assertRaisesRegex(ValueError, "SIGNATURE"):
+                v.review(self.p, SOURCE, NOW, BODY, receipts)
             self.p["context"] = "e"*64
-            self.assertFalse(v.review(self.p, SOURCE, NOW)["effectiveObjectWriteVerified"])
+            with self.assertRaisesRegex(ValueError, "VALIDATOR_MISMATCH"):
+                v.review(self.p, SOURCE, NOW, BODY, receipts)
+
+    def test_cli_expiry_and_signed_success(self):
+        attestation = dict(packet=self.key, time=STAMP, verdict="AUTHENTICATED_ALL_24_AND_5")
+        vk, attestation["signature"] = sign("validator", attestation)
+        decision = dict(reviewer=v.REVIEWER, issue=95, comment=42, packet=self.key,
+                        validator=v.digest(attestation), verdict="ACCEPT_STORAGE_EVIDENCE", time=STAMP)
+        rk, decision["signature"] = sign("reviewer", decision)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(v.TRUSTED_KEYS, validator=vk, reviewer=rk):
+            paths = [Path(tmp) / name for name in ("packet", "source", "body", "receipts")]
+            paths[0].write_text(json.dumps(self.p))
+            paths[1].write_bytes(SOURCE)
+            paths[2].write_bytes(BODY)
+            paths[3].write_text(json.dumps(dict(validator=attestation, reviewer=decision)))
+            argv = ["review", *map(str, paths[:3]), "--receipts", str(paths[3])]
+            for delay, expected in [(0, "STORAGE_REVIEW_ONLY"), (900, "EXPIRED_DURING_REVIEW")]:
+                times = [NOW*10**9, (NOW+delay)*10**9]
+                with patch.object(v.sys, "argv", argv), patch.object(v.time, "time_ns", side_effect=times), \
+                        patch("sys.stdout", new_callable=io.StringIO) as out:
+                    self.assertEqual(v.main(), int(delay > 0))
+                    report = json.loads(out.getvalue())
+                    self.assertEqual(report["status"], expected)
+                    self.assertFalse(report["authorizedToExecute"])
+                    self.assertEqual(report["protectedAdmission"], "BLOCKED")
+
+    def test_real_bytes_required(self):
+        with self.assertRaisesRegex(ValueError, "ARTIFACT_DIGEST"):
+            v.review(self.p, SOURCE, NOW, BODY + b" ")
+        for key, value in (("bucket", "other"), ("preparedAt", NOW*1000-1), ("execution", None),
+                           ("evidencePrefix", "other"), ("retainUntil", STAMP)):
+            body = json.dumps(dict(json.loads(BODY), **{key:value})).encode()
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "ARTIFACT"):
+                v.review(fixture(body), SOURCE, NOW, body)
 
     def test_matrix(self):
         for i in range(24):
@@ -110,7 +174,7 @@ class Review(unittest.TestCase):
 
     def test_source(self):
         with self.assertRaisesRegex(ValueError, "SOURCE_MISMATCH"):
-            v.review(self.p, b"altered", NOW)
+            v.review(self.p, b"altered", NOW, BODY)
 
     def test_placeholder_and_drift(self):
         for field in ("evidence", "state", "neighborState"):
@@ -123,7 +187,7 @@ class Review(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "export"
             path.write_text('{"secret":1,"secret":2}')
-            with patch.object(v.sys, "argv", ["review", str(path), str(path)]), patch("sys.stdout", new_callable=io.StringIO) as out:
+            with patch.object(v.sys, "argv", ["review", str(path), str(path), str(path)]), patch("sys.stdout", new_callable=io.StringIO) as out:
                 self.assertEqual(v.main(), 1)
                 self.assertFalse(json.loads(out.getvalue())["authorizedToExecute"])
                 self.assertNotIn("secret", out.getvalue())

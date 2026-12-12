@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import time
 import sys
+import subprocess
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "containers/mb03-controller"))
 
@@ -19,9 +20,9 @@ from writer_handoff import HandoffError, require
 
 # Populated only by a separately reviewed change after out-of-band source authentication.
 # Never accept pins from an evidence packet, CLI argument or environment variable.
-PINS = {}
+TRUSTED_KEYS = {}
 MAX_AGE = 900
-SCOPE = dict(schema="mb03.media.v1", project=PROJECT, region=REGION, job=REHEARSAL_JOB,
+SCOPE = dict(schema="mb03.media.v2", project=PROJECT, region=REGION, job=REHEARSAL_JOB,
              principal=PRINCIPAL, controllerGeneration="50", rehearsalGeneration="26",
              attempt=ATTEMPT, neighbor=NEIGHBOR)
 MEDIA = [
@@ -108,31 +109,73 @@ def validate(packet, now):
         correlate(row)
 
 
-def review(packet, source, now):
+def check_artifact(packet, body, now):
+    require(0 < len(body) <= 8 * 1024 * 1024 and hashlib.sha256(body).hexdigest() == packet["evidence"],
+            "ARTIFACT_DIGEST_MISMATCH")
+    artifact = parse_evidence_json(body.decode("utf-8"))
+    fields(artifact, "schema bucket evidencePrefix job execution preparedAt retainUntil value", "ARTIFACT_FIELDS")
+    target = packet["decisions"][7]
+    execution = artifact["execution"]
+    require(artifact["schema"] == "mb03.retained.v1" and artifact["job"] == REHEARSAL_JOB
+            and isinstance(execution, str) and len(execution) <= 63
+            and re.fullmatch(re.escape(REHEARSAL_JOB) + "-[a-z0-9-]+", execution)
+            and artifact["bucket"] == target["bucket"] and isinstance(artifact["evidencePrefix"], str)
+            and artifact["evidencePrefix"] + "/" + packet["evidence"] == target["object"], "ARTIFACT_BINDING")
+    value = artifact["value"]
+    if isinstance(value, dict) and value.get("schema") == "pbos.mb03.synthetic-evidence-probe.v1":
+        require(value.get("execution") == execution, "PROBE_EXECUTION_MISMATCH")
+    require(type(artifact["preparedAt"]) is int and 0 < artifact["preparedAt"] < 2**53, "PREPARATION_TIME")
+    prepared = Decimal(artifact["preparedAt"]) / 1000
+    require(prepared <= evidence_time(packet["observed"]) <= now < evidence_time(packet["expires"])
+            <= prepared + MAX_AGE, "ARTIFACT_WINDOW")
+    require(evidence_time(artifact["retainUntil"]) == prepared + MAX_AGE + 90 * 86400, "ARTIFACT_RETENTION")
+
+
+def signing_message(role, payload):
+    return "mb03.storage.v2/" + role + "/" + digest(payload)
+
+
+def authenticate(role, payload, signature):
+    key = TRUSTED_KEYS.get(role)
+    require(sha(key) and isinstance(signature, str) and re.fullmatch("[a-f0-9]{128}", signature),
+            "UNTRUSTED_" + role.upper())
+    request = dict(key=key, signature=signature, message=signing_message(role, payload))
+    result = subprocess.run(["node", str(Path(__file__).with_name("verify_signature.cjs"))],
+                            input=json.dumps(request).encode(), capture_output=True, timeout=5)
+    require(result.returncode == 0, "INVALID_" + role.upper() + "_SIGNATURE")
+
+
+def review(packet, source, now, body, receipts=None):
     validate(packet, now)
-    require(hashlib.sha256(source).hexdigest() == packet["source"], "SOURCE_MISMATCH")
+    check_artifact(packet, body, now)
+    require(source and hashlib.sha256(source).hexdigest() == packet["source"], "SOURCE_MISMATCH")
     key = digest(packet)
-    pins = PINS.get(key, {})
-    result = dict(packetSha256=key, authorizedToExecute=False, protectedAdmission="BLOCKED",
-                  independentAcceptance="PENDING", policy="UNVERIFIED", generation="UNVERIFIED",
-                  effectiveObjectWriteVerified=False, status="UNTRUSTED_SOURCE")
-    for name in ("policy", "authorization", "generation"):
-        if pins.get(name) != packet["source"]:
-            result["status"] = "MISSING_TRUSTED_" + name.upper()
-            return result
-        if name == "authorization":
-            result["effectiveObjectWriteVerified"] = True
-        else:
-            result[name] = "VERIFIED"
-    result["status"] = "AWAITING_INDEPENDENT_REVIEW"
-    decision = pins.get("acceptance")
-    if decision is not None:
-        fields(decision, "reviewer issue comment packet verdict time", "REVIEW_FIELDS")
-        require(decision["reviewer"] == REVIEWER and decision["issue"] == 95
+    result = dict(packetSha256=key, evidenceSha256=packet["evidence"], authorizedToExecute=False,
+                  protectedAdmission="BLOCKED", independentAcceptance="PENDING", policy="UNVERIFIED",
+                  generation="UNVERIFIED", effectiveObjectWriteVerified=False, status="MISSING_VALIDATOR_RECEIPT")
+    if receipts is None:
+        return result
+    require(type(receipts) is dict and set(receipts) in ({"validator"}, {"validator", "reviewer"}),
+            "RECEIPT_FIELDS")
+    validator = receipts["validator"]
+    fields(validator, "time packet verdict signature", "VALIDATOR_FIELDS")
+    latest = max(evidence_time(r["time"]) for r in packet["decisions"] + packet["media"])
+    require(validator["packet"] == key and validator["verdict"] == "AUTHENTICATED_ALL_24_AND_5"
+            and latest <= evidence_time(validator["time"]) <= now, "VALIDATOR_MISMATCH")
+    authenticate("validator", {k: v for k, v in validator.items() if k != "signature"}, validator["signature"])
+    result.update(policy="VERIFIED", generation="VERIFIED", effectiveObjectWriteVerified=True,
+                  status="AWAITING_INDEPENDENT_REVIEW")
+    if "reviewer" in receipts:
+        decision = receipts["reviewer"]
+        fields(decision, "reviewer issue comment packet validator verdict time signature", "REVIEW_FIELDS")
+        require(type(decision["reviewer"]) is int and decision["reviewer"] == REVIEWER
+                and type(decision["issue"]) is int and decision["issue"] == 95
                 and type(decision["comment"]) is int and decision["comment"] > 0
-                and decision["packet"] == key and decision["verdict"] == "ACCEPT_STORAGE_EVIDENCE"
-                and max(evidence_time(r["time"]) for r in packet["decisions"] + packet["media"])
-                <= evidence_time(decision["time"]) <= now, "REVIEW_MISMATCH")
+                and decision["packet"] == key and decision["validator"] == digest(validator)
+                and decision["verdict"] == "ACCEPT_STORAGE_EVIDENCE"
+                and evidence_time(validator["time"]) <= evidence_time(decision["time"]) <= now, "REVIEW_MISMATCH")
+        require(TRUSTED_KEYS.get("reviewer") != TRUSTED_KEYS.get("validator"), "SIGNER_SEPARATION")
+        authenticate("reviewer", {k: v for k, v in decision.items() if k != "signature"}, decision["signature"])
         result.update(independentAcceptance="ACCEPTED", status="STORAGE_REVIEW_ONLY")
     return result
 
@@ -141,12 +184,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("packet", type=Path)
     parser.add_argument("source", type=Path)
+    parser.add_argument("artifact", type=Path)
+    parser.add_argument("--receipts", type=Path)
     args = parser.parse_args()
     try:
         packet = parse_evidence_json(read_evidence_export(args.packet, 1024 * 1024))
         source = read_evidence_export(args.source, 8 * 1024 * 1024)
-        result = review(packet, source, Decimal(time.time_ns()) / 10**9)
-    except (OSError, ValueError, TypeError, OverflowError, RecursionError) as exc:
+        body = read_evidence_export(args.artifact, 8 * 1024 * 1024)
+        receipts = parse_evidence_json(read_evidence_export(args.receipts, 16384)) if args.receipts else None
+        if args.receipts:
+            require(type(receipts) is dict, "RECEIPT_FIELDS")
+        result = review(packet, source, Decimal(time.time_ns()) / 10**9, body, receipts)
+        require(Decimal(time.time_ns()) / 10**9 < evidence_time(packet["expires"]), "EXPIRED_DURING_REVIEW")
+    except (subprocess.SubprocessError, OSError, ValueError, TypeError, OverflowError, RecursionError) as exc:
         result = dict(status=str(exc) if isinstance(exc, HandoffError) else "INVALID_EXPORT",
                       effectiveObjectWriteVerified=False, authorizedToExecute=False, protectedAdmission="BLOCKED")
     print(json.dumps(result, sort_keys=True))
