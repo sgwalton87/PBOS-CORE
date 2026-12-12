@@ -1,0 +1,47 @@
+name: MB03 isolated storage verification
+on:
+  pull_request:
+    paths:
+      - scripts/mb03_loopback/**
+      - pbos/master-builder/gcs-hosted-evidence.ts
+      - pbos/master-builder/prepared-evidence.ts
+      - pbos/master-builder/remote-dispatch-journal.ts
+      - pbos/genesis-state/gcs-state-request.cjs
+      - pbos/genesis-state/mb03-storage-routes.*
+      - .github/workflows/mb03-loopback-storage.yml
+permissions:
+  contents: read
+jobs:
+  loopback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - name: Fetch and verify pinned emulator
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 2 https://github.com/fsouza/fake-gcs-server/releases/download/v1.56.1/fake-gcs-server_1.56.1_Linux_amd64.tar.gz -o emulator.tgz
+          echo '0f2f9f6884417acd5cc27126a9aa237ccc627372a4aa5008b399641de6db9469  emulator.tgz' | sha256sum -c -
+          tar -xzf emulator.tgz fake-gcs-server
+      - name: Run twice with fresh in-memory storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD | tee "$RUNNER_TEMP/revision.txt"
+          for run in 1 2; do
+            python3 -B scripts/mb03_loopback/run.py "$RUNNER_TEMP/fake-gcs-server" | tee "$RUNNER_TEMP/loopback-$run.json"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mb03-loopback-only
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/loopback-*.json
+            ${{ runner.temp }}/revision.txt
