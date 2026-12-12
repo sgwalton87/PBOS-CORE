@@ -1,3 +1,5 @@
+import { GcsRemoteDispatchJournal } from "../../master-builder/remote-dispatch-journal";
+import { createRemotePlaybookMission } from "../../master-builder/playbook-remote-mission";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -24,6 +26,9 @@ it("routes a generation-fenced replacement, its lock and retained evidence to on
         expect(url.pathname).toContain("/b/" + bucket + "/");
         requests.push([init.method, name, url.searchParams.get("ifGenerationMatch")].join(" "));
         if (init.method === "DELETE") return new Response(null, {status: 204});
+        expect(url.searchParams.getAll("uploadType")).toEqual(["media"]);
+        expect(init.redirect).toBe("error");
+        expect(init.body).toBe(name.endsWith(".lock") ? JSON.stringify({ expectedGeneration: "49" }) : "fixture");
         return Response.json({bucket, name, generation: "51", md5Hash: createHash("md5").update(String(init.body)).digest("base64")});
     });
     await stateRequest({object, op:"replace", generation:"49", bytes:"fixture", token:"fixture"}, http);
@@ -33,6 +38,8 @@ it("routes a generation-fenced replacement, its lock and retained evidence to on
     try {
         const archive = new GcsHostedEvidence(dir, async () => "fixture", async (input, init) => {
             const url = new URL(String(input));
+            expect(init).toMatchObject({method:"POST", redirect:"error"});
+            expect(url.searchParams.getAll("uploadType")).toEqual(["media"]);
             const bytes = String(init?.body);
             const hash = evidenceDigest(bytes);
             expect(url.pathname).toBe("/upload/storage/v1/b/" + bucket + "/o");
@@ -109,4 +116,61 @@ it("holds a state update at the lock when the write receipt names another bucket
     await expect(stateRequest({object:"synthetic/genesis-state.json", op:"replace", generation:"49", bytes:"fixture", token:"fixture"}, http))
         .rejects.toThrow("STATE_RECEIPT");
     expect(http).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+    { lock: 412, state: 200, failure: "STATE_LOCK_HELD", operations: ["lock"] },
+    { lock: 403, state: 200, failure: "STATE_HTTP_403", operations: ["lock"] },
+    { lock: 200, state: 412, failure: "STATE_STALE_GENERATION", operations: ["lock", "replace", "release"] },
+    { lock: 200, state: 403, failure: "STATE_HTTP_403", operations: ["lock", "replace"] },
+    { lock: 200, state: 503, failure: "STATE_HTTP_503", operations: ["lock", "replace"] },
+])("stops on simulated lock $lock and state $state responses without replay", async ({ lock, state, failure, operations }) => {
+    vi.stubEnv("CLOUD_RUN_JOB", job);
+    vi.stubEnv("PBOS_REHEARSAL_STORAGE_ID", id);
+    const target = "rehearsals/" + id + "/state/genesis-state.json";
+    const observed: string[] = [];
+    const http = async (url: URL, init: RequestInit) => {
+        expect(init.redirect).toBe("error");
+        if (init.method === "DELETE") {
+            observed.push("release");
+            expect(decodeURIComponent(url.pathname)).toBe("/storage/v1/b/" + bucket + "/o/" + target + ".lock");
+            expect(url.searchParams.getAll("ifGenerationMatch")).toEqual(["51"]);
+            return new Response(null, {status:204});
+        }
+        const name = url.searchParams.get("name");
+        const locking = name === target + ".lock";
+        observed.push(locking ? "lock" : "replace");
+        expect(init.method).toBe("POST");
+        expect(name).toBe(locking ? target + ".lock" : target);
+        expect(url.searchParams.getAll("uploadType")).toEqual(["media"]);
+        expect(url.searchParams.getAll("ifGenerationMatch")).toEqual([locking ? "0" : "49"]);
+        const status = locking ? lock : state;
+        if (status !== 200) return new Response(null, {status});
+        return Response.json({bucket, name, generation:"51", md5Hash:createHash("md5").update(String(init.body)).digest("base64")});
+    };
+    await expect(stateRequest({object:"synthetic/genesis-state.json", op:"replace", generation:"49",
+        bytes:"fixture", token:"fixture"}, http)).rejects.toThrow(failure);
+    expect(observed).toEqual(operations);
+});
+
+it.each([403, 412, 503])("does not repeat a journal media insert after HTTP %i", async status => {
+    const journal = bucket + "-journal";
+    const http = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({retentionPolicy:{isLocked:true, retentionPeriod:"31536000"},
+            iamConfiguration:{publicAccessPrevention:"enforced", uniformBucketLevelAccess:{enabled:true}}}))
+        .mockResolvedValueOnce(new Response(null, {status}));
+    const writer = new GcsRemoteDispatchJournal(journal, async () => "fixture", http).forRehearsal();
+    const mission = createRemotePlaybookMission("a".repeat(40), "fixture-worker", "mb03-rehearsal-" + id, id,
+        {missionId:"MB03-MISSION-001", before:"reviewed input", after:"fixture output"});
+    const pending = writer.reserve({mission, authorityId:"fixture", fence:"fixture", approvalDigest:"b".repeat(64),
+        deadline:new Date(Date.now() + 60000).toISOString()}, new AbortController().signal);
+    await expect(pending).rejects.toThrow(status === 412 ? /already reserved/ : /refused admission/);
+    expect(http.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
+    const [input, init] = http.mock.calls[1];
+    const url = new URL(String(input));
+    expect(url.origin + url.pathname).toBe("https://storage.googleapis.com/upload/storage/v1/b/" + journal + "/o");
+    expect(url.searchParams.getAll("name")).toEqual(["pbos-dispatch/rehearsals/" + id]);
+    expect(url.searchParams.getAll("uploadType")).toEqual(["media"]);
+    expect(url.searchParams.getAll("ifGenerationMatch")).toEqual(["0"]);
+    expect(init?.redirect).toBe("error");
 });
