@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - scripts/mb03_review/**
+      - scripts/mb03_loopback/run.py
+      - pbos/production-runtime/neon-fenced-lease-provider.ts
       - pbos/production-runtime/mission001-*.ts
       - pbos/tools/mb03-protected-playbook-codex.ts
       - pbos/master-builder/storage-handoff.ts
@@ -31,6 +33,12 @@ jobs:
           node-version: 22
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm ci --prefix scripts/mb03_review/a1/fixture --ignore-scripts --no-audit --no-fund
+      - name: Fetch and verify pinned emulator
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 2 https://github.com/fsouza/fake-gcs-server/releases/download/v1.56.1/fake-gcs-server_1.56.1_Linux_amd64.tar.gz -o emulator.tgz
+          echo '0f2f9f6884417acd5cc27126a9aa237ccc627372a4aa5008b399641de6db9469  emulator.tgz' | sha256sum -c -
+          tar -xzf emulator.tgz fake-gcs-server
       - name: Exercise one-use claims on disposable PostgreSQL
         shell: bash
         run: |
@@ -46,3 +54,4 @@ jobs:
           for scenario in success lost-response revoke-during-token stale-fence wrong-digest; do
             node --import tsx scripts/mb03_review/a1/integration.cjs "$scenario"
           done
+          python3 -B scripts/mb03_loopback/run.py "$RUNNER_TEMP/fake-gcs-server" --a1

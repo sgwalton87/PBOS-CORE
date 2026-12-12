@@ -123,6 +123,16 @@ async function delivery(db,runtime,entry,publisher){
    providerKey:remoteKeyFingerprint(trust.publicKey),isolationProfile:trust.isolationProfile,operation:'objects.insert/media',ifGenerationMatch:'0',limit:1};
  rule.signature=sign(null,a1SigningBytes('reviewer',payload),reviewer.privateKey).toString('hex');
  let posts=0, delivered;
+ const port=process.env.MB03_TEST_GCS_PORT;
+ const send=global.fetch;
+ const origin='http://127.0.0.1:'+port;
+ if(port){
+   assert.match(port,/^[1-9][0-9]{3,4}$/);
+   assert.equal(scenario,'success');
+   const created=await send(origin+'/storage/v1/b',{method:'POST',redirect:'error',
+     headers:{'content-type':'application/json'},body:json({name:bucket})});
+   assert.equal(created.status,200);
+ }
  global.fetch=async(url,req)=>{
    posts++;
    assert.equal(req.method,'POST');assert.equal(url.origin,'https://storage.googleapis.com');
@@ -134,6 +144,14 @@ async function delivery(db,runtime,entry,publisher){
    assert.deepEqual(JSON.parse(req.body).value,value);
    const md5Hash=createHash('md5').update(req.body).digest('base64');
    assert.equal(req.headers['content-md5'],md5Hash);
+   if(port){
+     const response=await send(origin+url.pathname+url.search,{...req,headers:{'content-type':'application/json','content-md5':md5Hash}});
+     const stored=await send(origin+'/storage/v1/b/'+bucket+'/o/'+encodeURIComponent(name)+'?alt=media',{redirect:'error'});
+     assert.equal(stored.status,200);
+     assert.equal(await stored.text(),req.body);
+     console.log('PASS loopback POST and byte-for-byte GET',response.status,delivered);
+     return response;
+   }
    if(scenario==='lost-response') throw Error('synthetic lost response');
    if(scenario==='wrong-digest') return Response.json({bucket,name,generation:'333',size:String(Buffer.byteLength(req.body)),md5Hash:'changed'});
    return Response.json({bucket,name,generation:'333',size:String(Buffer.byteLength(req.body)),md5Hash});
@@ -170,7 +188,7 @@ async function delivery(db,runtime,entry,publisher){
   assert.equal(await publishOne(service),null);
   await assert.rejects(entry.preserve(value));
   assert.equal(posts,1);
-  console.log('PASS nonce replay, signed output, digest target, simulated storage response, signed receipt, replay suppression');
+  console.log('PASS nonce replay, signed output, digest target, storage response, signed receipt, replay suppression');
  } finally {
   await db.query('SELECT mb03_a1.revoke_attempt($1::uuid)',[attempt]);
   await retained.catch(()=>{});
