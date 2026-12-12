@@ -312,7 +312,7 @@ async function main() {
         const next = await leases.acquire(resource, randomUUID());
         assert.ok(next && next.fencingToken > first.fencingToken);
         assert.equal(await leases.renew(first), false);
-        await leases.release(first);
+        await assert.rejects(leases.release(first), /Fenced lease release was not confirmed\./);
         assert.equal(await leases.assert(next), true);
         await assert.rejects(checkpoints.commit(first, mission, repo, 1n, Buffer.from("stale")), /stale or missing fenced lease/);
         const finalBytes = Buffer.from("second disposable checkpoint");
