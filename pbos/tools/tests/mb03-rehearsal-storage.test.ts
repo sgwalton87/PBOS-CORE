@@ -1,3 +1,5 @@
+import { GcsRemoteDispatchJournal } from "../../master-builder/remote-dispatch-journal";
+import { createRemotePlaybookMission } from "../../master-builder/playbook-remote-mission";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -149,4 +151,26 @@ it.each([
     await expect(stateRequest({object:"synthetic/genesis-state.json", op:"replace", generation:"49",
         bytes:"fixture", token:"fixture"}, http)).rejects.toThrow(failure);
     expect(observed).toEqual(operations);
+});
+
+it.each([403, 412, 503])("does not repeat a journal media insert after HTTP %i", async status => {
+    const journal = bucket + "-journal";
+    const http = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({retentionPolicy:{isLocked:true, retentionPeriod:"31536000"},
+            iamConfiguration:{publicAccessPrevention:"enforced", uniformBucketLevelAccess:{enabled:true}}}))
+        .mockResolvedValueOnce(new Response(null, {status}));
+    const writer = new GcsRemoteDispatchJournal(journal, async () => "fixture", http).forRehearsal();
+    const mission = createRemotePlaybookMission("a".repeat(40), "fixture-worker", "mb03-rehearsal-" + id, id,
+        {missionId:"MB03-MISSION-001", before:"reviewed input", after:"fixture output"});
+    const pending = writer.reserve({mission, authorityId:"fixture", fence:"fixture", approvalDigest:"b".repeat(64),
+        deadline:new Date(Date.now() + 60000).toISOString()}, new AbortController().signal);
+    await expect(pending).rejects.toThrow(status === 412 ? /already reserved/ : /refused admission/);
+    expect(http.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
+    const [input, init] = http.mock.calls[1];
+    const url = new URL(String(input));
+    expect(url.origin + url.pathname).toBe("https://storage.googleapis.com/upload/storage/v1/b/" + journal + "/o");
+    expect(url.searchParams.getAll("name")).toEqual(["pbos-dispatch/rehearsals/" + id]);
+    expect(url.searchParams.getAll("uploadType")).toEqual(["media"]);
+    expect(url.searchParams.getAll("ifGenerationMatch")).toEqual(["0"]);
+    expect(init?.redirect).toBe("error");
 });
