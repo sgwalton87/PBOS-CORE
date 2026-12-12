@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { GcsHostedEvidence } from "../../master-builder/gcs-hosted-evidence";
+import { prepareHostedEvidence } from "../../master-builder/prepared-evidence";
 import { evidenceDigest } from "../../master-builder/remote-attestation";
 import { verifyStateWriter } from "../mb03-protected-playbook-codex";
 const { stateRequest } = require("../../genesis-state/gcs-state-request.cjs");
@@ -18,6 +19,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 it("routes a generation-fenced replacement, its lock and retained evidence to one disposable rehearsal", async () => {
     vi.stubEnv("CLOUD_RUN_JOB", job);
+    vi.stubEnv("CLOUD_RUN_EXECUTION", job + "-fixture");
     vi.stubEnv("PBOS_REHEARSAL_STORAGE_ID", id);
     const object = "synthetic/genesis-state.json";
     const requests: string[] = [];
@@ -48,7 +50,9 @@ it("routes a generation-fenced replacement, its lock and retained evidence to on
             writeFileSync(join(dir, hash), bytes, {mode: 0o600});
             return Response.json({bucket, name:url.searchParams.get("name"), generation:"71", size:String(Buffer.byteLength(bytes))});
         });
-        expect(await archive.preserve({fixture:true})).toMatch(/^[a-f0-9]{64}$/);
+        await expect(archive.preserve({fixture:true})).rejects.toThrow("Reviewed rehearsal artifact required");
+        const prepared = prepareHostedEvidence({fixture:true});
+        expect(await archive.preservePrepared(prepared.body, prepared.digest)).toBe(prepared.digest);
     } finally { rmSync(dir, {recursive:true, force:true}); }
 });
 
@@ -174,3 +178,23 @@ it.each([403, 412, 503])("does not repeat a journal media insert after HTTP %i",
     expect(url.searchParams.getAll("ifGenerationMatch")).toEqual(["0"]);
     expect(init?.redirect).toBe("error");
 });
+
+it("binds the exact prepared UTF-8 body to the offline authorization matrix without conferring trust", () => {
+    vi.stubEnv("CLOUD_RUN_JOB", job);
+    vi.stubEnv("CLOUD_RUN_EXECUTION", job + "-fixture");
+    vi.stubEnv("PBOS_REHEARSAL_STORAGE_ID", "1de355a4-a25a-44bd-8086-ba546b5613b0");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-12T20:00:00Z"));
+    try {
+        const prepared = prepareHostedEvidence({ label: "résultat" });
+        const result = spawnSync("python3", ["-B", "-c", `
+import sys,json
+from test_provider_evidence_review import fixture, SOURCE, NOW, v
+body = sys.stdin.buffer.read()
+packet = fixture(body)
+review = v.review(packet, SOURCE, NOW, body)
+print(json.dumps([packet["decisions"][7]["object"], review["status"], review["authorizedToExecute"]]))
+`], {cwd: join(__dirname, "../../../scripts/mb03_review"), input:prepared.body, encoding:"utf8", timeout:10000});
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual([prepared.name, "MISSING_VALIDATOR_RECEIPT", false]);
+    } finally { clock.mockRestore(); }
+}, 15000);

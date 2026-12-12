@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - scripts/mb03_review/**
+      - pbos/master-builder/prepared-evidence.ts
+      - pbos/master-builder/gcs-hosted-evidence.ts
       - containers/mb03-controller/rehearsal_storage_access.py
       - containers/mb03-controller/resumable_create_permission_proof.py
       - containers/mb03-controller/rehearsal_gate.py

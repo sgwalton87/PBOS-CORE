@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { GcsHostedEvidence } from "../gcs-hosted-evidence";
+import { prepareHostedEvidence } from "../prepared-evidence";
 import { evidenceDigest } from "../remote-attestation";
 import { verifyEvidenceMount } from "../../tools/mb03-protected-playbook-codex";
 
@@ -11,6 +12,7 @@ describe("hosted evidence publication", () => {
     beforeEach(() => { directory = realpathSync(mkdtempSync(join(tmpdir(), "mb03-evidence-"))); });
     afterEach(() => {
         vi.unstubAllEnvs();
+        vi.restoreAllMocks();
         rmSync(directory, { recursive: true });
     });
 
@@ -41,6 +43,54 @@ describe("hosted evidence publication", () => {
         });
         return { writer: new GcsHostedEvidence(directory, async () => "fixture", http), http };
     }
+    it("publishes exactly the reviewed artifact after a delay and input mutation", async () => {
+        const input = { label: "résultat" };
+        const prepared = prepareHostedEvidence(input);
+        expect(Object.isFrozen(prepared)).toBe(true);
+        input.label = "changed";
+        vi.spyOn(Date, "now").mockReturnValue(prepared.expiresAt - 1);
+        const { writer, http } = archive(200, "exact");
+        expect(await writer.preservePrepared(prepared.body, prepared.digest)).toBe(prepared.digest);
+        expect(http.mock.calls[0][1]?.body).toBe(prepared.body);
+        expect(JSON.parse(prepared.body).value.label).toBe("résultat");
+        expect(new URL(String(http.mock.calls[0][0])).searchParams.get("name")).toBe(prepared.name);
+        expect(Date.parse(JSON.parse(prepared.body).retainUntil) - Date.now()).toBeGreaterThanOrEqual(90 * 86400000);
+    });
+
+    it("refuses changed bytes, route, retention, execution and expired artifacts before credentials", async () => {
+        const token = vi.fn(async () => "fixture");
+        const writer = new GcsHostedEvidence(directory, token);
+        const job = "pbos-mb03-playbook-rehearsal";
+        vi.stubEnv("CLOUD_RUN_JOB", job);
+        vi.stubEnv("PBOS_REHEARSAL_STORAGE_ID", "1de355a4-a25a-44bd-8086-ba546b5613b0");
+        vi.stubEnv("CLOUD_RUN_EXECUTION", undefined);
+        expect(() => prepareHostedEvidence({})).toThrow(/execution/);
+        vi.stubEnv("CLOUD_RUN_EXECUTION", job + "-a");
+        const { body, digest, expiresAt } = prepareHostedEvidence({});
+        await expect(writer.preservePrepared(body + " ", digest)).rejects.toThrow(/digest/);
+        const short = body.replace(JSON.parse(body).retainUntil, new Date().toISOString());
+        await expect(writer.preservePrepared(short, evidenceDigest(short))).rejects.toThrow(/retention/);
+        vi.stubEnv("CLOUD_RUN_EXECUTION", job + "-b");
+        await expect(writer.preservePrepared(body, digest)).rejects.toThrow(/binding/);
+        vi.stubEnv("CLOUD_RUN_EXECUTION", job + "-a");
+        vi.stubEnv("PBOS_REHEARSAL_STORAGE_ID", "9397d8a8-a7d8-4274-a72b-7f7490fb2543");
+        await expect(writer.preservePrepared(body, digest)).rejects.toThrow(/binding/);
+        vi.spyOn(Date, "now").mockReturnValue(expiresAt);
+        await expect(writer.preservePrepared(body, digest)).rejects.toThrow(/freshness/);
+        expect(token).not.toHaveBeenCalled();
+    });
+
+    it("rechecks expiry after awaiting identity", async () => {
+        const prepared = prepareHostedEvidence({});
+        const http = vi.fn<typeof fetch>();
+        const writer = new GcsHostedEvidence(directory, async () => {
+            vi.spyOn(Date, "now").mockReturnValue(prepared.expiresAt);
+            return "fixture";
+        }, http);
+        await expect(writer.preservePrepared(prepared.body, prepared.digest)).rejects.toThrow(/freshness/);
+        expect(http).not.toHaveBeenCalled();
+    });
+
     it.each([200, 412])("requires exact mounted bytes after status %i", async status => {
         const { writer, http } = archive(status, "exact");
         expect(await writer.preserve({ fixture: true })).toMatch(/^[a-f0-9]{64}$/);

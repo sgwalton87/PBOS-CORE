@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { evidenceDigest } from "./remote-attestation";
-import { encodeRetainedEvidence, RemoteEvidenceArchive } from "./remote-evidence-archive";
+import { prepareHostedEvidence, verifyPreparedEvidence } from "./prepared-evidence";
+import { RemoteEvidenceArchive } from "./remote-evidence-archive";
 
 const { storageRoutes }: { storageRoutes(): { bucket: string; evidencePrefix: string } } =
     require("../genesis-state/mb03-storage-routes.cjs");
@@ -60,20 +60,32 @@ export class GcsHostedEvidence {
     }
 
     async preserve(value: unknown): Promise<string> {
-        const bytes = encodeRetainedEvidence(value, 90);
-        const digest = evidenceDigest(bytes);
-        const { bucket, evidencePrefix } = storageRoutes();
+        // Rehearsal destinations require the previously reviewed artifact. Never mint
+        // a fresh timestamp (and therefore a different name) on this path.
+        storageRoutes();
+        if (process.env.PBOS_REHEARSAL_STORAGE_ID !== undefined) {
+            throw Error("Reviewed rehearsal artifact required.");
+        }
+        const prepared = prepareHostedEvidence(value);
+        return this.preservePrepared(prepared.body, prepared.digest);
+    }
+
+    /** Integrity check only. Admission and authorization belong to the caller. */
+    async preservePrepared(body: string, expectedDigest: string): Promise<string> {
+        const { bucket, name, digest } = verifyPreparedEvidence(body, expectedDigest);
+        const bytes = Buffer.from(body);
         const endpoint = new URL("https://storage.googleapis.com/upload/storage/v1/b/" + bucket + "/o");
-        const name = evidencePrefix + "/" + digest;
         endpoint.search = new URLSearchParams({ uploadType: "media", name, ifGenerationMatch: "0",
             fields: "bucket,name,generation,size,md5Hash" }).toString();
         const signal = AbortSignal.timeout(10_000);
         const authorization = await this.authorization(signal);
         const md5 = createHash("md5").update(bytes).digest("base64");
+        // Identity lookup may outlive the evidence or its routing context.
+        verifyPreparedEvidence(body, expectedDigest);
         // A lost POST acknowledgment or unreadable 200 body leaves the result unknown.
         // Reconcile the same object without a second POST.
         const response = await this.http(endpoint, { method: "POST", signal, redirect: "error",
-            headers: { authorization, "content-type": "application/json", "content-md5": md5 }, body: bytes.toString("utf8") }).catch(() => undefined);
+            headers: { authorization, "content-type": "application/json", "content-md5": md5 }, body }).catch(() => undefined);
         const receipt = response?.status === 200
             ? await response.json().catch(() => undefined) as Record<string, unknown> | null | undefined
             : undefined;

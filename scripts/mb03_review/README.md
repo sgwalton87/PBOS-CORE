@@ -15,17 +15,40 @@ Google's [Storage discovery document](https://storage.googleapis.com/$discovery/
 3. Engineering maps the provider findings to the ordered storage plan. Require 24 exact decisions including state CREATE and DELETE, lock release, and neighbor isolation. Every result needs a unique lookup reference within the authenticated source. Ambiguous 403s are insufficient.
 4. Separately authorized fixture operators supply five provider-correlated media cases on disposable resources only. Require successful absent creation, failed duplicate, successful current replacement, failed stale replacement and explicit permission denial. Verify actual before/after generations and unchanged controls. A fixture never establishes destination access. No fixture run has been authorized.
 5. An independent validator retrieves originals directly from the provider, authenticates provenance, resolves each reference and checks the normalized mapping, timestamps, context and policy hashes. Compare SHA-256 of the exact private source archive and the canonical JSON packet digest. Any unsupported claim or drift stops review. A digest alone cannot authenticate the provider.
-6. For this prototype, only separately reviewed code can pin a canonical packet digest to the authenticated source SHA-256 under each of policy, authorization and generation. No caller-supplied pins. PlaybookNoReply must independently accept that packet on Core #95 after all observations. A separately verified review record must bind reviewer ID, issue, comment ID, exact digest, verdict and time. Never commit private exports. The test fixtures illustrate the format. Test-only pins have no authority.
+6. The validator attests to the entire normalized packet after authenticating all originals. PlaybookNoReply then records an independent decision for that packet on Core #95. A reviewer signature covers the decision and the exact validator receipt. Keep private exports and private keys outside the repository.
 
-The proposed 900-second ceiling is provisional. Do not extend it to accommodate slow review. The current implementation checks consistency against manually authenticated pins. It has no native Google signature verification or automatic GitHub review ingestion. Before operational use, agree on the provider export format, trusted distribution and freshness window with the independent reviewer. If review cannot complete in time, design a separately approved authenticated receipt channel. Keep the trust store empty until then.
+## Prepare once
 
-## Reproduction
+From the repository root, use the actual rehearsal job, storage UUID and Cloud Run execution environment. The offline command requires CLOUD_RUN_JOB, PBOS_REHEARSAL_STORAGE_ID and CLOUD_RUN_EXECUTION. Leave the path blocked if the execution or evidence value is unknown. Never predict a future execution ID.
+
+```sh
+node_modules/.bin/tsx scripts/mb03_review/prepare.ts INPUT_JSON PRIVATE_ARTIFACT
+```
+
+The command creates a new private file with exclusive creation and prints the bucket, object name, SHA-256 and expiration in Unix milliseconds. Treat the exact file as immutable. Editing, adding a newline or re-encoding changes its digest. Keep the reviewed digest separately. The mb03.retained.v1 envelope contains the value, job, execution, bucket, evidence prefix, preparation time and retention deadline. The provisional 900-second preparation window is added to the 90-day minimum so the full retention period remains at upload time. Expiration requires a fresh preparation and fresh review.
+
+The rehearsal writer refuses implicit preparation via preserve(value). Its lower-level preservePrepared(body, expectedDigest) checks integrity and routing before identity lookup and again before POST. Only an independently authorized caller may supply the reviewed digest and exact UTF-8 body. No automatic execution adapter is installed. In particular the existing rehearsal mount probe cannot upload newly generated evidence through the old path. Non-rehearsal callers retain immediate publication. No retained object is rewritten.
+
+## Validate a packet
 
 Run from the repository root with Python 3 and Node available.
 
 ```sh
 python3 -B -m unittest discover -s scripts/mb03_review -v
-python3 -B scripts/mb03_review/provider_evidence_review.py PACKET_JSON PRIVATE_SOURCE_ARCHIVE
+python3 -B scripts/mb03_review/provider_evidence_review.py PACKET_JSON PRIVATE_SOURCE_ARCHIVE PRIVATE_ARTIFACT
+python3 -B scripts/mb03_review/provider_evidence_review.py PACKET_JSON PRIVATE_SOURCE_ARCHIVE PRIVATE_ARTIFACT --receipts RECEIPTS_JSON
 ```
 
-The first command runs synthetic tests. The second reads local files only. Nonzero means blocked or incomplete. Even a successful storage review cannot authorize execution. Gate A, a fresh preflight, personal custodian signing, nonce validation and executive dispatch approval remain separate governed decisions. No code here invokes the controller or changes either flag.
+Use the [synthetic fixture](test_provider_evidence_review.py) as the field reference for mb03.media.v2. Packet evidence and source are lowercase SHA-256 of the exact artifact and private source archive. The observation window must fit within the artifact lifetime. The unsigned check emits the packet digest and exits nonzero even for structurally valid evidence. Prior v1 packets and per-packet pins cannot be reused.
+
+## Detached signatures
+
+TRUSTED_KEYS is empty. Only a separately reviewed code change may install independently authenticated, distinct raw Ed25519 public keys as lowercase hex under validator and reviewer. The verifier never accepts trust roots from inputs. The test suite uses ephemeral synthetic keys in memory.
+
+Each receipt is a JSON object with a signature field containing a lowercase hex Ed25519 signature. Sign the UTF-8 string returned by signing_message(role, unsignedReceipt). This is mb03.storage.v2/ROLE/HEX where HEX is the SHA-256 of the ASCII JSON encoding produced by Python json.dumps with sorted keys and compact separators. Use this same digest function for the complete packet and signed validator receipt.
+
+- validator includes packet (packet digest), time and verdict AUTHENTICATED_ALL_24_AND_5. Sign after all observations. The attestation covers the policy, context, all exact decisions and media outcomes via the packet digest.
+- reviewer includes packet, validator (digest including the validator signature), time, reviewer (numeric reviewer ID), issue (95), comment (positive comment ID) and verdict ACCEPT_STORAGE_EVIDENCE. Sign after checking the corresponding independent decision.
+- RECEIPTS_JSON contains validator and optionally reviewer. Only both valid signatures produce exit zero. Receipt times use RFC 3339. The checker rechecks expiry after signature verification.
+
+The validator is responsible for authenticating Google's original evidence. The reviewer is responsible for the GitHub decision. The verifier checks their signatures and bindings offline. It does not contact either service. Rechecking the same artifact is read-only and never spends a nonce. Even successful storage review always returns authorizedToExecute false and protectedAdmission BLOCKED. Gate A, a fresh preflight, personal custodian signing, nonce validation and executive dispatch remain separate.
