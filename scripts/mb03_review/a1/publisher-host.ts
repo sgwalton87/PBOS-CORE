@@ -4,7 +4,6 @@ import { readFileSync } from "node:fs";
 import { setTimeout as pause } from "node:timers/promises";
 import { evidenceDigest, evidenceJson, ed25519PublicPemFingerprint } from "../../../pbos/master-builder/remote-attestation";
 import { requireA1Trust } from "../../../pbos/master-builder/storage-handoff";
-import registry from "../../../pbos/master-builder/mb03-storage-trust.json";
 import type { NeonLeaseSql } from "../../../pbos/production-runtime/neon-fenced-lease-provider";
 import { privateDb, verifyHostDbRole } from "./host-db";
 import { googleWorkloadToken, timeLeft } from "./google-identity";
@@ -52,20 +51,19 @@ export function loadPublisherContext(read: (name: string, limit: number) => Buff
             publicKey:createPublicKey(providerPem),isolationProfile:policy.isolationProfile}};
     const {fileExpiry} = verifyPublisherInputs(inputs);
     const key = createPrivateKey(read("validator.pem",4096));
-    verifyValidatorKey(key);
+    const reviewer = verifyValidatorKey(key).reviewer;
     const publicHex = (k: KeyObject) => Buffer.from(k.export({format:"jwk"}).x!, "base64url").toString("hex");
-    const reviewer = (registry.keys as {reviewer?: {publicKey:string}}).reviewer;
     check(new Set([publicHex(createPublicKey(key)), publicHex(createPublicKey(operatorPublicPem)),
-        publicHex(inputs.trust.publicKey), reviewer?.publicKey]).size === 4, "KEY_SEPARATION");
+        publicHex(inputs.trust.publicKey), reviewer.publicKey]).size === 4, "KEY_SEPARATION");
     return {inputs,key,deadline:Math.min(fileExpiry,rule.expires)};
 }
 
 export function verifyValidatorKey(key: KeyObject) {
-    requireA1Trust();
-    const validator = (registry.keys as {validator?:{publicKey:string}}).validator;
+    const keys = requireA1Trust();
     const publicX = createPublicKey(key).export({format:"jwk"}).x;
     check(key.asymmetricKeyType === "ed25519" && key.type === "private" && publicX &&
-        Buffer.from(publicX,"base64url").toString("hex") === validator?.publicKey, "VALIDATOR_IDENTITY");
+        Buffer.from(publicX,"base64url").toString("hex") === keys.validator.publicKey, "VALIDATOR_IDENTITY");
+    return keys;
 }
 
 type Context = {execution:string|null; startedMs:number|null; cutoff:number; sent:boolean; candidate:boolean; claimed:boolean};

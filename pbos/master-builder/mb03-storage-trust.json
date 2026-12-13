@@ -1,5 +1,19 @@
 {
     "version": 1,
     "keys": {},
+    "a1Keys": {
+        "validator": {
+            "owner": "github:368415379",
+            "publicKey": "79f8cb869818ec96275c54588290a4f923e3d9bdd91b3b99e4bd21db30c72ae3",
+            "validFrom": "2026-12-13T08:00:00Z",
+            "validUntil": "2027-01-12T08:00:00Z"
+        },
+        "reviewer": {
+            "owner": "github:359396399",
+            "publicKey": "b7d491cdf68098d61ecc36bb9eff7cfcfcf403c7d958b30dc03e18926bb29afa",
+            "validFrom": "2026-12-13T08:00:00Z",
+            "validUntil": "2027-01-12T08:00:00Z"
+        }
+    },
     "revoked": []
 }
