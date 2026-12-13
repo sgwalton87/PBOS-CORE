@@ -1,0 +1,30 @@
+name: Genesis Playbook build
+on:
+  push:
+    branches: [engineering/genesis-cloud-migration]
+    paths:
+      - .github/workflows/genesis-playbook-build.yml
+      - scripts/genesis-build-playbook.sh
+      - pbos/tools/genesis-cloud-bootstrap.ts
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: genesis-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    if: github.repository == 'sgwalton87/PBOS-CORE' && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Plan in Genesis and compile Playbook main
+        run: bash scripts/genesis-build-playbook.sh
