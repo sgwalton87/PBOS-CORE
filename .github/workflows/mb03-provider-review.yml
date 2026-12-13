@@ -1,7 +1,14 @@
-name: MB03 offline storage evidence review
+name: MB03 storage evidence review and private host image
 on:
+  workflow_dispatch:
+    inputs:
+      reviewed_core:
+        description: Exact reviewed main SHA for inert A1 private host publication only
+        required: true
+        type: string
   pull_request:
     paths:
+      - .github/workflows/mb03-provider-review.yml
       - Dockerfile.mb03-a1-hosts
       - pbos/master-builder/one-shot-fetch.*
       - pbos/genesis-state/a1-mutation-client.cjs
@@ -22,15 +29,15 @@ on:
       - containers/mb03-controller/resumable_create_permission_proof.py
       - containers/mb03-controller/rehearsal_gate.py
       - pbos/genesis-state/mb03-storage-routes.*
-      - .github/workflows/mb03-provider-review.yml
 permissions:
   contents: read
 jobs:
   synthetic-evidence:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
@@ -72,21 +79,81 @@ jobs:
           python3 -B scripts/mb03_loopback/run.py "$RUNNER_TEMP/fake-gcs-server" --a1
 
   private-host-image:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Build without publishing and load every role with networking disabled
+      - name: Build and check the inert private host image
+        run: bash scripts/mb03_review/a1/build-hosts.sh
+
+  publish-private-hosts:
+    name: Publish inert A1 private hosts only
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'sgwalton87/PBOS-CORE' &&
+      github.repository_id == '1321290119' && github.ref == 'refs/heads/main' &&
+      github.actor_id == '294628948' && github.run_attempt == '1' && inputs.reviewed_core == github.sha
+    runs-on: ubuntu-latest
+    environment: pbos-genesis-staging
+    concurrency:
+      group: mb03-staging-a1-hosts
+      cancel-in-progress: false
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      REPOSITORY: us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-a1-hosts
+      REVIEWED_CORE: ${{ inputs.reviewed_core }}
+      DEPLOYER: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check the approved source and inert image before cloud authentication
+        shell: bash
         run: |
-          set -eu
-          docker build -f Dockerfile.mb03-a1-hosts -t mb03-a1-hosts:test .
-          test "$(docker run --rm --network=none mb03-a1-hosts:test)" = A1_HOSTS_INERT
-          docker run --rm --network=none mb03-a1-hosts:test -e '
-            if (process.getuid() === 0) process.exit(1);
-            for (const role of ["issuer","cloud-run-host","publisher-host","mutation-service","retrospective"]) {
-              require("./scripts/mb03_review/a1/"+role+".ts");
-            }
-          '
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$REVIEWED_CORE"
+          test "$(git rev-parse HEAD)" = "$REVIEWED_CORE"
+          test "$DEPLOYER" = pbos-github-deployer@pbos-genesis-staging.iam.gserviceaccount.com
+          test "$PROVIDER" = projects/211508256780/locations/global/workloadIdentityPools/pbos-github-actions/providers/pbos-github
+          bash scripts/mb03_review/a1/build-hosts.sh
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          workload_identity_provider: ${{ env.PROVIDER }}
+          service_account: ${{ env.DEPLOYER }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f
+      - name: Publish once and verify the remote digest and image ID
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
+          image="$REPOSITORY:$REVIEWED_CORE-$GITHUB_RUN_ID"
+          local_id=$(docker image inspect mb03-a1-hosts:test --format '{{.Id}}')
+          [[ "$local_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker tag "$local_id" "$image"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$REVIEWED_CORE"
+          docker push "$image" | tee "$RUNNER_TEMP/push.log"
+          digest=$(awk '/digest: sha256:/ {print $3}' "$RUNNER_TEMP/push.log")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$(gcloud artifacts docker images describe "$image" --project=pbos-genesis-staging --format='value(image_summary.digest)')" = "$digest"
+          pinned="$REPOSITORY@$digest"
+          docker pull --platform linux/amd64 "$pinned"
+          test "$(docker image inspect "$pinned" --format '{{.Id}}')" = "$local_id"
+          jq -n --arg core "$REVIEWED_CORE" --arg image "$pinned" --arg id "$local_id" --arg run "$GITHUB_RUN_ID" \
+            '{core:$core,image:$image,imageId:$id,run:$run,missionExecutionAuthorized:false}' \
+            > "$RUNNER_TEMP/mb03-host-publication.json"
+          cat "$RUNNER_TEMP/mb03-host-publication.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mb03-host-publication-${{ github.sha }}
+          path: ${{ runner.temp }}/mb03-host-publication.json
+          if-no-files-found: error
