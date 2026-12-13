@@ -4,6 +4,8 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import candidate from "../infra/mb03/mission-001-forward-candidate.json";
+import { forwardDecisions, verifyForwardDecisions } from "../pbos/production-runtime/mission001-a1-decisions";
+import trust from "../pbos/master-builder/mb03-storage-trust.json";
 import * as claims from "../pbos/production-runtime/mission-forward-claim";
 import * as coordinator from "../pbos/production-runtime/hosted-forward-continuation";
 import { constructForwardDeploymentDecision } from "../pbos/production-runtime/mission-forward-decision";
@@ -39,7 +41,15 @@ function receiptFixture() {
     }};
 }
 
-function fixture(packet?: ReturnType<typeof receiptFixture>) {
+function trustedFixture() {
+    const entry = (owner: string, char: string) => ({owner, publicKey: char.repeat(64),
+        validFrom: new Date(Date.now()-60_000).toISOString(), validUntil: new Date(Date.now()+60_000).toISOString()});
+    vi.spyOn(trust, "keys", "get").mockReturnValue({
+        reviewer:entry("github:359396399","a"), validator:entry("independent-fixture","b")
+    });
+}
+
+function fixture(packet?: ReturnType<typeof receiptFixture>, legacy = false) {
     const directory = realpathSync(mkdtempSync(join(tmpdir(), "mb03-forward-controller-")));
     directories.push(directory);
     const keys = generateKeyPairSync("ed25519");
@@ -56,7 +66,8 @@ function fixture(packet?: ReturnType<typeof receiptFixture>) {
         repository: candidate.repository, commit: candidate.originalSource, operatorId: "viveca-walton",
         scopeDigest: supplied.decisionSha256, issuedAt: new Date(Date.now() - 1000).toISOString(),
         expiresAt: new Date(Date.now() + 120_000).toISOString(), nonce};
-    const approval = {payload, signatureBase64: sign(null, hostedApprovalSigningBytes(payload), keys.privateKey).toString("base64")};
+    const bound = legacy ? payload : {...payload,a1BoundarySha256:"1".repeat(64),a1ManifestSha256:"2".repeat(64)};
+    const approval = {payload:bound, gateAComment:101, ownerComment:202, signatureBase64: sign(null, hostedApprovalSigningBytes(bound), keys.privateKey).toString("base64")};
     const decisionFile = join(directory, "decision.json"), rehearsalFile = join(directory, "rehearsal.json");
     writeFileSync(decisionFile, JSON.stringify(supplied), {mode: 0o600});
     // Input parsing is separate from provider authentication. The real observer
@@ -128,6 +139,7 @@ describe("protected forward controller boundary", () => {
 
     it("requires signed packet and exact receipt on the non-retry controller before staging", () => {
         const packet = receiptFixture(), f = fixture(packet);
+        trustedFixture();
         const read = () => f.key;
         expect(preflightProtectedForward(f.env, read).nonce).toBe(f.nonce);
         for (const overrides of [{PBOS_MISSION_EXECUTION_APPROVED: "false"}, {CLOUD_RUN_TASK_ATTEMPT: "1"},
@@ -142,6 +154,43 @@ describe("protected forward controller boundary", () => {
         }
         expect(() => claims.assertForwardExecutionAuthorized(f.nonce, f.supplied.decisionSha256)).toThrow();
     });
+
+    it("rejects legacy, untrusted and tampered A1 bindings before staging", () => {
+        const legacy = fixture(receiptFixture(), true);
+        expect(() => preflightProtectedForward(legacy.env, () => legacy.key)).toThrow("A1_ISSUER_FORWARD_DECISIONS");
+        const f = fixture(receiptFixture());
+        vi.spyOn(trust, "keys", "get").mockReturnValue({});
+        expect(() => preflightProtectedForward(f.env, () => f.key)).toThrow("STORAGE_HANDOFF_TRUST");
+        for (const field of ["a1ManifestSha256", "a1BoundarySha256"]) {
+            const altered = {...f.approval, payload: {...f.approval.payload,[field]:"3".repeat(64)}};
+            const env = {...f.env, PBOS_RECOVERY_APPROVAL_JSON:JSON.stringify(altered)};
+            expect(() => preflightProtectedForward(env, () => f.key)).toThrow("FORWARD_CONTROLLER_AUTHORITY");
+        }
+    });
+
+    it.each(["match","wrong reviewer","wrong issue","engineering only","edited","old executive","wrong signature","wrong boundary"])(
+        "checks independent A1 decisions through the issuer reader (%s)",async scenario=>{
+            const f = fixture(receiptFixture());
+            const {gate,executive}=forwardDecisions(f.approval);
+            const request:typeof fetch = async (url, init) => {
+                expect(init?.method).toBe("GET");
+                const id=Number(String(url).split("/").pop());
+                const isGate=id===101;
+                const issue=isGate && scenario!=="wrong issue"?95:324;
+                const created=new Date(Date.now()-(isGate?8000:scenario==="old executive"?5000:0)).toISOString();
+                const repo="sgwalton87/PBOS-CORE";
+                return Response.json({id,user:{type:"User",id:isGate && scenario!=="wrong reviewer"?359396399:294628948},
+                    created_at:created,updated_at:scenario==="edited"?"edited":created,
+                    issue_url:"https://api.github.com/repos/"+repo+"/issues/"+issue,
+                    html_url:"https://github.com/"+repo+"/issues/"+issue+"#issuecomment-"+id,
+                    body:isGate ? scenario==="engineering only"?"I accept the amended engineering scope":
+                        scenario==="wrong boundary"?gate.replace("1".repeat(64),"b".repeat(64)):gate :
+                        scenario==="wrong signature"?executive+" changed":executive});
+            };
+            const result=verifyForwardDecisions(f.approval,"fixture",request);
+            if (scenario==="match") await expect(result).resolves.toBeUndefined();
+            else await expect(result).rejects.toThrow("A1_ISSUER");
+        });
 
     it("limits authority to the verified nonce, decision, execution and lifetime, including detached work", async () => {
         const f = fixture(), name = f.env.CLOUD_RUN_EXECUTION, digest = f.supplied.decisionSha256;

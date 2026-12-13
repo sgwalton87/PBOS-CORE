@@ -17,7 +17,7 @@ export interface GithubDraftReference {
 }
 
 export class MissingDraftAcknowledgment extends Error {
-  constructor() { super("Disposable draft: lost create acknowledgment."); }
+  constructor() { super("Draft: lost create acknowledgment."); }
 }
 
 export interface GitHubPrApi {
@@ -178,13 +178,16 @@ async function publish(api: GitHubPrApi, lease: HostedExecutionLease,
   try {
     pr = await api.createPullRequest(input.repository,input.branch,baseRef,input.title,input.body);
   } catch (error) {
-    if (input.repository !== rehearsalRepository || !(error instanceof MissingDraftAcknowledgment)) throw error;
-    // The disposable draft may already exist. Recover only the exact draft while both leases remain current.
+    const forward = successor && input.repository === "sgwalton87/playbook-platform" &&
+      input.missionId === "MB03-MISSION-001" && verifiedHead;
+    if ((!forward && input.repository !== rehearsalRepository) || !(error instanceof MissingDraftAcknowledgment)) throw error;
+    // Only a missing response from this submission permits adoption. Never repeat the POST.
     await fence();
     const observed = await api.findPullRequest(input.repository,input.branch,baseRef);
     if (!observed) throw error;
     return { ...await verifyExistingDraft(observed, verifiedHead), creationAcknowledgment: "RECOVERED_BY_READ_BACK" };
   }
+  if (successor) await fence();
   if (!Number.isSafeInteger(pr.number) || pr.number < 1 || pr.url !== `https://github.com/${input.repository}/pull/${pr.number}`) {
     throw new Error("GitHub returned untrusted Playbook PR URL.");
   }

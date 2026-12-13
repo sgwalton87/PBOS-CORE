@@ -26,6 +26,7 @@ import { CLEAN_REHEARSAL_NEON_DATABASE, HOSTED_NEON_DATABASE, MISSION_NEON_BRANC
 import { NeonDisposableGenesisState } from "../production-runtime/neon-disposable-genesis-state";
 import { composeHostedNeonExecutor } from "../production-runtime/hosted-neon-executor-composition";
 import { resolveRuntimeCredentials } from "../production-runtime/a1-credentials";
+import { forwardDecisions, verifyForwardDecisions } from "../production-runtime/mission001-a1-decisions";
 import { enterMission001 } from "../production-runtime/mission001-a1";
 import type { NeonLeaseSql } from "../production-runtime/neon-fenced-lease-provider";
 import {
@@ -498,6 +499,8 @@ export function preflightProtectedForward(env: NodeJS.ProcessEnv, readOperator: 
     if (env.CLOUD_RUN_EXECUTION === decision.latestExecution ||
         receiptSha256 !== decision.rehearsalReceiptSha256 || packet.reviewComment !== decision.rehearsalReviewComment)
         throw Error("FORWARD_CONTROLLER_BINDING");
+    forwardDecisions(forward.approval);
+    requireStorageTrust();
     return forward;
 }
 
@@ -816,15 +819,18 @@ export async function runProtectedMb03PlaybookCodex(
             !env.PBOS_GITHUB_APP_WRITER_GRANT_JSON?.trim()) throw Error("FORWARD_CONTROLLER_BINDING");
         if (!checkedForward) throw Error("FORWARD_CONTROLLER_AUTHORITY");
         const forward = checkedForward;
+        await verifyForwardDecisions(forward.approval, forward.githubReadToken);
         if (mission.approval.payload.nonce !== interruptedPlan.nonce) throw Error("FORWARD_PACKAGE_NONCE");
         validateProtectedPlaybookMissionFile(mission, originalPlanReadyPublicKey(interruptedPlan, operatorPublicKey),
             new Date(mission.approval.payload.issuedAt));
-        const github = await GitHubAppPlaybookPrApi.fromRecoveryWriterGrant(
+        const github = await GitHubAppPlaybookPrApi.fromForwardWriterGrant(
             env.PBOS_GITHUB_APP_WRITER_GRANT_JSON, forward.approval.payload.expiresAt);
         const executionName = env.CLOUD_RUN_EXECUTION ?? "";
         return dispatchProtectedForwardContinuation({composition, approval: forward.approval,
             ownerNonce: forward.nonce, github, journal: dispatchJournal, supplied: forward.supplied, executionName,
             observe: async () => {
+                requireStorageTrust();
+                await verifyForwardDecisions(forward.approval, forward.githubReadToken);
                 const stateNow = disposableStateObject(config.PBOS_DISPOSABLE_STATE_FILE).read();
                 if (stateNow.generation !== d.stateGeneration ||
                     createHash("sha256").update(stateNow.bytes).digest("hex") !== d.stateSha256)

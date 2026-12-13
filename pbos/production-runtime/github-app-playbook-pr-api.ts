@@ -8,10 +8,16 @@ import { withRehearsalPublisherFence, type HostedExecutionLease, type RehearsalW
 import { verifyRehearsalWorkerOutput, type RehearsalPublicationContext } from "./rehearsal-worker-output";
 import { rehearsalRepositoryId } from "./fenced-playbook-pr-executor";
 import { rehearsalBranch, rehearsalFixture } from "./rehearsal-destination";
+import forward from "../../infra/mb03/mission-001-forward-candidate.json";
+import { evidenceDigest } from "../master-builder/remote-attestation";
+import { oneShotMutations } from "../master-builder/one-shot-fetch.cjs";
+const platformId = 1273877600;
+const platformWriter = 362845364;
 type Json = Record<string,unknown>;
 const rehearsalPath = "docs/pbos-missions/MB03-MISSION-001.md";
 export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   private repository: FencedPrInput["repository"] = "sgwalton87/playbook-platform";
+  private forward?: { body?: string; branchSent?: boolean; branchConfirmed?: boolean; commitSent?: boolean; head?: string };
   private fixtureBranch?: string;
   private rehearsalDraft?: { body: string; writerBotId: number };
   constructor(private readonly token: string, private readonly request: typeof fetch = fetch) {
@@ -20,7 +26,18 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   /** The protected binding contains the provider's token issuance response. Keep it out of logs.
    * Confirm live installation repository selection before the controller touches the interrupted state. */
   static async fromRecoveryWriterGrant(raw: string, requiredUntil: string, request: typeof fetch = fetch) {
-    return this.fromGrant(raw, requiredUntil, "sgwalton87/playbook-platform", 1273877600, request);
+    return this.fromGrant(raw, requiredUntil, "sgwalton87/playbook-platform", platformId, request);
+  }
+
+  /** Exactly one Platform branch, one conditional edit and one draft. Never promote a rehearsal writer. */
+  static async fromForwardWriterGrant(raw: string, requiredUntil: string, request: typeof fetch = oneShotMutations) {
+    const client = await this.fromRecoveryWriterGrant(raw, requiredUntil, request);
+    const repo = await client.api("GET", client.repo(forward.repository));
+    if (repo.id !== platformId || repo.full_name !== forward.repository || repo.default_branch !== "main" ||
+        repo.archived !== false || repo.disabled !== false || repo.has_pull_requests !== true)
+      throw Error("FORWARD_REPOSITORY_CHANGED");
+    client.forward = {};
+    return client;
   }
 
   /** Verify the writer and the exact unused fixture destination before consuming approval. */
@@ -149,6 +166,7 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   }
   private allowedProposal(branch: string): boolean {
+    if (this.forward) return branch === forward.publication.branch;
     return this.repository === rehearsalRepository ? this.fixtureBranch !== undefined && branch === this.fixtureBranch : /^pbos\/mission-[a-zA-Z0-9_-]{1,90}$/.test(branch);
   }
   private get baseRef(): string {
@@ -190,7 +208,18 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
   }
   async createBranch(repository:string,branch:string,fromSha:string):Promise<void> {
     if(!this.allowedProposal(branch) || (repository === rehearsalRepository && fromSha !== rehearsalBase) || !/^[a-f0-9]{40}$/i.test(fromSha))throw new Error("Branch mutation invalid.");
-    await this.api("POST",`${this.repo(repository)}/git/refs`,{ref:`refs/heads/${branch}`,sha:fromSha});
+    if (this.forward) {
+      if (fromSha !== forward.publication.candidatePublicationBase || this.forward.branchSent)
+        throw Error("FORWARD_BRANCH_SCOPE");
+      this.forward.branchSent = true;
+    }
+    const ref = await this.api("POST",`${this.repo(repository)}/git/refs`,{ref:`refs/heads/${branch}`,sha:fromSha});
+    if (this.forward) {
+      const target = ref.object as Json | undefined;
+      if (ref.ref !== "refs/heads/" + branch || target?.type !== "commit" || target.sha !== fromSha)
+        throw Error("FORWARD_BRANCH_UNCONFIRMED");
+      this.forward.branchConfirmed = true;
+    }
   }
   async assertCommitTree(repository: string, revision: string, expectedTree: string) {
     if (!/^[a-f0-9]{40}$/.test(revision) || !/^[a-f0-9]{40}$/.test(expectedTree)) throw Error("SUCCESSOR_TREE_PIN");
@@ -261,6 +290,13 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
         input.path !== `docs/pbos-missions/${input.missionId}.md` || !/^[a-f0-9]{40}$/.test(input.baseSha)) {
       throw new Error("Tracked mission commit is outside the allowed scope.");
     }
+    if (this.forward) {
+      if (!this.forward.branchConfirmed || this.forward.commitSent || input.missionId !== forward.missionId ||
+          input.path !== forward.publication.path || input.baseSha !== forward.publication.candidatePublicationBase ||
+          evidenceDigest(Buffer.from(input.content)) !== forward.publication.contentSha256)
+        throw Error("FORWARD_EDIT_SCOPE");
+      this.forward.commitSent = true;
+    }
     // The Contents API's blob precondition cannot fence a concurrent change to a
     // different path on this branch. GitHub checks expectedHeadOid atomically.
     const result = await this.api("POST", "/graphql", {
@@ -277,10 +313,11 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     if (result.errors || typeof head !== "string" || !/^[a-f0-9]{40}$/.test(head)) {
       throw new Error("GitHub did not confirm a conditional tracked-file commit.");
     }
+    if (this.forward) this.forward.head = head;
     return head;
   }
   async createFile(repository:string,branch:string,path:string,content:string,message:string):Promise<void> {
-    if(repository === rehearsalRepository || !this.allowedProposal(branch)||
+    if(this.forward || repository === rehearsalRepository || !this.allowedProposal(branch)||
       !/^docs\/pbos-missions\/[a-zA-Z0-9_-]+\.md$/.test(path))throw new Error("File mutation invalid.");
     await this.api("PUT",`${this.repo(repository)}/contents/${path}`,{
       branch,message,content:Buffer.from(content,"utf8").toString("base64")
@@ -305,12 +342,23 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     if(base!==this.baseRef||!this.allowedProposal(branch))throw new Error("PR mutation invalid.");
     const path = this.repo(repository) + "/pulls";
     const payload = {head: branch, base, title, body, draft: true};
-    const j = repository === rehearsalRepository
-      ? await this.readRehearsalCreateResponse(path, payload)
+    if (this.forward) {
+      if (!this.forward.head || this.forward.body || title !== "Review " + forward.missionId + " bounded change" ||
+          !/^Forward candidate evidence: (?!0{64})[0-9a-f]{64}$/.test(body)) throw Error("FORWARD_DRAFT_SCOPE");
+      // Burn the single POST before I/O, including on a lost acknowledgment.
+      this.forward.body = body;
+    }
+    const j = this.forward || repository === rehearsalRepository
+      ? await this.readDraftCreateResponse(path, payload)
       : await this.api("POST", path, payload);
-    return this.validPr(j, repository, branch);
+    const created = this.validPr(j, repository, branch);
+    if (this.forward) {
+      const observed = await this.findPullRequest(repository, branch, base);
+      if (!observed || created.number !== observed.number) throw Error("FORWARD_DRAFT_UNCONFIRMED");
+    }
+    return created;
   }
-  private async readRehearsalCreateResponse(path: string, payload: Json): Promise<Json> {
+  private async readDraftCreateResponse(path: string, payload: Json): Promise<Json> {
     let response: Response;
     try {
       response = await this.send("POST", path, payload);
@@ -338,6 +386,14 @@ export class GitHubAppPlaybookPrApi implements GitHubPrApi {
     if (/^pbos\/mission-MB03-MISSION-(001|002)$/.test(branch) || repository === rehearsalRepository) {
       const head = j.head as Json | undefined;
       const base = j.base as Json | undefined;
+      if (this.forward) {
+        const user = j.user as Json | undefined;
+        if (!this.forward.body || j.body !== this.forward.body || user?.type !== "Bot" ||
+            head?.sha !== this.forward.head || base?.sha !== forward.publication.candidatePublicationBase ||
+            user.id !== platformWriter || user.login !== "pbos-mb03-staging-writer[bot]" ||
+            (head?.repo as Json | undefined)?.id !== platformId || (base?.repo as Json | undefined)?.id !== platformId)
+          throw Error("FORWARD_DRAFT_PROVENANCE");
+      }
       if (this.repository === rehearsalRepository && (!this.rehearsalDraft || j.body !== this.rehearsalDraft.body ||
           (j.user as Json | undefined)?.id !== this.rehearsalDraft.writerBotId || (j.user as Json | undefined)?.type !== "Bot" ||
           (head?.repo as Json | undefined)?.id !== rehearsalRepositoryId || (base?.repo as Json | undefined)?.id !== rehearsalRepositoryId)) {
