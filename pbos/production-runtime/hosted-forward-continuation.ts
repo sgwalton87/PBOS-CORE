@@ -164,11 +164,14 @@ export async function executeForwardCandidate(
             throw Error("FORWARD_PREIMAGE_DRIFT");
     };
 
-    const inspect = async () => {
+    const checkDestination = async () => {
         await base();
         await github.assertUnpublished(
             c.repository, c.publication.branch
         );
+    };
+    const inspect = async () => {
+        await checkDestination();
         return inspectDeployment();
     };
 
@@ -226,6 +229,10 @@ export async function executeForwardCandidate(
                 sandbox
             );
 
+            // A known destination conflict must not consume a signed nonce.
+            // Keep the fresh reads on both sides of the create-only claim.
+            await checkDestination();
+            if (!await guard()) throw Error("FORWARD_FENCE_OR_EXPIRY");
             if (!await admission.recordApprovalNonce(
                 nonce, c.missionId, c.repository,
                 signed.payload.expiresAt

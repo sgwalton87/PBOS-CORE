@@ -1705,6 +1705,7 @@ describe("integrated forward coordinator", () => {
                     }, sandbox));
             }
 
+            const recordNonce = vi.spyOn(composition.adapters.admission, "recordApprovalNonce");
             const realCoordinator = forwardCoordinator.executeForwardCandidate;
             vi.spyOn(forwardCoordinator, "executeForwardCandidate").mockImplementation(
                 (...args) => { args[8] = f.api; return realCoordinator(...args); });
@@ -1782,6 +1783,11 @@ describe("integrated forward coordinator", () => {
 
             } else {
                 await expect(execute()).rejects.toThrow();
+
+                if (scenario === "base drift" || scenario === "existing draft") {
+                    expect(recordNonce).not.toHaveBeenCalled();
+                    expect(journal.claimMission001Forward).not.toHaveBeenCalled();
+                }
 
                 if (scenario === "lost draft acknowledgment") {
                     expect(draftCount).toBe(1);

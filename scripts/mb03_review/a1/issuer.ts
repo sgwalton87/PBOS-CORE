@@ -228,6 +228,24 @@ export async function issue(db: NeonLeaseSql, bytes: Buffer, packageBytes: Buffe
 /** Only an independently provisioned host has a login with the narrow INSERT capability. */
 async function main() {
     const [mode,manifestFile,publicFile,packageFile,comment,...extra] = process.argv.slice(2);
+    if (mode === "platform-target") {
+        check(process.argv.length === 3, "ARGUMENTS");
+        const token = process.env.PBOS_A1_GITHUB_READ_TOKEN;
+        check(token && !/\s/.test(token), "READ_TOKEN");
+        const {verifyForwardTarget} = await import("../../../pbos/production-runtime/forward-host-observation.js");
+        const deadline = Date.now() + 30_000;
+        const target = await verifyForwardTarget(async url => {
+            check(url.startsWith("https://api.github.com/repos/sgwalton87/playbook-platform/") ||
+                url === "https://api.github.com/repos/sgwalton87/playbook-platform", "PLATFORM_URL");
+            const result = await fetch(url, {method:"GET", redirect:"error", cache:"no-store",
+                headers:{Authorization:"Bearer " + token, Accept:"application/vnd.github+json"},
+                signal:AbortSignal.timeout(timeLeft(deadline))});
+            if (result.status !== 200) { await result.body?.cancel(); throw Error("A1_ISSUER_PLATFORM_READ"); }
+            return await boundedJson(result, 2*1024*1024) as Record<string,unknown>;
+        });
+        console.log(JSON.stringify({target, admissionIssued:false, missionExecutionAuthorized:false}));
+        return;
+    }
     check(["boundary","preview","owner-text","issue"].includes(mode) && manifestFile && extra.length === 0, "ARGUMENTS");
     const bytes = readFileSync(manifestFile);
     if (mode === "boundary") {

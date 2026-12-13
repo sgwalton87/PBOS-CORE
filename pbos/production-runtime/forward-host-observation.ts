@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { inflateRawSync } from "node:zlib";
 import candidate from "../../infra/mb03/mission-001-forward-candidate.json";
 import fixture from "./rehearsal-fixture.json";
+import lineage from "../../infra/mb03/mission-001-continuation-review.json";
 import { evidenceDigest, evidenceJson, evidenceSha256 } from "../master-builder/remote-attestation";
 import { expectedForwardClaim } from "./mission-forward-claim";
 import { constructForwardDeploymentDecision, type ForwardDecisionInputs } from "./mission-forward-decision";
@@ -310,56 +311,79 @@ export function verifyForwardHostParity(receipt: Json): {record: Json; reviewCom
     return parity as {record: Json; reviewComment: number};
 }
 
+type GithubRead = (url: string, github: boolean) => Promise<Json>;
+
+async function sourceFile(get: GithubRead, repository: string, path: string, sha: string) {
+    const item = await get(`https://api.github.com/repos/${repository}/contents/${path}?ref=${sha}`, true);
+    assert.equal(item.type, "file", "FORWARD_SOURCE_FILE_TYPE");
+    assert.equal(item.path, path, "FORWARD_SOURCE_FILE_PATH");
+    assert.equal(item.encoding, "base64", "FORWARD_SOURCE_FILE_ENCODING");
+    assert.ok(typeof item.content === "string" && item.content.length > 0 && item.content.length <= 2 * 1024 * 1024, "FORWARD_SOURCE_FILE_SIZE");
+    const encoded = item.content.replace(/[\r\n]/g, "");
+    const raw = Buffer.from(encoded, "base64");
+    assert.equal(raw.toString("base64"), encoded, "FORWARD_SOURCE_FILE_BASE64");
+    const blob = createHash("sha1").update(`blob ${raw.length}\0`).update(raw).digest("hex");
+    assert.equal(item.sha, blob, "FORWARD_SOURCE_FILE_BLOB");
+    return {raw, blob};
+}
+
+// The issuer and controller check the same Playbook target. This function can
+// run before issuing credentials or asking for a signature. It grants no authority.
+export async function verifyForwardTarget(get: GithubRead) {
+    const {repository, publication, originalSource} = candidate;
+    const {path, candidatePublicationBase: base} = publication;
+    const root = `https://api.github.com/repos/${repository}`;
+    const metadata = await get(root, true);
+    same([metadata.id, metadata.full_name, metadata.default_branch, metadata.archived, metadata.disabled,
+        metadata.has_pull_requests], [1273877600, repository, "main", false, false, true], "FORWARD_MISSION_REPOSITORY");
+    const workflowPath = ".github/workflows/ci.yml";
+    const [ref, commit, source, destination, ci, workflow] = await Promise.all([
+        get(root + "/git/ref/heads/main", true), get(root + "/git/commits/" + base, true),
+        sourceFile(get, repository, path, originalSource), sourceFile(get, repository, path, base),
+        sourceFile(get, repository, workflowPath, base), get(root + "/actions/workflows/327448423", true)
+    ]);
+    same([ref.ref, ref.object?.type, ref.object?.sha], ["refs/heads/main", "commit", base], "FORWARD_PUBLICATION_BASE_DRIFT");
+    same([commit.sha, commit.tree?.sha], [base, lineage.decision.baseTree], "FORWARD_BASE_TREE");
+    assert.ok(source.blob === lineage.decision.beforeBlob && source.raw.equals(destination.raw), "FORWARD_PREIMAGE_DRIFT");
+    const workflowSha256 = evidenceDigest(ci.raw);
+    assert.equal(workflowSha256, "d48ef5d104a49e2a50d6357214c81c8295390d747ba36890bcc8304839777215", "FORWARD_MISSION_CI_POLICY");
+    same([workflow.id, workflow.path, workflow.state], [327448423, workflowPath, "active"], "FORWARD_CI_WORKFLOW");
+    return {
+        scope: {repository, repositoryId: 1273877600, baseRef: "main", ...publication},
+        originalSource, beforeBlob: source.blob, baseTree: commit.tree.sha,
+        ci: {workflowId: 327448423, workflowPath, workflowSha256, event: "workflow_dispatch", requiredJobs: ["Dependency security audit", "validate"]}
+    };
+}
+
 async function verifySourcePolicies(receipt: Json, commit: string, get: (url: string, github: boolean) => Promise<Json>) {
     assert.match(receipt.attemptNonce, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/, "FORWARD_REHEARSAL_ATTEMPT");
-    const file = async (repository: string, path: string, sha: string) => {
-        const item = await get(`https://api.github.com/repos/${repository}/contents/${path}?ref=${sha}`, true);
-        assert.equal(item.type, "file", "FORWARD_SOURCE_FILE_TYPE");
-        assert.equal(item.path, path, "FORWARD_SOURCE_FILE_PATH");
-        assert.equal(item.encoding, "base64", "FORWARD_SOURCE_FILE_ENCODING");
-        assert.ok(typeof item.content === "string" && item.content.length > 0 && item.content.length <= 2 * 1024 * 1024, "FORWARD_SOURCE_FILE_SIZE");
-        const encoded = item.content.replace(/[\r\n]/g, "");
-        const raw = Buffer.from(encoded, "base64");
-        assert.equal(raw.toString("base64"), encoded, "FORWARD_SOURCE_FILE_BASE64");
-        const blob = createHash("sha1").update(`blob ${raw.length}\0`).update(raw).digest("hex");
-        assert.equal(item.sha, blob, "FORWARD_SOURCE_FILE_BLOB");
-        return {raw, blob};
-    };
     const publisherPaths = ["pbos/production-runtime/fenced-playbook-pr-executor.ts", "pbos/production-runtime/github-app-playbook-pr-api.ts",
         "pbos/production-runtime/hosted-forward-continuation.ts", "pbos/production-runtime/hosted-playbook-codex-composition.ts", "pbos/production-runtime/rehearsal-destination.ts"];
     const verifierPaths = ["pbos/master-builder/independent-disposable-verifier.ts", "pbos/tools/mb03-verify-terminal-delivery.ts", "containers/mb03-controller/rehearsal_gate.py",
         "pbos/production-runtime/rehearsal-fixture.json", "infra/mb03/mission-001-forward-candidate.json", "pbos/production-runtime/forward-host-observation.ts", "pbos/tools/mb03-protected-playbook-codex.ts"];
     const pin = async (paths: string[]) => Object.fromEntries(await Promise.all(paths.map(async path => {
-        const {raw, blob} = await file(CORE, path, commit);
+        const {raw, blob} = await sourceFile(get, CORE, path, commit);
         if (path === "infra/mb03/mission-001-forward-candidate.json") same(JSON.parse(raw.toString("utf8")), candidate, "FORWARD_SOURCE_CANDIDATE");
         if (path === "pbos/production-runtime/rehearsal-fixture.json") same(JSON.parse(raw.toString("utf8")), fixture, "FORWARD_SOURCE_FIXTURE");
         return [path, {blob, sha256: evidenceDigest(raw)}];
     })));
     const [publisher, verifier] = await Promise.all([pin(publisherPaths), pin(verifierPaths)]);
-    const missionRoot = `https://api.github.com/repos/${candidate.repository}`, fixtureRoot = `https://api.github.com/repos/${fixture.repository}`;
-    assert.equal((await get(missionRoot, true)).id, 1273877600, "FORWARD_MISSION_REPOSITORY");
+    const {scope: missionScope, ci: missionCi} = await verifyForwardTarget(get);
+    const fixtureRoot = `https://api.github.com/repos/${fixture.repository}`;
     const fixtureRepo = await get(fixtureRoot, true);
     assert.equal(fixtureRepo.id, fixture.repositoryId, "FORWARD_REHEARSAL_REPOSITORY");
     assert.equal(fixtureRepo.private, true, "FORWARD_REHEARSAL_PRIVACY");
-    for (const [root, branch, sha] of [[missionRoot, "main", candidate.publication.candidatePublicationBase], [fixtureRoot, fixture.baseRef, fixture.baseSha]]) {
-        const ref = await get(`${root}/git/ref/heads/${branch}`, true);
-        assert.equal(ref.ref, "refs/heads/" + branch, "FORWARD_PUBLICATION_REF");
-        assert.equal(ref.object?.type, "commit", "FORWARD_PUBLICATION_REF_TYPE");
-        assert.equal(ref.object?.sha, sha, "FORWARD_PUBLICATION_BASE_DRIFT");
-    }
-    const missionWorkflowPath = ".github/workflows/ci.yml", fixtureWorkflowPath = ".github/workflows/verify-disposable-edit.yml";
-    const missionWorkflow = await file(candidate.repository, missionWorkflowPath, candidate.publication.candidatePublicationBase);
-    const fixtureWorkflow = await file(fixture.repository, fixtureWorkflowPath, fixture.baseSha);
-    assert.equal(evidenceDigest(missionWorkflow.raw), "d48ef5d104a49e2a50d6357214c81c8295390d747ba36890bcc8304839777215", "FORWARD_MISSION_CI_POLICY");
+    const ref = await get(`${fixtureRoot}/git/ref/heads/${fixture.baseRef}`, true);
+    assert.equal(ref.ref, "refs/heads/" + fixture.baseRef, "FORWARD_PUBLICATION_REF");
+    assert.equal(ref.object?.type, "commit", "FORWARD_PUBLICATION_REF_TYPE");
+    assert.equal(ref.object?.sha, fixture.baseSha, "FORWARD_PUBLICATION_BASE_DRIFT");
+    const fixtureWorkflowPath = ".github/workflows/verify-disposable-edit.yml";
+    const fixtureWorkflow = await sourceFile(get, fixture.repository, fixtureWorkflowPath, fixture.baseSha);
     assert.equal(fixtureWorkflow.blob, fixture.workflowBlob, "FORWARD_REHEARSAL_CI_POLICY");
-    for (const [root, id, path] of [[missionRoot, 327448423, missionWorkflowPath], [fixtureRoot, 439358392, fixtureWorkflowPath]]) {
-        const workflow = await get(`${root}/actions/workflows/${id}`, true);
-        same([workflow.id, workflow.path, workflow.state], [id, path, "active"], "FORWARD_CI_WORKFLOW");
-    }
-    const missionScope = {repository: candidate.repository, repositoryId: 1273877600, baseRef: "main", ...candidate.publication};
+    const workflow = await get(fixtureRoot + "/actions/workflows/439358392", true);
+    same([workflow.id, workflow.path, workflow.state], [439358392, fixtureWorkflowPath, "active"], "FORWARD_CI_WORKFLOW");
     const rehearsalScope = {repository: fixture.repository, repositoryId: fixture.repositoryId, baseRef: fixture.baseRef, candidatePublicationBase: fixture.baseSha,
         branch: `pbos/rehearsal/${receipt.attemptNonce}/full`, expectedHeadTree: fixture.outputTree, path: candidate.publication.path, contentSha256: evidenceDigest("# Disposable MB-03 worker edit verified\n")};
-    const missionCi = {workflowId: 327448423, workflowPath: missionWorkflowPath, workflowSha256: evidenceDigest(missionWorkflow.raw), event: "workflow_dispatch", requiredJobs: ["Dependency security audit", "validate"]};
     const rehearsalCi = {workflowId: 439358392, workflowPath: fixtureWorkflowPath, workflowSha256: evidenceDigest(fixtureWorkflow.raw), event: "workflow_dispatch", requiredJobs: ["Verify exact disposable proposal"]};
     for (const [contract, scope, ci] of [[receipt.missionContract, missionScope, missionCi], [receipt.observedContract, rehearsalScope, rehearsalCi]]) {
         assert.equal(contract.publisherPath, digest({schema: "pbos.mb03.publisher-policy.v1", implementation: publisher, scope}), "FORWARD_PUBLICATION_POLICY_BINDING");

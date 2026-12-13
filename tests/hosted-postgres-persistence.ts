@@ -14,6 +14,7 @@ import { rehearsalCheckpointMissionId } from "../pbos/production-runtime/hosted-
 import { PLAYBOOK_REMOTE_REPOSITORY } from "../pbos/master-builder/playbook-remote-mission";
 import { assertProtectedForwardDurableLineage } from "../pbos/tools/mb03-protected-playbook-codex";
 import { interruptedPlan } from "../pbos/production-runtime/hosted-plan-ready-inspection";
+import candidate from "../infra/mb03/mission-001-forward-candidate.json";
 import terminalReview from "../infra/mb03/mission-001-continuation-review.json";
 
 async function main() {
@@ -65,13 +66,15 @@ async function main() {
         const nonces = new NeonMissionApprovalNonceLedger(db);
         const d = terminalReview.decision;
         const expiresAt = new Date(Date.now() + 600_000).toISOString();
-        const historicalNonces = [interruptedPlan.nonce, d.predecessorNonce];
+        const historicalNonces = [interruptedPlan.nonce, d.predecessorNonce, candidate.spentNonce];
         await assert.rejects(assertProtectedForwardDurableLineage(readOnlyDb), /FORWARD_NEON_LINEAGE/);
-        for (const nonce of historicalNonces)
+        for (const nonce of historicalNonces) {
+            await assert.rejects(assertProtectedForwardDurableLineage(readOnlyDb), /FORWARD_NEON_LINEAGE/);
             assert.equal(await nonces.consume(nonce, d.missionId, d.repository, expiresAt), true);
+        }
         await assertProtectedForwardDurableLineage(readOnlyDb);
 
-        // UUID identity alone cannot prove the scope of either consumed parent.
+        // UUID identity alone cannot prove the scope of any consumed parent.
         for (const nonce of historicalNonces) {
             for (const [mission, repository] of [["UNRELATED-MISSION", d.repository], [d.missionId, "fixture/unrelated"]]) {
                 await psql("UPDATE pbos_runner.mission_approval_nonce SET mission_id=:'mission', repository=:'repository' WHERE nonce=:'nonce'::uuid;",

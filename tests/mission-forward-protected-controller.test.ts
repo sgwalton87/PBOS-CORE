@@ -41,11 +41,11 @@ function receiptFixture() {
     }};
 }
 
-function trustedFixture() {
+function trustedFixture(validatorOwner = "github:368415379") {
     const entry = (owner: string, char: string) => ({owner, publicKey: char.repeat(64),
         validFrom: new Date(Date.now()-60_000).toISOString(), validUntil: new Date(Date.now()+60_000).toISOString()});
     vi.spyOn(trust, "keys", "get").mockReturnValue({
-        reviewer:entry("github:359396399","a"), validator:entry("independent-fixture","b")
+        reviewer:entry("github:359396399","a"), validator:entry(validatorOwner,"b")
     });
 }
 
@@ -128,13 +128,21 @@ describe("protected forward controller boundary", () => {
     ])("rejects missing historical nonce consumption or an existing checkpoint", async (...rows) => {
         const query = vi.fn().mockResolvedValue({rows});
         await expect(assertProtectedForwardDurableLineage({query})).rejects.toThrow("FORWARD_NEON_LINEAGE");
-        expect(query.mock.calls[0][0]).toContain("count(nonce)");
+        expect(query.mock.calls[0][0]).toContain("count(DISTINCT nonce)");
         expect(query.mock.calls[0][1][1]).toBe(candidate.missionId);
     });
 
-    it("accepts only the two known consumed parents and an empty checkpoint slot", async () => {
+    it("checks all three spent parents including gj87g and an empty checkpoint slot", async () => {
         const query = vi.fn().mockResolvedValue({rows: [{consumed: true, clear: true}]});
         await expect(assertProtectedForwardDurableLineage({query})).resolves.toBeUndefined();
+        expect(query.mock.calls[0][1]).toContain(candidate.spentNonce);
+        expect(query.mock.calls[0][0]).toMatch(/count\(DISTINCT nonce\).*?= 3 AS consumed/is);
+    });
+
+    it("refuses an unrelated validator even when the key owners differ", () => {
+        const f = fixture(receiptFixture());
+        trustedFixture("github:294628948");
+        expect(() => preflightProtectedForward(f.env, () => f.key)).toThrow("STORAGE_HANDOFF_VALIDATOR_OWNER");
     });
 
     it("requires signed packet and exact receipt on the non-retry controller before staging", () => {

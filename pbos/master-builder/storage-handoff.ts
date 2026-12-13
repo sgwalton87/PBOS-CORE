@@ -42,6 +42,14 @@ export function requireStorageTrust() {
         second.owner === "github:" + reviewerId, "SEPARATION");
 }
 
+// #139 designates a specific validator for Mission 001. The historical
+// storage packet verifier still uses the registry applicable to that packet.
+export function requireA1Trust() {
+    requireStorageTrust();
+    const key = (trust.keys as Partial<Record<Role, Key>>).validator;
+    check(key?.owner === "github:368415379", "VALIDATOR_OWNER");
+}
+
 function authenticate(role: Role, receipt: RecordData, expected: RecordData, now: number) {
     const { signature, ...payload } = receipt;
     check(evidenceJson(payload) === evidenceJson(expected) && typeof signature === "string" &&
@@ -157,7 +165,7 @@ export function storageAdmission(db: NeonLeaseSql, attempt: string, execution: s
 /** A1 uses separate signing domains. An old media packet or review cannot
  * authorize an A1 operation. Trust roots still come only from the release. */
 export function verifyA1Signature(role: Role, payload: RecordData, signature: unknown, at: number) {
-    requireStorageTrust();
+    requireA1Trust();
     const now = Date.now();
     const key = root(role, at, now);
     const publicKey = createPublicKey({format:"jwk",key:{kty:"OKP",crv:"Ed25519",

@@ -40,7 +40,7 @@ import { probeVercelWorkerBoot, rehearsalWorker, VercelPlaybookProvider } from "
 import { PLAYBOOK_REMOTE_REPOSITORY } from "../master-builder/playbook-remote-mission";
 import { GcsRemoteDispatchJournal } from "../master-builder/remote-dispatch-journal";
 import { HttpsModelLeaseIssuer } from "../master-builder/remote-model-credential";
-import { requireStorageTrust } from "../master-builder/storage-handoff";
+import { requireA1Trust } from "../master-builder/storage-handoff";
 import { GcsHostedEvidence } from "../master-builder/gcs-hosted-evidence";
 import { oneShotMutations } from "../master-builder/one-shot-fetch.cjs";
 import { rehearsalDraftAckDrill } from "../production-runtime/rehearsal-draft-ack-drill";
@@ -54,6 +54,7 @@ import { verifyForwardContinuationApproval, type SignedForwardContinuationApprov
 import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "../production-runtime/hosted-signed-mission-approval";
 import { originalPlanReadyPublicKey } from "../production-runtime/hosted-plan-ready-inspection";
 import { isNewTerminalExecution, successorLineage, policyDigest } from "../production-runtime/terminal-successor-admission";
+import forwardCandidate from "../../infra/mb03/mission-001-forward-candidate.json";
 import terminalReview from "../../infra/mb03/mission-001-continuation-review.json";
 import { recoveryPreview, recoveryKeyFingerprint } from "./mb03-sign-mission";
 import {
@@ -500,17 +501,17 @@ export function preflightProtectedForward(env: NodeJS.ProcessEnv, readOperator: 
         receiptSha256 !== decision.rehearsalReceiptSha256 || packet.reviewComment !== decision.rehearsalReviewComment)
         throw Error("FORWARD_CONTROLLER_BINDING");
     forwardDecisions(forward.approval);
-    requireStorageTrust();
+    requireA1Trust();
     return forward;
 }
 
 export async function assertProtectedForwardDurableLineage(db: NeonLeaseSql): Promise<void> {
     const d = terminalReview.decision;
     const existing = await db.query(
-        `SELECT (SELECT count(nonce) FROM pbos_runner.mission_approval_nonce
-            WHERE nonce IN ($1::uuid, $3::uuid) AND mission_id=$2 AND repository=$4) = 2 AS consumed,
+        `SELECT (SELECT count(DISTINCT nonce) FROM pbos_runner.mission_approval_nonce
+            WHERE nonce IN ($1::uuid, $3::uuid, $5::uuid) AND mission_id=$2 AND repository=$4) = 3 AS consumed,
          NOT EXISTS(SELECT 1 FROM pbos_runner.mission_checkpoint WHERE mission_id=$2) AS clear`,
-        [interruptedPlan.nonce, d.missionId, d.predecessorNonce, d.repository]);
+        [interruptedPlan.nonce, d.missionId, d.predecessorNonce, d.repository, forwardCandidate.spentNonce]);
     if (existing.rows.length !== 1 || existing.rows[0].consumed !== true || existing.rows[0].clear !== true)
         throw Error("FORWARD_NEON_LINEAGE");
 }
@@ -568,7 +569,7 @@ export async function runProtectedMb03PlaybookCodex(
         mode === "disposable-rehearsal" ? async () => !!a1 && await a1.workerCurrent() : undefined,
         mode === "disposable-rehearsal" ? data => reserveA1Journal(data, mutationGuard) : undefined);
     await dispatchJournal.verifyProtection(AbortSignal.timeout(5000));
-    if (mode === "disposable-rehearsal") requireStorageTrust();
+    if (mode === "disposable-rehearsal") requireA1Trust();
     const operatorPublicKey = readPublicKeyForReadiness(
         config.PBOS_APPROVAL_PUBLIC_KEY_FILE, "PBOS_APPROVAL_PUBLIC_KEY_PEM", env, verifyOnly);
     const providerPublicKey = readPublicKeyForReadiness(
@@ -829,7 +830,7 @@ export async function runProtectedMb03PlaybookCodex(
         return dispatchProtectedForwardContinuation({composition, approval: forward.approval,
             ownerNonce: forward.nonce, github, journal: dispatchJournal, supplied: forward.supplied, executionName,
             observe: async () => {
-                requireStorageTrust();
+                requireA1Trust();
                 await verifyForwardDecisions(forward.approval, forward.githubReadToken);
                 const stateNow = disposableStateObject(config.PBOS_DISPOSABLE_STATE_FILE).read();
                 if (stateNow.generation !== d.stateGeneration ||
