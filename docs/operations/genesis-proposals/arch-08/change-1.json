@@ -1,0 +1,30 @@
+{
+  "model": "Qwen2.5-Coder-7B-Instruct-Q4_K_M",
+  "modelSha": "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c",
+  "revision": "1c313d5f1ce98569a2db940ee7a64e311459c1bf",
+  "inputSha256": "18207d12cfc2ed1fe3e57ff397af781d63a1efaad05c8a80e8ed237fb8fad092",
+  "responseSha256": "a6652af6de47c25f268e5223aec64e818528a4bfd1e4653e038d12213be8bc13",
+  "seed": 44,
+  "result": {
+    "title": "Implement Accept Feature",
+    "edits": [
+      {
+        "search": "const recommendations = buildRecommendations({",
+        "replacement": "const [recommendations, setRecommendations] = useState(buildRecommendations({"
+      },
+      {
+        "search": "return (",
+        "replacement": "return (\n  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>\n    <button onClick={() => handleAccept(rec.id)} style={acceptButton(rec.id)}>Accept</button>\n    <button onClick={() => handleDismiss(rec.id)} style={dismissButton(rec.id)}>Dismiss</button>\n  </div>\n)"
+      },
+      {
+        "search": "const badge: React.CSSProperties = {",
+        "replacement": "const acceptButton = (id: string) => ({\n  background: 'green',\n  color: '#fff',\n  borderRadius: 999,\n  padding: '5px 8px',\n  fontSize: 11,\n  fontWeight: 950,\n  textTransform: 'uppercase',\n  ':hover': {\n    background: 'darkgreen',\n  },\n});\n\nconst dismissButton = (id: string) => ({\n  background: 'red',\n  color: '#fff',\n  borderRadius: 999,\n  padding: '5px 8px',\n  fontSize: 11,\n  fontWeight: 950,\n  textTransform: 'uppercase',\n  ':hover': {\n    background: 'darkred',\n  },\n});\n\nconst badge: React.CSSProperties = {"
+      },
+      {
+        "search": "const action: React.CSSProperties = {",
+        "replacement": "const action: React.CSSProperties = {\n  display: 'flex',\n  justifyContent: 'space-between',\n  alignItems: 'center',\n};\n\nconst handleAccept = (id: string) => {\n  setRecommendations(prev => prev.map(rec => rec.id === id ? { ...rec, accepted: true } : rec));\n};\n\nconst handleDismiss = (id: string) => {\n  setRecommendations(prev => prev.map(rec => rec.id === id ? { ...rec, dismissed: true } : rec));\n};"
+      }
+    ],
+    "verify": "Check if the 'Accept' and 'Dismiss' buttons are visible and functional. Clicking 'Accept' should toggle the recommendation's 'accepted' state, and clicking 'Dismiss' should toggle the recommendation's 'dismissed' state. The buttons should be accessible and the state changes should be visible."
+  }
+}

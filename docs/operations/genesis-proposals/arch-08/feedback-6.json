@@ -1,0 +1,1 @@
+{"repair":4,"errors":"Make exactly two edits. First, resetText is undefined. Remove only the style attribute on the reload notice, keeping the paragraph. Second, users cannot see the recommended action. Insert the original rec.action expression in a paragraph directly before the existing button. Do not remove the button."}

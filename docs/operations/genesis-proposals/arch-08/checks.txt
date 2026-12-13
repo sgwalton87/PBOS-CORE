@@ -1,0 +1,10 @@
+✓ Compiled successfully in 29.4s
+  Running TypeScript ...
+  Finished TypeScript in 22.4s ...
+✓ Generating static pages using 4 workers (218/218) in 2.4s
+├ ○ /intelligence-platform
+✖ 6 problems (0 errors, 6 warnings)
+ Test Files  2 passed (2)
+      Tests  3 passed (3)
+PASS 390 three action texts, reset notice, Enter accept, independent click, Space undo, reload resets
+PASS 800 three action texts, reset notice, Enter accept, independent click, Space undo, reload resets

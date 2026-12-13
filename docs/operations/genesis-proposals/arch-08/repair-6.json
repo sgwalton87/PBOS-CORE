@@ -1,0 +1,22 @@
+{
+  "model": "Qwen2.5-Coder-7B-Instruct-Q4_K_M",
+  "modelSha": "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c",
+  "revision": "1c313d5f1ce98569a2db940ee7a64e311459c1bf",
+  "inputSha256": "23b5685d874f41f0ee49efe0ecbbdcffc80680f5a1e6bc734f91a704c68d5c47",
+  "responseSha256": "3d242edfb02b42a2b21f9e2b345b4945a63eb33057f0425231bfa64041703767",
+  "seed": 49,
+  "result": {
+    "title": "Ranked next actions",
+    "edits": [
+      {
+        "search": "resetText",
+        "replacement": ""
+      },
+      {
+        "search": "<button onClick={() => toggleAccept(rec.id)}>",
+        "replacement": "<p>{rec.action}</p><button onClick={() => toggleAccept(rec.id)}>"
+      }
+    ],
+    "verify": "The resetText style attribute has been removed, and the rec.action expression has been inserted before the button."
+  }
+}
