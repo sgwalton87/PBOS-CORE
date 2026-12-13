@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - scripts/mb03_review/**
+      - pbos/master-builder/storage-handoff.ts
+      - pbos/master-builder/mb03-storage-trust.json
+      - pbos/master-builder/tests/storage-handoff.test.ts
       - pbos/master-builder/prepared-evidence.ts
       - pbos/master-builder/gcs-hosted-evidence.ts
       - containers/mb03-controller/rehearsal_storage_access.py
@@ -21,3 +24,14 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -B -m unittest discover -s scripts/mb03_review -v
+      - name: Exercise one-use claims on disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGHOST="$(mktemp -d)" PGDATABASE=postgres
+          export PGDATA="$PGHOST/data"
+          initdb -D "$PGDATA" --auth-local=trust --auth-host=reject
+          pg_ctl -w start -o "-k $PGHOST -c listen_addresses=''"
+          trap 'pg_ctl -w stop' EXIT
+          psql -X -v ON_ERROR_STOP=1 -f scripts/mb03_review/storage-slots.sql -f scripts/mb03_review/test_slots.sql

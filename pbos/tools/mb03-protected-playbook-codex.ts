@@ -37,6 +37,7 @@ import { probeVercelWorkerBoot, rehearsalWorker, VercelPlaybookProvider } from "
 import { PLAYBOOK_REMOTE_REPOSITORY } from "../master-builder/playbook-remote-mission";
 import { GcsRemoteDispatchJournal } from "../master-builder/remote-dispatch-journal";
 import { HttpsModelLeaseIssuer } from "../master-builder/remote-model-credential";
+import { requireStorageTrust, storageAdmission, type StorageAdmission } from "../master-builder/storage-handoff";
 import { GcsHostedEvidence } from "../master-builder/gcs-hosted-evidence";
 import { rehearsalDraftAckDrill } from "../production-runtime/rehearsal-draft-ack-drill";
 import { GitHubAppPlaybookPrApi } from "../production-runtime/github-app-playbook-pr-api";
@@ -342,9 +343,9 @@ function sanitizedFailure(error: unknown): string {
         .slice(0, 500);
 }
 
-function hostedEvidence(directory: string | undefined) {
+function hostedEvidence(directory: string | undefined, admission?: StorageAdmission) {
     if (directory !== "/var/lib/pbos-evidence") throw new Error("Unexpected evidence mount.");
-    return new GcsHostedEvidence(directory, googleAccessToken);
+    return new GcsHostedEvidence(directory, googleAccessToken, fetch, admission);
 }
 
 async function verifyProbeIdentity(env: NodeJS.ProcessEnv, readinessJob = false) {
@@ -563,6 +564,7 @@ export async function runProtectedMb03PlaybookCodex(
     }
     const dispatchJournal = new GcsRemoteDispatchJournal(config.PBOS_DISPATCH_JOURNAL_BUCKET, googleAccessToken);
     await dispatchJournal.verifyProtection(AbortSignal.timeout(5000));
+    if (mode === "disposable-rehearsal") requireStorageTrust();
     const operatorPublicKey = readPublicKeyForReadiness(
         config.PBOS_APPROVAL_PUBLIC_KEY_FILE, "PBOS_APPROVAL_PUBLIC_KEY_PEM", env, verifyOnly);
     const providerPublicKey = readPublicKeyForReadiness(
@@ -734,7 +736,8 @@ export async function runProtectedMb03PlaybookCodex(
         providerId: policy.providerId,
         publicKey: createPublicKey(providerPublicKey),
         isolationProfile: new VercelPlaybookProvider(policy).isolationProfile,
-        archive: hostedEvidence(config.PBOS_EVIDENCE_DIRECTORY),
+        archive: hostedEvidence(config.PBOS_EVIDENCE_DIRECTORY, rehearsal
+            ? storageAdmission(db, rehearsal.nonce, rehearsal.execution) : undefined),
         timeoutMs: 60_000
     };
     const worker = {
