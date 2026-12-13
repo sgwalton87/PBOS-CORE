@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,7 @@ import * as claims from "../pbos/production-runtime/mission-forward-claim";
 import * as coordinator from "../pbos/production-runtime/hosted-forward-continuation";
 import { constructForwardDeploymentDecision } from "../pbos/production-runtime/mission-forward-decision";
 import { hostedApprovalSigningBytes } from "../pbos/production-runtime/hosted-signed-mission-approval";
-import { evidenceDigest, evidenceJson } from "../pbos/master-builder/remote-attestation";
+import { ed25519PublicPemFingerprint, evidenceDigest, evidenceJson } from "../pbos/master-builder/remote-attestation";
 import { recoveryKeyFingerprint } from "../pbos/tools/mb03-sign-mission";
 import { preflightProtectedForward, assertProtectedForwardDurableLineage, dispatchProtectedForwardContinuation, readProtectedForwardInputs, runProtectedMb03PlaybookCodex }
     from "../pbos/tools/mb03-protected-playbook-codex";
@@ -140,6 +140,45 @@ describe("protected forward controller boundary", () => {
         await expect(assertProtectedForwardDurableLineage({query})).resolves.toBeUndefined();
         expect(query.mock.calls[0][1]).toContain(candidate.spentNonce);
         expect(query.mock.calls[0][0]).toMatch(/count\(DISTINCT nonce\).*?= 3 AS consumed/is);
+    });
+
+    it("binds the #139 public SPKI fingerprints to their roles and one 30-day A1 window", () => {
+        const expected = {
+            validator: "5b61e9e2bef9da86d31acbd93ab2ccc26fbdbad508219d8353d5090a23cfbc0b",
+            reviewer: "9bdfee6045aea3c3010a40ce346ae679fe7900997c926148450f8d954bc5333a"
+        };
+        const {validFrom, validUntil} = trust.a1Keys.validator;
+        const start = Date.parse(validFrom), end = Date.parse(validUntil);
+        expect(end - start).toBe(30 * 86_400_000);
+        for (const role of ["validator", "reviewer"] as const) {
+            const key = trust.a1Keys[role];
+            expect(key).toMatchObject({validFrom, validUntil});
+            const x = Buffer.from(key.publicKey, "hex").toString("base64url");
+            const pem = createPublicKey({format:"jwk", key:{kty:"OKP", crv:"Ed25519", x}})
+                .export({format:"pem", type:"spki"}).toString();
+            expect(ed25519PublicPemFingerprint(pem)).toBe(expected[role]);
+        }
+        const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+        // A revocation-only release must be able to ship immediately.
+        if (Object.values(trust.a1Keys).some(k => fixtureTrust.revoked.includes(k.publicKey))) {
+            expect(requireA1Trust).toThrow("STORAGE_HANDOFF_TRUST");
+            return;
+        }
+        clock.mockReturnValue(start - 1);
+        expect(requireA1Trust).toThrow("KEY_WINDOW");
+        clock.mockReturnValue(start);
+        expect(requireA1Trust()).toEqual(trust.a1Keys);
+        expect(requireStorageTrust).toThrow("STORAGE_HANDOFF_TRUST");
+        clock.mockReturnValue(end - 1);
+        expect(requireA1Trust).not.toThrow();
+        const revoked = vi.spyOn(fixtureTrust, "revoked", "get");
+        for (const key of Object.values(trust.a1Keys)) {
+            revoked.mockReturnValue([key.publicKey]);
+            expect(requireA1Trust).toThrow("STORAGE_HANDOFF_TRUST");
+        }
+        revoked.mockRestore();
+        clock.mockReturnValue(end);
+        expect(requireA1Trust).toThrow("KEY_WINDOW");
     });
 
     it("does not grant legacy storage trust through A1 enrollment or vice versa", () => {
