@@ -33,7 +33,7 @@ async function ask(stage,prompt,properties,maxTokens,seed) {
   console.log(stage,JSON.stringify(result));
   return result;
 }
-try {
+async function propose(){
   const redirect=retry==="retarget";
   const prior=redirect ? read("first-selection.json").result : null;
   const gap=redirect ? read("context.json").split("|").filter(x=>x.trim()).at(-1).trim() : "";
@@ -59,6 +59,20 @@ Files:\n${inbox.files.join("\n")}`,
   if(!file.startsWith(base+sep)) throw Error("Outside workspace");
   const source=readFileSync(file,"utf8");
   const feedback=retry && !redirect ? read("feedback-"+Number(retry)+".json") : "";
+  if (Number(retry)>=2) {
+    const cut=source.indexOf("\nfunction ",source.indexOf("export default function ")+1);
+    if(cut<0) throw Error("No component boundary");
+    const response=await ask("source-"+retry,
+      `Fix and enhance this Next.js TypeScript component to implement a useful slice of ${mission.title}.
+Previous errors and requirements: ${JSON.stringify(feedback)}
+Original source:
+${source}
+Write the complete corrected first part of the file, starting from the use client directive, including imports and the entire exported component through its closing brace. Stop BEFORE the next function. The rest of the original file will remain intact. No markdown. Preserve all existing content and styles. No network, storage, new dependencies or fake operations. Return a short title, complete source prefix and verification instruction.`,
+      {title:text,source:text,verify:text},1600,43+Number(retry));
+    const record=read("source-"+retry+".json");
+    save("change-"+retry+".json",{...record,result:{title:response.title,edits:[{search:source.slice(0,cut),replacement:response.source}],verify:response.verify}});
+    return;
+  }
   await ask("change-"+Number(redirect?0:retry||0),
     `Implement one useful functional slice of this requirement: ${mission.title}.
 Context: ${selection.reason}
@@ -67,4 +81,5 @@ Use only this file. Implement one choice well. Do not imply a local choice trigg
 Return a short title, an array of edits and a verification instruction. Each edit has search (a SHORT unique literal substring copied exactly from the original source) and replacement (complete working code replacing it). Keep unrelated parts intact. Use multiple small edits if necessary. All edits must match the original source exactly including whitespace. Encode newlines as JSON escapes.\n${feedback ? "Previous attempt failed. Produce a fresh corrected solution against the original file. "+JSON.stringify(feedback):""}`,
     {title:text,edits:{type:"array",minItems:1,maxItems:6,items:{type:"object",properties:{search:text,replacement:text}}},verify:text},
     1800,43+Number(redirect?0:retry||0));
-} finally {await context.dispose();await model.dispose();await llama.dispose();}
+}
+try {await propose();} finally {await context.dispose();await model.dispose();await llama.dispose();}
