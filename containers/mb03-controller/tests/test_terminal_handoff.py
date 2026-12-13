@@ -389,6 +389,24 @@ class SuccessorHandoff(unittest.TestCase):
         return s.preview_rehearsal_image_transition(before, execution, publication["sourceCommit"],
             publication["image"].split("@")[1], forward_publication=publication, workflow_core="b" * 40)
 
+    def test_generation_51_refresh_can_only_change_disabled_image(self):
+        before, execution, index, publication, _ = self.generation_50_fixture()
+        before["metadata"].update(generation=51, resourceVersion="generation-51-revision")
+        before["status"]["observedGeneration"] = 51
+        s.h.promotion["container"](before["spec"])["image"] = s.checked_image(s.GEN51_INDEX_DIGEST)
+        with patch.object(s, "GEN51_SPEC_SHA", s.checksum(before["spec"])):
+            plan = self.preview_50(before, execution, publication)
+            self.assertEqual(plan["plan"]["schema"], s.DISABLED_SCHEMAS[51])
+            after = copy.deepcopy(before)
+            after["metadata"].update(generation=52, resourceVersion="generation-52-revision")
+            after["status"]["observedGeneration"] = 52
+            s.h.promotion["container"](after["spec"])["image"] = publication["image"]
+            receipt = s.verify_rehearsal_image_transition(plan, plan["planSha256"], before, execution, after, index)
+            self.assertEqual((receipt["generation"], receipt["executionCount"]), (52, 34))
+            after["status"]["executionCount"] += 1
+            with self.assertRaises(s.HandoffError):
+                s.verify_rehearsal_image_transition(plan, plan["planSha256"], before, execution, after, index)
+
     def test_generation_50_image_only_lost_ack_readback_preserves_disabled_state_and_history(self):
         before, execution, index, publication, preview = self.generation_50_fixture()
         self.assertEqual(preview["plan"]["schema"], s.DISABLED_SCHEMAS[50])

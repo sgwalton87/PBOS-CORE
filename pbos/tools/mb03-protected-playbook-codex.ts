@@ -25,7 +25,7 @@ import { CLEAN_REHEARSAL_NEON_DATABASE, HOSTED_NEON_DATABASE, MISSION_NEON_BRANC
     verifyHostedNeonReadiness, verifyHostedNeonRehearsalReadiness } from "../production-runtime/hosted-neon-readiness";
 import { NeonDisposableGenesisState } from "../production-runtime/neon-disposable-genesis-state";
 import { composeHostedNeonExecutor } from "../production-runtime/hosted-neon-executor-composition";
-import { resolveRuntimeCredentials } from "../production-runtime/a1-credentials";
+import { readForwardApproval, resolveRuntimeCredentials } from "../production-runtime/a1-credentials";
 import { forwardDecisions, verifyForwardDecisions } from "../production-runtime/mission001-a1-decisions";
 import { enterMission001 } from "../production-runtime/mission001-a1";
 import type { NeonLeaseSql } from "../production-runtime/neon-fenced-lease-provider";
@@ -54,6 +54,8 @@ import { verifyForwardContinuationApproval, type SignedForwardContinuationApprov
 import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "../production-runtime/hosted-signed-mission-approval";
 import { originalPlanReadyPublicKey } from "../production-runtime/hosted-plan-ready-inspection";
 import { isNewTerminalExecution, successorLineage, policyDigest } from "../production-runtime/terminal-successor-admission";
+import { forwardAdmissionDb } from "../production-runtime/mission001-forward-db";
+import { evidenceJson as canonicalA1 } from "../master-builder/remote-attestation";
 import forwardCandidate from "../../infra/mb03/mission-001-forward-candidate.json";
 import terminalReview from "../../infra/mb03/mission-001-continuation-review.json";
 import { recoveryPreview, recoveryKeyFingerprint } from "./mb03-sign-mission";
@@ -106,12 +108,17 @@ const STAGING_PROJECT = "pbos-genesis-staging";
 const REHEARSAL_WRITER_ROLE = "pbos_mb03_rehearsal_executor";
 const CONTROLLER_IDENTITY = "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com";
 
-export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOnly = false, rehearsal = false): ProtectedMb03Environment {
+export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOnly = false, rehearsal = false, forward = false): ProtectedMb03Environment {
     const required = verifyOnly ? (rehearsal ? REHEARSAL_READINESS_REQUIRED : READINESS_REQUIRED) : REQUIRED;
     const deferred = rehearsal && !verifyOnly && env.PBOS_REHEARSAL_STORAGE_ID === "1de355a4-a25a-44bd-8086-ba546b5613b0";
     if (deferred && (env.PBOS_REHEARSAL_WRITER_GRANT_JSON !== undefined || env.PBOS_VERCEL_SANDBOX_TOKEN !== undefined))
         throw Error("A1_EARLY_CREDENTIAL");
-    const missing = required.filter(name => !(deferred && name === "PBOS_VERCEL_SANDBOX_TOKEN") && !env[name]?.trim());
+    if (forward && (rehearsal || verifyOnly || env.PBOS_GITHUB_APP_WRITER_GRANT_JSON!==undefined ||
+        env.PBOS_VERCEL_SANDBOX_TOKEN!==undefined || !env.PBOS_A1_HOST_DATABASE_URL ||
+        env.PBOS_EXPECTED_NEON_ROLE!=="pbos_mb03_staging_executor" ||
+        env.PBOS_EXPECTED_NEON_HOST?.split(".")[0].replace(/-pooler$/,"")!==MISSION_NEON_ENDPOINT))
+        throw Error("A1_FORWARD_ENVIRONMENT");
+    const missing = required.filter(name => !((deferred || forward) && name === "PBOS_VERCEL_SANDBOX_TOKEN") && !env[name]?.trim());
     if (missing.length) throw new Error("MB-03 protected worker configuration missing: " + missing.join(", "));
     const job = rehearsal ? rehearsalJob : verifyOnly ? CANONICAL_READINESS_JOB : CANONICAL_WORKER_JOB;
     if (env.CLOUD_RUN_JOB !== job || env.PBOS_MISSION_EXECUTION_APPROVED !== (verifyOnly || rehearsal ? "false" : "true") ||
@@ -485,7 +492,7 @@ export function readProtectedForwardInputs(env: NodeJS.ProcessEnv, operatorPubli
 
 // Before staging private material, verify the signed public envelope with the pinned
 // operator public key. This cannot grant a worker permit or replace live observation.
-export function preflightProtectedForward(env: NodeJS.ProcessEnv, readOperator: () => string) {
+function requireForwardExecution(env:NodeJS.ProcessEnv) {
     if (!Object.hasOwn(env, "PBOS_MISSION_EXECUTION_APPROVED") || env.PBOS_MISSION_EXECUTION_APPROVED !== "true" ||
         env.CLOUD_RUN_JOB !== CANONICAL_WORKER_JOB || !isNewTerminalExecution(env.CLOUD_RUN_EXECUTION ?? "") ||
         env.CLOUD_RUN_TASK_COUNT !== "1" || env.CLOUD_RUN_TASK_INDEX !== "0" || env.CLOUD_RUN_TASK_ATTEMPT !== "0" ||
@@ -494,6 +501,20 @@ export function preflightProtectedForward(env: NodeJS.ProcessEnv, readOperator: 
         env.PBOS_APPROVAL_PUBLIC_KEY_FILE !== "/var/lib/pbos-private/operator-public.pem" ||
         Object.keys(env).some(name => name.startsWith("PBOS_REHEARSAL_")))
         throw Error("FORWARD_EXECUTION_NOT_AUTHORIZED");
+}
+
+export async function preflightForwardReference(env:NodeJS.ProcessEnv,readOperator:()=>string) {
+    requireForwardExecution(env);
+    if (env.PBOS_RECOVERY_APPROVAL_JSON!==undefined || env.PBOS_GITHUB_APP_WRITER_GRANT_JSON!==undefined ||
+        env.PBOS_VERCEL_SANDBOX_TOKEN!==undefined || !env.PBOS_FORWARD_APPROVAL_REF ||
+        env.CLOUD_RUN_EXECUTION===forwardCandidate.latestExecution) throw Error("A1_FORWARD_ENVIRONMENT");
+    requireA1Trust();
+    const raw=await readForwardApproval(env.PBOS_FORWARD_APPROVAL_REF,googleAccessToken);
+    return preflightProtectedForward({...env,PBOS_RECOVERY_APPROVAL_JSON:raw},readOperator);
+}
+
+export function preflightProtectedForward(env: NodeJS.ProcessEnv, readOperator: () => string) {
+    requireForwardExecution(env);
     const forward = readProtectedForwardInputs(env, readOperator());
     const {packet, receiptSha256} = inspectForwardRehearsal(forward.rehearsalPacket);
     const {decision} = forward.supplied;
@@ -539,7 +560,7 @@ export async function runProtectedMb03PlaybookCodex(
     mode: boolean | "inspect-plan-ready" | "verify-recovery-package" | "recover-plan-ready" |
         "terminal-successor" | "forward-continuation" | "disposable-rehearsal" | "verify-rehearsal-bindings" = false
 ): Promise<Readonly<Record<string, unknown>>> {
-    const checkedForward = mode === "forward-continuation" ? preflightProtectedForward(env, () =>
+    const checkedForward = mode === "forward-continuation" ? await preflightForwardReference(env, () =>
         readPublicKeyForReadiness(env.PBOS_APPROVAL_PUBLIC_KEY_FILE!, "PBOS_APPROVAL_PUBLIC_KEY_PEM", env, false)) : undefined;
     const startedAt = Date.now();
     const verifyOnly = mode !== false && mode !== "recover-plan-ready" && mode !== "terminal-successor" && mode !== "forward-continuation" && mode !== "disposable-rehearsal";
@@ -548,7 +569,7 @@ export async function runProtectedMb03PlaybookCodex(
     if (ackDrill !== undefined && (mode !== "disposable-rehearsal" || ackDrill !== "withhold-one-create-response")) {
         throw Error("Draft acknowledgment drill requires the disposable rehearsal execution mode");
     }
-    const config = requireProtectedMb03Environment(env, verifyOnly, rehearsalMode);
+    const config = requireProtectedMb03Environment(env, verifyOnly, rehearsalMode, !!checkedForward);
     const rehearsal = rehearsalMode ? requireRehearsalSettings(config, verifyOnly) : undefined;
     const deferred = mode === "disposable-rehearsal" && rehearsal?.nonce === "1de355a4-a25a-44bd-8086-ba546b5613b0";
     let rehearsalWriter = mode === "disposable-rehearsal" && !deferred ? requireRehearsalWriter(config) : undefined;
@@ -566,8 +587,8 @@ export async function runProtectedMb03PlaybookCodex(
         stop() { a1?.stop(); }
     };
     const dispatchJournal = new GcsRemoteDispatchJournal(config.PBOS_DISPATCH_JOURNAL_BUCKET, googleAccessToken, fetch,
-        mode === "disposable-rehearsal" ? async () => !!a1 && await a1.workerCurrent() : undefined,
-        mode === "disposable-rehearsal" ? data => reserveA1Journal(data, mutationGuard) : undefined);
+        mode === "disposable-rehearsal" || checkedForward ? async () => !!a1 && await a1.workerCurrent() : undefined,
+        mode === "disposable-rehearsal" || checkedForward ? data => reserveA1Journal(data, mutationGuard) : undefined);
     await dispatchJournal.verifyProtection(AbortSignal.timeout(5000));
     if (mode === "disposable-rehearsal") requireA1Trust();
     const operatorPublicKey = readPublicKeyForReadiness(
@@ -721,6 +742,30 @@ export async function runProtectedMb03PlaybookCodex(
         config.PBOS_VERCEL_SANDBOX_TOKEN=credentials.sandbox;
         rehearsalWriter={writerGrant:credentials.writerGrant,writerBotId};
     }
+    let forwardWriter:string|undefined;
+    if (checkedForward) {
+        const {approval,nonce,supplied,githubReadToken}=checkedForward;
+        if (!mission || isRehearsalFile(mission) || mission.approval.payload.nonce!==interruptedPlan.nonce ||
+            config.PBOS_MISSION_INPUT_FILE!=="/var/lib/pbos-missions/mission.json" ||
+            config.PBOS_DISPOSABLE_STATE_FILE!=="/var/lib/pbos-missions/genesis-state.json" ||
+            createHash("sha256").update(mountedState).digest("hex")!==terminalReview.decision.stateSha256)
+            throw Error("FORWARD_CONTROLLER_BINDING");
+        validateProtectedPlaybookMissionFile(mission,originalPlanReadyPublicKey(interruptedPlan,operatorPublicKey),
+            new Date(mission.approval.payload.issuedAt));
+        await assertProtectedForwardDurableLineage(readOnlyDb);
+        await verifyForwardDecisions(approval,githubReadToken);
+        // Bind the fresh signed authorization, never the historical package nonce.
+        const admissionDb=await forwardAdmissionDb(env.PBOS_A1_HOST_DATABASE_URL!);
+        a1=await enterMission001(admissionDb,{
+            attempt:nonce,manifest:approval.payload.a1ManifestSha256!,
+            packageSha:createHash("sha256").update(canonicalA1(approval)).digest("hex"),
+            execution:env.CLOUD_RUN_EXECUTION!,expiresAt:approval.payload.expiresAt,
+            forwardDecision:supplied.decisionSha256
+        });
+        const credentials=await resolveRuntimeCredentials(a1,Date.parse(approval.payload.expiresAt),googleAccessToken,fetch,true);
+        forwardWriter=credentials.writerGrant;
+        config.PBOS_VERCEL_SANDBOX_TOKEN=credentials.sandbox;
+    }
     const providerSigningPem = env.PBOS_PROVIDER_SIGNING_KEY_PEM?.trim() ||
         readProtectedMb03File(config.PBOS_PROVIDER_SIGNING_KEY_FILE, 32_768, "provider-signing-key").toString("utf8");
     const providerSigningKey = createPrivateKey(providerSigningPem);
@@ -817,7 +862,7 @@ export async function runProtectedMb03PlaybookCodex(
             config.PBOS_MISSION_INPUT_FILE !== "/var/lib/pbos-missions/mission.json" ||
             config.PBOS_DISPOSABLE_STATE_FILE !== "/var/lib/pbos-missions/genesis-state.json" ||
             createHash("sha256").update(mountedState).digest("hex") !== d.stateSha256 ||
-            !env.PBOS_GITHUB_APP_WRITER_GRANT_JSON?.trim()) throw Error("FORWARD_CONTROLLER_BINDING");
+            !forwardWriter || !a1 || !await a1.current()) throw Error("FORWARD_CONTROLLER_BINDING");
         if (!checkedForward) throw Error("FORWARD_CONTROLLER_AUTHORITY");
         const forward = checkedForward;
         await verifyForwardDecisions(forward.approval, forward.githubReadToken);
@@ -825,7 +870,7 @@ export async function runProtectedMb03PlaybookCodex(
         validateProtectedPlaybookMissionFile(mission, originalPlanReadyPublicKey(interruptedPlan, operatorPublicKey),
             new Date(mission.approval.payload.issuedAt));
         const github = await GitHubAppPlaybookPrApi.fromForwardWriterGrant(
-            env.PBOS_GITHUB_APP_WRITER_GRANT_JSON, forward.approval.payload.expiresAt);
+            forwardWriter, forward.approval.payload.expiresAt);
         const executionName = env.CLOUD_RUN_EXECUTION ?? "";
         return dispatchProtectedForwardContinuation({composition, approval: forward.approval,
             ownerNonce: forward.nonce, github, journal: dispatchJournal, supplied: forward.supplied, executionName,

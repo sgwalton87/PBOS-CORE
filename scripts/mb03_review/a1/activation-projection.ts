@@ -1,9 +1,9 @@
 // Read-only projection. This module has no Cloud SDK, client or update method.
-import {verifyArmedTask} from "./job-contract";
+import {verifyArmedTask,verifyForwardTask} from "./job-contract";
 import {readFileSync} from "node:fs";
 import {isDeepStrictEqual} from "node:util";
 import {evidenceDigest,evidenceJson} from "../../../pbos/master-builder/remote-attestation";
-import {attempt,resource,uuid4} from "./observer";
+import {attempt,forwardResource,resource as rehearsalResource,uuid4} from "./observer";
 
 const schema = "pbos.mb03.a1.activation-projection.v1";
 const hash = (value: unknown) => evidenceDigest(evidenceJson(value));
@@ -20,7 +20,8 @@ function validTag(value:unknown):value is string {return typeof value==="string"
 
 // Capture the inert template from the Cloud Run v2 representation. Byte-hash the
 // entire canonical objects, including volumes, IDs, entrypoint and any unknown fields.
-export function projectActivation(job:unknown) {
+export function projectActivation(job:unknown,forwardNonce?:string) {
+    const resource=forwardNonce?forwardResource:rehearsalResource;
     check(obj(job) && [resource,resource.replace("pbos-genesis-staging","211508256780")].includes(job.name) &&
         uuid4.test(job.uid) && validTag(job.etag) && validGen(job.generation) && job.observedGeneration===job.generation &&
         !job.deleteTime && !job.reconciling && job.terminalCondition?.type==="Ready" &&
@@ -33,32 +34,40 @@ export function projectActivation(job:unknown) {
     check(task.maxRetries===0 && task.serviceAccount==="pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com" &&
         Array.isArray(task.containers) && task.containers.length===1);
     const c=task.containers[0];
-    check(obj(c) && isDeepStrictEqual(c.command,["/usr/local/bin/mb03-stage-secrets"]) && isDeepStrictEqual(c.args,inertArgs) && Array.isArray(c.env));
+    check(obj(c) && isDeepStrictEqual(c.command,["/usr/local/bin/mb03-stage-secrets"]) && isDeepStrictEqual(c.args,forwardNonce?[...inertArgs.slice(0,-1),"--recover-plan-ready"]:inertArgs) && Array.isArray(c.env));
     const env=new Map<string,Obj>();
     for (const value of c.env) {
         check(obj(value) && typeof value.name==="string" && !env.has(value.name));
         env.set(value.name,value);
     }
     const literal=(name:string,value:string)=>isDeepStrictEqual(env.get(name),{name,value});
-    check(literal("PBOS_MISSION_EXECUTION_APPROVED","false") && literal("PBOS_REHEARSAL_EXECUTION_APPROVED","false") &&
-        literal("PBOS_REHEARSAL_STORAGE_ID",attempt) && literal("PBOS_STATE_NAMESPACE","mb03-rehearsal-"+attempt) &&
-        literal("PBOS_REHEARSAL_WRITER_BOT_ID","365019426") && !env.has(drill) && transient.every(name=>!env.has(name)));
-    c.args[2]="--disposable-rehearsal";
-    env.get("PBOS_REHEARSAL_EXECUTION_APPROVED")!.value="true";
-    c.env.push({name:drill,value:"withhold-one-create-response"});
+    if(forwardNonce){
+        check(literal("PBOS_MISSION_EXECUTION_APPROVED","false") && literal("PBOS_SUCCESSOR_OWNER_NONCE",forwardNonce)
+            && !env.has(drill) && transient.every(name=>!env.has(name)));
+        c.args[2]="--forward-continuation";
+        env.get("PBOS_MISSION_EXECUTION_APPROVED")!.value="true";
+    } else {
+        check(literal("PBOS_MISSION_EXECUTION_APPROVED","false") && literal("PBOS_REHEARSAL_EXECUTION_APPROVED","false") &&
+            literal("PBOS_REHEARSAL_STORAGE_ID",attempt) && literal("PBOS_STATE_NAMESPACE","mb03-rehearsal-"+attempt) &&
+            literal("PBOS_REHEARSAL_WRITER_BOT_ID","365019426") && !env.has(drill) && transient.every(name=>!env.has(name)));
+        c.args[2]="--disposable-rehearsal";
+        env.get("PBOS_REHEARSAL_EXECUTION_APPROVED")!.value="true";
+        c.env.push({name:drill,value:"withhold-one-create-response"});
+    }
     const seedSha=env.get("PBOS_REHEARSAL_STATE_SHA256")?.value;
     const custodianKeySha=env.get("PBOS_APPROVAL_PUBLIC_KEY_SHA256")?.value;
-    check(typeof seedSha==="string" && sha.test(seedSha) && typeof custodianKeySha==="string" && sha.test(custodianKeySha));
+    check((forwardNonce || typeof seedSha==="string" && sha.test(seedSha)) && typeof custodianKeySha==="string" && sha.test(custodianKeySha));
     const prefix="us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:";
     check(typeof c.image==="string" && c.image.startsWith(prefix) && sha.test(c.image.slice(prefix.length)));
-    try { verifyArmedTask(task,{seedSha,custodianKeySha}); }
+    try { if(forwardNonce) verifyForwardTask(task,forwardNonce); else verifyArmedTask(task,{seedSha,custodianKeySha}); }
     catch { throw Error("A1_ACTIVATION_PROJECTION"); }
     return {schema,job:resource,jobUid:job.uid,inertGeneration:job.generation,inertEtag:job.etag,executionCount:count,
         inertTaskSha:hash(original.template),inertJobTemplateSha:hash(original),
         armedTaskSha:hash(task),armedJobTemplateSha:hash(desired)};
 }
 
-export function assertActivation(projection:unknown,runtime:unknown,afterActivation:boolean) {
+export function assertActivation(projection:unknown,runtime:unknown,afterActivation:boolean,forward=false) {
+    const resource=forward?forwardResource:rehearsalResource;
     check(obj(projection) && obj(runtime));
     const p=projection;
     check(isDeepStrictEqual(Object.keys(p).sort(),["armedJobTemplateSha","armedTaskSha","executionCount","inertEtag",
@@ -74,8 +83,8 @@ export function assertActivation(projection:unknown,runtime:unknown,afterActivat
 }
 
 if(require.main===module){
-    if(process.argv.length!==3) throw Error("A1_INERT_JOB_JSON_REQUIRED");
+    if(process.argv.length!==3 && !(process.argv.length===5 && process.argv[3]==="--forward" && uuid4.test(process.argv[4]))) throw Error("A1_INERT_JOB_JSON_REQUIRED");
     const raw=readFileSync(process.argv[2]);
     check(raw.length>0 && raw.length<=1048576);
-    process.stdout.write(evidenceJson(projectActivation(JSON.parse(raw.toString("utf8"))))+"\n");
+    process.stdout.write(evidenceJson(projectActivation(JSON.parse(raw.toString("utf8")),process.argv[4]))+"\n");
 }
