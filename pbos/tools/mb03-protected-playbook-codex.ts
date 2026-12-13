@@ -27,6 +27,7 @@ import { CLEAN_REHEARSAL_NEON_DATABASE, HOSTED_NEON_DATABASE, MISSION_NEON_BRANC
 import { NeonDisposableGenesisState } from "../production-runtime/neon-disposable-genesis-state";
 import { composeHostedNeonExecutor } from "../production-runtime/hosted-neon-executor-composition";
 import { readForwardApproval, resolveRuntimeCredentials } from "../production-runtime/a1-credentials";
+import a1Controller from "../production-runtime/mission001-a1-controller.json";
 import { forwardDecisions, verifyForwardDecisions } from "../production-runtime/mission001-a1-decisions";
 import { enterMission001 } from "../production-runtime/mission001-a1";
 import type { NeonLeaseSql } from "../production-runtime/neon-fenced-lease-provider";
@@ -111,6 +112,9 @@ const CONTROLLER_IDENTITY = "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.g
 
 export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOnly = false, rehearsal = false, forward = false): ProtectedMb03Environment {
     const required = verifyOnly ? (rehearsal ? REHEARSAL_READINESS_REQUIRED : READINESS_REQUIRED) : REQUIRED;
+    const principal = env.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT;
+    if (forward ? principal !== a1Controller.serviceAccount : principal?.trim() === a1Controller.serviceAccount)
+        throw Error("A1_CONTROLLER_IDENTITY");
     const deferred = rehearsal && !verifyOnly && a1Mode(env.PBOS_REHEARSAL_STORAGE_ID) !== undefined;
     if (deferred && (env.PBOS_REHEARSAL_WRITER_GRANT_JSON !== undefined || env.PBOS_VERCEL_SANDBOX_TOKEN !== undefined))
         throw Error("A1_EARLY_CREDENTIAL");
@@ -497,7 +501,7 @@ function requireForwardExecution(env:NodeJS.ProcessEnv) {
     if (!Object.hasOwn(env, "PBOS_MISSION_EXECUTION_APPROVED") || env.PBOS_MISSION_EXECUTION_APPROVED !== "true" ||
         env.CLOUD_RUN_JOB !== CANONICAL_WORKER_JOB || !isNewTerminalExecution(env.CLOUD_RUN_EXECUTION ?? "") ||
         env.CLOUD_RUN_TASK_COUNT !== "1" || env.CLOUD_RUN_TASK_INDEX !== "0" || env.CLOUD_RUN_TASK_ATTEMPT !== "0" ||
-        env.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT !== CONTROLLER_IDENTITY ||
+        env.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT !== a1Controller.serviceAccount ||
         env.PBOS_APPROVAL_PUBLIC_KEY_SHA256 !== recoveryKeyFingerprint ||
         env.PBOS_APPROVAL_PUBLIC_KEY_FILE !== "/var/lib/pbos-private/operator-public.pem" ||
         Object.keys(env).some(name => name.startsWith("PBOS_REHEARSAL_")))
@@ -519,7 +523,9 @@ export function preflightProtectedForward(env: NodeJS.ProcessEnv, readOperator: 
     const forward = readProtectedForwardInputs(env, readOperator());
     const {packet, receiptSha256} = inspectForwardRehearsal(forward.rehearsalPacket);
     const {decision} = forward.supplied;
-    if (env.CLOUD_RUN_EXECUTION === decision.latestExecution ||
+    if (decision.deployment.jobGeneration !== a1Controller.armedGeneration ||
+        decision.deployment.controllerIdentity !== env.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT ||
+        env.CLOUD_RUN_EXECUTION === decision.latestExecution ||
         receiptSha256 !== decision.rehearsalReceiptSha256 || packet.reviewComment !== decision.rehearsalReviewComment)
         throw Error("FORWARD_CONTROLLER_BINDING");
     forwardDecisions(forward.approval);

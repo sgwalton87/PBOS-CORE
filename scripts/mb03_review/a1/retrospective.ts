@@ -7,7 +7,7 @@ import type {NeonLeaseSql} from "../../../pbos/production-runtime/neon-fenced-le
 import {boundedText} from "../../../pbos/production-runtime/a1-response";
 import {googleWorkloadToken,timeLeft} from "./google-identity";
 import {privateDb,verifyHostDbRole} from "./host-db";
-import {attempt,resource as rehearsalResource,executionName as rehearsalExecutionName,forwardResource,forwardExecutionName,operationName,uuid4} from "./observer";
+import {attempt,controllerIdentity,resource as rehearsalResource,executionName as rehearsalExecutionName,forwardResource,forwardExecutionName,operationName,uuid4} from "./observer";
 import {readArchivedPackage} from "./issuer";
 import {readRuntime} from "./cloud-run-host";
 import {verifyArmedTask,verifyForwardTask} from "./job-contract";
@@ -105,7 +105,7 @@ export async function collect(db:NeonLeaseSql, bytes:Buffer, deadline:number, ht
             Date.parse(actual.createTime)>=cfg.validFrom && Date.parse(actual.createTime)<cfg.expires &&
             actual.taskCount===1 && actual.parallelism===1 && actual.template?.maxRetries===0 &&
             actual.template.containers.length===1 && actual.template.containers[0].image===cfg.image &&
-            actual.template.serviceAccount==="pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com" &&
+            actual.template.serviceAccount===controllerIdentity(cfg.forwardNonce) &&
             evidenceDigest(evidenceJson(actual.template))===cfg.taskSha);
         if(cfg.forwardNonce) verifyForwardTask(actual.template,cfg.forwardNonce);
         else verifyArmedTask(actual.template,cfg);

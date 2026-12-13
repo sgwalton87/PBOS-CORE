@@ -15,6 +15,9 @@ JOB = "pbos-mb03-playbook-codex"
 LATEST = JOB + "-gj87g"
 V2 = "/v2/projects/pbos-genesis-staging/locations/us-west1/jobs/" + JOB
 ROOT = Path(__file__).resolve().parents[2]
+ACCOUNT_ENV = "PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT"
+SHARED = json.loads((ROOT / "infra/mb03/mission-001-forward-candidate.json").read_text())["deployment"]["controllerIdentity"]
+ACCOUNT = json.loads((ROOT / "pbos/production-runtime/mission001-a1-controller.json").read_text())["serviceAccount"]
 DIRECT = "PBOS_VERCEL_SANDBOX_TOKEN"
 DB = "PBOS_DATABASE_URL"
 MOUNTS = {"execution-state", "evidence-state", "observation-state", "pps-canon"}
@@ -58,11 +61,22 @@ def bindings(raw, publication):
     return literals, {key: (secret, pins[field]) for key, (secret, field) in REFS.items()}
 
 
+def check_identity(task, generation, *, v2):
+    require(generation in (52, 53, 54) and SHARED != ACCOUNT, "Unexpected A1 identity transition")
+    expected = SHARED if generation == 52 else ACCOUNT
+    field = "serviceAccount" if v2 else "serviceAccountName"
+    pins = [e for e in task["containers"][0]["env"] if e["name"] == ACCOUNT_ENV]
+    require(task.get(field) == expected and pins == [{"name": ACCOUNT_ENV, "value": expected}],
+            "A1 controller identity drift")
+
+
 def configure(template, image, inputs, *, v2):
     desired = copy.deepcopy(template)
     task = desired["template"] if v2 else desired["template"]["spec"]
     require(desired["taskCount"] == 1 and desired.get("parallelism", 1) == 1
             and task["maxRetries"] == 0 and len(task["containers"]) == 1, "Unexpected task policy")
+    check_identity(task, 52, v2=v2)
+    task["serviceAccount" if v2 else "serviceAccountName"] = ACCOUNT
     desired["parallelism"] = 1
     c = task["containers"][0]
     env = {e["name"]: e for e in c["env"]}
@@ -74,6 +88,7 @@ def configure(template, image, inputs, *, v2):
     existing = env[DB][source]["secretKeyRef"]
     require(existing == {name: "mb03-execution-neon", version: "latest"}, "Execution DB reference drift")
     existing[version] = "1"
+    env[ACCOUNT_ENV]["value"] = ACCOUNT
     c["image"] = image
     c["env"].remove(env[DIRECT])
     c["env"].extend({"name": k, "value": v} for k, v in literals.items())
@@ -105,6 +120,7 @@ def baseline(job, generation):
     last = status["latestCreatedExecution"]
     require(status["executionCount"] == 34 and last["name"] == LATEST
             and last["completionStatus"] == "EXECUTION_FAILED", "Historical execution changed")
+    check_identity(job["spec"]["template"]["spec"]["template"]["spec"], generation, v2=False)
     if generation == 52:
         require(t.checksum(job["spec"]) == BASE, "Generation 52 configuration drift")
 
@@ -116,6 +132,7 @@ def read_v2(request, generation):
             and job["terminalCondition"]["state"] == "CONDITION_SUCCEEDED" and not job.get("reconciling")
             and job["latestCreatedExecution"]["name"].split("/")[-1] == LATEST,
             "A1 v2 job identity or history differs")
+    check_identity(job["template"]["template"], generation, v2=True)
     return job
 
 

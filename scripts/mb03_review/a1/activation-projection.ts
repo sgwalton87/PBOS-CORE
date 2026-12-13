@@ -1,10 +1,11 @@
 // Read-only projection. This module has no Cloud SDK, client or update method.
+import a1Controller from "../../../pbos/production-runtime/mission001-a1-controller.json";
 import {ackDrill} from "./rehearsal-target";
 import {verifyArmedTask,verifyForwardTask} from "./job-contract";
 import {readFileSync} from "node:fs";
 import {isDeepStrictEqual} from "node:util";
 import {evidenceDigest,evidenceJson} from "../../../pbos/master-builder/remote-attestation";
-import {attempt,forwardResource,resource as rehearsalResource,uuid4} from "./observer";
+import {attempt,controllerIdentity,forwardResource,resource as rehearsalResource,uuid4} from "./observer";
 
 const schema = "pbos.mb03.a1.activation-projection.v1";
 const hash = (value: unknown) => evidenceDigest(evidenceJson(value));
@@ -32,7 +33,7 @@ export function projectActivation(job:unknown,forwardNonce?:string) {
     const original=job.template;
     check(obj(original) && original.taskCount===1 && original.parallelism===1 && obj(original.template));
     const desired=structuredClone(original), task=desired.template;
-    check(task.maxRetries===0 && task.serviceAccount==="pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com" &&
+    check(task.maxRetries===0 && task.serviceAccount===controllerIdentity(forwardNonce) &&
         Array.isArray(task.containers) && task.containers.length===1);
     const c=task.containers[0];
     check(obj(c) && isDeepStrictEqual(c.command,["/usr/local/bin/mb03-stage-secrets"]) && isDeepStrictEqual(c.args,forwardNonce?[...inertArgs.slice(0,-1),"--recover-plan-ready"]:inertArgs) && Array.isArray(c.env));
@@ -73,7 +74,8 @@ export function assertActivation(projection:unknown,runtime:unknown,afterActivat
     const p=projection;
     check(isDeepStrictEqual(Object.keys(p).sort(),["armedJobTemplateSha","armedTaskSha","executionCount","inertEtag",
         "inertGeneration","inertJobTemplateSha","inertTaskSha","job","jobUid","schema"].sort()) &&
-        p.schema===schema && p.job===resource && uuid4.test(p.jobUid) && validGen(p.inertGeneration) &&
+        p.schema===schema && p.job===resource && (!forward || p.inertGeneration===a1Controller.inertGeneration) &&
+        uuid4.test(p.jobUid) && validGen(p.inertGeneration) &&
         validTag(p.inertEtag) && Number.isSafeInteger(p.executionCount) && p.executionCount>=0 &&
         [p.inertTaskSha,p.inertJobTemplateSha,p.armedTaskSha,p.armedJobTemplateSha].every(v=>typeof v==="string" && sha.test(v)) &&
         p.inertTaskSha!==p.armedTaskSha && p.inertJobTemplateSha!==p.armedJobTemplateSha &&

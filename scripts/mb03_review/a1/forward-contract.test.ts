@@ -14,7 +14,7 @@ import {expectedForwardClaim} from "../../../pbos/production-runtime/mission-for
 import candidate from "../../../infra/mb03/mission-001-forward-candidate.json";
 import prior from "../../../infra/mb03/mission-001-continuation-review.json";
 import routes from "../../../pbos/genesis-state/mb03-storage-routes.json";
-import {attempt,forwardResource} from "./observer";
+import {attempt,forwardResource,observeAndBind} from "./observer";
 import {projectActivation} from "./activation-projection";
 import {readManifest} from "./issuer";
 import {verifyJob} from "./cloud-run-host";
@@ -22,18 +22,21 @@ import {forwardTarget,missionCustody} from "./forward-package";
 import {applyMutation,mutationPolicy} from "./mutation-service";
 import {publicationScope} from "./publisher";
 
+const dedicated="pbos-mb03-a1-controller@pbos-genesis-staging.iam.gserviceaccount.com";
 const hash=evidenceDigest;
 const {makeArmedFixtureTask}=require("./runtime-fixture.cjs");
 function fixture(){
     const now=Date.now(),nonce=randomUUID(),d=candidate.deployment;
     const image=d.controllerImage.split("@")[0]+"@sha256:"+hash("controller");
     const t=makeArmedFixtureTask(image,"a".repeat(64),missionCustody,{rehearsalWorker,attempt});
+    t.serviceAccount=dedicated;
     const c=t.containers[0];
     c.args[2]="--recover-plan-ready";
     const env=new Map<string,any>(c.env.map((e:any)=>[e.name,e]));
     for(const n of env.keys()) if(n.startsWith("PBOS_REHEARSAL_") ||
         ["PBOS_EXPECTED_NEON_BRANCH","PBOS_EXPECTED_NEON_DATABASE"].includes(n)) env.delete(n);
     for(const [name,value] of Object.entries({
+        PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT:dedicated,
         PBOS_EXPECTED_NEON_ROLE:"pbos_mb03_staging_executor",PBOS_EXPECTED_NEON_HOST:"ep-silent-lab-ar43qcr3.test.neon.tech",
         PBOS_PLAYBOOK_SOURCE_SHA:d.playbookSource,PBOS_PLAYBOOK_IMAGE:d.workerImage,PBOS_CODEX_BINARY_SHA256:d.codexBinary,
         PBOS_STATE_NAMESPACE:"mb03-stage4-synthetic-20261125",PBOS_DISPATCH_JOURNAL_BUCKET:routes.missionJournalBucket,
@@ -51,12 +54,12 @@ function fixture(){
         v.gcs.bucket=routes.missionBucket;
         v.gcs.mountOptions=["only-dir=synthetic"+(v.name==="state"?"":"/evidence")];
     }
-    const job={name:forwardResource,uid:"573e3868-7259-4621-bae3-329ebbb44079",generation:"52",observedGeneration:"52",
+    const job={name:forwardResource,uid:"573e3868-7259-4621-bae3-329ebbb44079",generation:"53",observedGeneration:"53",
         executionCount:34,etag:"fixture-inert",terminalCondition:{type:"Ready",state:"CONDITION_SUCCEEDED"},
         template:{taskCount:1,parallelism:1,template:t}};
     const projection=projectActivation(job,nonce);
     const armed=structuredClone(job);
-    armed.observedGeneration=armed.generation="53";
+    armed.observedGeneration=armed.generation="54";
     armed.etag="fixture-armed";
     const container=armed.template.template.containers[0];
     container.args[2]="--forward-continuation";
@@ -64,9 +67,9 @@ function fixture(){
     const runtime={schema:"pbos.mb03.a1.cloud-run.v1",job:job.name,jobUid:job.uid,generation:armed.generation,etag:armed.etag,
         image,taskSha:projection.armedTaskSha,jobTemplateSha:projection.armedJobTemplateSha,
         executionCount:34,validFrom:now,expires:now+600000,launcherDbRole:"mb03_a1_launcher",observerDbRole:"mb03_a1_observer",
-        launcher:"fixture-launcher@pbos-genesis-staging.iam.gserviceaccount.com",
-        observer:"fixture-observer@pbos-genesis-staging.iam.gserviceaccount.com"};
-    const deployment={...d,controllerImage:image,jobGeneration:armed.generation,jobSpecSha256:hash("fixture-spec")};
+        launcher:"pbos-mb03-a1-launcher@pbos-genesis-staging.iam.gserviceaccount.com",
+        observer:"pbos-mb03-a1-observer@pbos-genesis-staging.iam.gserviceaccount.com"};
+    const deployment={...d,controllerIdentity:dedicated,controllerImage:image,jobGeneration:armed.generation,jobSpecSha256:hash("fixture-spec")};
     const coreCommit="c".repeat(40);
     const forwardDecision=constructForwardDeploymentDecision({nonce,coreCommit,deployment,observedDeployment:deployment,
         executionCount:34,latestExecution:candidate.latestExecution,rehearsalReceiptSha256:hash("fixture"),rehearsalReviewComment:123});
@@ -127,14 +130,56 @@ describe("actual Playbook contract with synthetic provider records",()=>{
         env.CLOUD_RUN_JOB="pbos-mb03-playbook-codex";
         env.PBOS_DATABASE_URL="postgresql://pbos_mb03_staging_executor@ep-silent-lab-ar43qcr3.test.neon.tech/pbos_runner";
         expect(requireProtectedMb03Environment(env,false,false,true).PBOS_SUCCESSOR_OWNER_NONCE).toBe(nonce);
+        for(const principal of [candidate.deployment.controllerIdentity, " "+dedicated])
+            expect(()=>requireProtectedMb03Environment({...env,PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT:principal},false,false,true))
+                .toThrow("A1_CONTROLLER_IDENTITY");
+        expect(()=>requireProtectedMb03Environment(env)).toThrow("A1_CONTROLLER_IDENTITY");
         for(const name of ["PBOS_VERCEL_SANDBOX_TOKEN","PBOS_GITHUB_APP_WRITER_GRANT_JSON"])
             expect(()=>requireProtectedMb03Environment({...env,[name]:"fixture"},false,false,true)).toThrow();
+    });
+    it("rejects shared, substitute and mismatched controller identities even with matching task hashes",()=>{
+        const {job,armed,nonce,doc}=fixture();
+        const {cfg}=readManifest(bytes(doc),missionCustody);
+        for(const account of [candidate.deployment.controllerIdentity,doc.runtime.launcher]){
+            for(const change of ["account","literal","both"]){
+                const [inert,live]=[structuredClone(job),structuredClone(armed)];
+                for(const {template:{template:task}} of [inert,live]){
+                    if(change!=="literal") task.serviceAccount=account;
+                    if(change!=="account") task.containers[0].env.find((e:any)=>e.name==="PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT").value=account;
+                }
+                expect(()=>projectActivation(inert,nonce)).toThrow();
+                expect(()=>verifyJob(live,{...cfg,jobTemplateSha:hash(evidenceJson(live.template)),
+                    taskSha:hash(evidenceJson(live.template.template))},"launch")).toThrow();
+            }
+        }
+        for(const principal of [candidate.deployment.controllerIdentity,dedicated,"other@pbos-genesis-staging.iam.gserviceaccount.com"])
+            for(const role of ["launcher","observer"])
+                expect(()=>readManifest(bytes({...doc,runtime:{...doc.runtime,[role]:principal}}),missionCustody)).toThrow();
+    });
+    it("binds only an execution under the dedicated identity, even if the supplied hash agrees", async()=>{
+        const {doc,armed}=fixture();
+        const {cfg}=readManifest(bytes(doc),missionCustody);
+        const operation="projects/pbos-genesis-staging/locations/us-west1/operations/example";
+        const ref={reservation:randomUUID(),operation};
+        const query=vi.fn(async()=>({rows:[{ok:true}]}));
+        const template=armed.template.template;
+        const live={name:forwardResource+"/executions/pbos-mb03-playbook-codex-abc12",uid:randomUUID(),
+            job:forwardResource,creator:cfg.creator,taskCount:1,parallelism:1,createTime:new Date().toISOString(),template};
+        const read={operation:async()=>({name:operation,metadata:{...live,"@type":"type.googleapis.com/google.cloud.run.v2.Execution"}}),
+            execution:async()=>live};
+        const host={approved:async()=>({...cfg,taskSha:hash(evidenceJson(template))}),db:{query} as unknown as NeonLeaseSql};
+        template.serviceAccount=candidate.deployment.controllerIdentity;
+        await expect(observeAndBind(host,ref,read)).rejects.toThrow("A1_DISPATCH_BINDING");
+        expect(query).not.toHaveBeenCalled();
+        template.serviceAccount=dedicated;
+        await expect(observeAndBind(host,ref,read)).resolves.toBe("bound");
+        expect(query).toHaveBeenCalledTimes(1);
     });
     it("rejects historical attempts, retargeted receipts, state writes, drift and replay",()=>{
         const {job,doc}=fixture();
         for(const change of [{attempt:candidate.spentNonce},{attempt},{target:{...doc.target,repository:"other"}},
             {mutationPolicy:{...doc.mutationPolicy,maxReplacements:1}},
-            {runtime:{...doc.runtime,executionCount:35}},{runtime:{...doc.runtime,generation:"54"}},
+            {runtime:{...doc.runtime,executionCount:35}},{runtime:{...doc.runtime,generation:"55"}},
             {activationProjection:{...doc.activationProjection,armedTaskSha:hash("wrong")}}])
             expect(()=>readManifest(bytes({...doc,...change}),missionCustody)).toThrow();
         expect(()=>projectActivation(job,attempt)).toThrow();

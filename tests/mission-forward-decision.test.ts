@@ -49,6 +49,23 @@ describe("external forward deployment decision", () => {
             .toBe(candidate.spentGeneration);
     });
 
+    it("permits only the exact armed identity transition and leaves network policy pinned", () => {
+        const input = fixture();
+        const dedicated = "pbos-mb03-a1-controller@pbos-genesis-staging.iam.gserviceaccount.com";
+        function decide(changes: Partial<typeof input.deployment>) {
+            const deployment = {...input.deployment, jobGeneration: "54", controllerIdentity: dedicated, ...changes};
+            return constructForwardDeploymentDecision({...input, deployment, observedDeployment: structuredClone(deployment)});
+        }
+        expect(decide({}).decision.executionAuthorized).toBe(false);
+        for (const controllerIdentity of [candidate.deployment.controllerIdentity, "unreviewed"])
+            expect(() => decide({controllerIdentity})).toThrow("FORWARD_UNREVIEWED_CHANGE:controllerIdentity");
+        expect(() => decide({jobGeneration:"52"})).toThrow("FORWARD_UNREVIEWED_CHANGE:controllerIdentity");
+        for (const jobGeneration of ["53","55"])
+            expect(() => decide({jobGeneration})).toThrow("FORWARD_UNREVIEWED_GENERATION");
+        expect(() => decide({controllerRuntimePolicySha256:"f".repeat(64)}))
+            .toThrow("FORWARD_UNREVIEWED_CHANGE:controllerRuntimePolicySha256");
+    });
+
     it("rejects disagreement between planned and observed deployment", () => {
         const input = fixture();
 

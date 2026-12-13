@@ -22,10 +22,12 @@ def template(v2):
     source, key, version = ("valueSource","secret","version") if v2 else ("valueFrom","name","key")
     task = {"containers":[{"image":"prior", "args":["--recover-plan-ready"], "env":[
         {"name":"PBOS_MISSION_EXECUTION_APPROVED","value":"false"},
+        {"name":a.ACCOUNT_ENV,"value":a.SHARED},
         {"name":a.DIRECT,source:{"secretKeyRef":{key:"old",version:"1"}}},
         {"name":a.DB,source:{"secretKeyRef":{key:"mb03-execution-neon",version:"latest"}}}
     ]}], "maxRetries":0, "volumes":[{"name":n,("gcs" if v2 else "csi"):{}}
                                     for n in sorted(a.MOUNTS)]}
+    task["serviceAccount" if v2 else "serviceAccountName"]=a.SHARED
     return {"template":task if v2 else {"spec":task},"taskCount":1}
 
 
@@ -69,6 +71,9 @@ class Rollout(unittest.TestCase):
         gen=self.v1["metadata"]["generation"]+1
         self.v1["metadata"]["generation"]=self.v1["status"]["observedGeneration"]=gen
         self.v2.update(generation=str(gen),observedGeneration=str(gen),etag="updated")
+        v2task=self.v2["template"]["template"]
+        v2task["serviceAccount"]=a.ACCOUNT
+        v2task["containers"][0]["env"][1]["value"]=a.ACCOUNT
         if self.lost:
             raise OSError("ack missing")
         return {}
@@ -93,15 +98,41 @@ class Rollout(unittest.TestCase):
         self.assertTrue(all(v["csi"]["readOnly"] for v in task["volumes"]))
         env={v["name"]:v for v in task["containers"][0]["env"]}
         self.assertNotIn(a.DIRECT,env)
-        self.assertEqual(len(env),9)
+        self.assertEqual(len(env),10)
+        self.assertEqual(task["serviceAccountName"],"pbos-mb03-a1-controller@pbos-genesis-staging.iam.gserviceaccount.com")
+        self.assertEqual(env[a.ACCOUNT_ENV]["value"],task["serviceAccountName"])
+        projected=self.project.call_args_list[0].args[0]["template"]["template"]
+        self.assertEqual(projected["serviceAccount"],task["serviceAccountName"])
+        self.assertEqual(projected["containers"][0]["env"][1],env[a.ACCOUNT_ENV])
         self.assertEqual(env["PBOS_MISSION_EXECUTION_APPROVED"]["value"],"false")
         self.assertEqual(env[a.DB]["valueFrom"]["secretKeyRef"]["key"],"1")
         self.assertEqual(env["PBOS_FORWARD_IMAGE_BUILD_RUN_ID"]["value"],PUB["runId"])
         self.assertTrue(all(m in ("GET","PUT") for m,_ in self.calls))
 
+    def test_identity_drift_stops_before_preview_or_activation(self):
+        for version in (1,2):
+            for generation in (52,53):
+                for change in ("account","literal","duplicate","both"):
+                    with self.subTest(version=version,generation=generation,change=change):
+                        task=template(version==2)["template"]
+                        if version==1:
+                            task=task["spec"]
+                        field="serviceAccount" if version==2 else "serviceAccountName"
+                        env=task["containers"][0]["env"]
+                        task[field]=env[1]["value"]=a.SHARED if generation==52 else a.ACCOUNT
+                        wrong=a.ACCOUNT if generation==52 else a.SHARED
+                        if change in ("account","both"):
+                            task[field]=wrong
+                        if change in ("literal","both"):
+                            env[1]["value"]=wrong
+                        if change=="duplicate":
+                            env.append(dict(env[1]))
+                        with self.assertRaisesRegex(ValueError,"identity drift"):
+                            a.check_identity(task,generation,v2=version==2)
+
     def test_stale_plan_or_changed_binding_cannot_write(self):
         plan=self.run_plan()
-        for changed in ({"approvalSlot":"12"},{"approvalSlot":"5"},{"nonce":"wrong"},{"controllerDbVersion":"latest"},
+        for changed in ({"serviceAccount":a.SHARED},{"network":"unreviewed"},{"approvalSlot":"12"},{"approvalSlot":"5"},{"nonce":"wrong"},{"controllerDbVersion":"latest"},
                         {"githubReadVersion":"0"},{"token":"unexpected"}):
             with self.assertRaises(ValueError):
                 self.run_plan(plan["planSha256"],raw={**RAW,**changed})
