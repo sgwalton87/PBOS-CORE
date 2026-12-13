@@ -233,7 +233,7 @@ export async function applyMutation(input: unknown, policy: Policy, db: NeonLeas
 }
 
 // The private service has one independently deployed GCP identity, one database
-// role and one bounded manifest. Cloud Run IAM must allow only controller invoke.
+// role and one bounded manifest. Launcher readiness does not confer the controller entry required for mutation.
 if (require.main===module) {
     // Mount a private directory in the inert release. The issued file may arrive
     // later. Never use its mere existence as authority for a storage operation.

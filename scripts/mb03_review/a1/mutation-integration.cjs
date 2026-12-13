@@ -85,6 +85,14 @@ async function main() {
                 generation:lock?"8":"9",size:String(Buffer.byteLength(opts.body)),md5Hash:digest(opts.body,"md5","base64")});
         };
         const run=(r)=>applyMutation(r,policy,relay,token,http);
+        // Even if the launcher knows the live lease and reaches the relay for readiness,
+        // its actual reservation is not the controller entry. No I/O or spent ticket.
+        const {reservation}=(await db.query("SELECT reservation FROM mb03_a1.admission WHERE attempt=$1",[attempt])).rows[0];
+        assert(reservation && reservation!==entry);
+        await assert.rejects(run({...replace,proof:{...proof,entry:reservation}}));
+        assert.equal((await db.query("SELECT count(*)::int AS total FROM mb03_a1.mutation")).rows[0].total,0);
+        assert.equal(calls.length,0);
+        console.log("PASS launcher reservation cannot replace controller entry at the state relay");
         // Stale attempt, lease, entry, generation and manifest do no provider I/O.
         for(const bad of [{...replace,expected:"6"},...Object.entries({entry:randomUUID(),owner:randomUUID(),fence:"2",
             manifest:digest("different"),execution:job+"-other",expires:now-10000}).map(([k,v])=>({...replace,proof:{...proof,[k]:v}}))])
