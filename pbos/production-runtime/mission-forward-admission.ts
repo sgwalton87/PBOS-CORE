@@ -5,11 +5,7 @@ import {
     type ForwardDecisionInputs
 } from "./mission-forward-decision";
 
-/**
- * Engineering-only forward admission sequencing.
- * Production authority remains disabled until the final
- * decision and protected host integration are reviewed.
- */
+// A live admission requires the protected controller's exact signed decision.
 import { strict as assert } from "node:assert";
 import {
     verifyForwardContinuationApproval,
@@ -55,8 +51,7 @@ export async function submitForwardCandidateOnce<T>(input: {
     ) => Promise<T>;
     signal: AbortSignal;
 }): Promise<T> {
-    // This guard deliberately denies every live invocation.
-    assertForwardExecutionAuthorized();
+    assertForwardExecutionAuthorized(input?.nonce, input?.authenticatedDecision?.supplied.decisionSha256);
 
     const external = input.authenticatedDecision
         ? structuredClone(input.authenticatedDecision)

@@ -4,10 +4,7 @@ import {
     type ForwardDecisionInputs
 } from "./mission-forward-decision";
 
-/**
- * Engineering candidate coordinator.
- * No live entrypoint or execution authority.
- */
+// The protected controller owns the verified execution scope.
 import candidate from "../../infra/mb03/mission-001-forward-candidate.json";
 import reviewed from "../../infra/mb03/mission-001-continuation-review.json";
 import { evidenceDigest, evidenceSha256, evidenceJson }
@@ -63,7 +60,7 @@ export async function executeForwardCandidate(
         observed: ForwardDecisionInputs;
     }
 ) {
-    assertForwardExecutionAuthorized();
+    assertForwardExecutionAuthorized(ownerNonce, authenticatedDecision?.supplied.decisionSha256, executionName);
 
     const c = candidate;
     const external = authenticatedDecision

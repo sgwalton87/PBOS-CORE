@@ -45,14 +45,14 @@ import { oneShotMutations } from "../master-builder/one-shot-fetch.cjs";
 import { rehearsalDraftAckDrill } from "../production-runtime/rehearsal-draft-ack-drill";
 import { GitHubAppPlaybookPrApi } from "../production-runtime/github-app-playbook-pr-api";
 import { executeTerminalSuccessor } from "../production-runtime/hosted-terminal-successor";
-import { executeForwardCandidate } from "../production-runtime/hosted-forward-continuation";
-import { assertForwardCustodianKey, assertForwardExecutionAuthorized, expectedForwardClaim } from "../production-runtime/mission-forward-claim";
-import { observeForwardHost } from "../production-runtime/forward-host-observation";
-import { validateForwardDecisionDocument, verifyAuthenticatedForwardDecision, type constructForwardDeploymentDecision, type ForwardDecisionInputs } from "../production-runtime/mission-forward-decision";
+export { dispatchProtectedForwardContinuation } from "../production-runtime/mission-forward-claim";
+import { assertForwardCustodianKey, dispatchProtectedForwardContinuation, expectedForwardClaim } from "../production-runtime/mission-forward-claim";
+import { inspectForwardRehearsal, observeForwardHost } from "../production-runtime/forward-host-observation";
+import { validateForwardDecisionDocument, type constructForwardDeploymentDecision } from "../production-runtime/mission-forward-decision";
 import { verifyForwardContinuationApproval, type SignedForwardContinuationApproval } from "../production-runtime/hosted-signed-mission-approval";
 import { verifyTerminalSuccessorApproval, type SignedTerminalSuccessorApproval } from "../production-runtime/hosted-signed-mission-approval";
 import { originalPlanReadyPublicKey } from "../production-runtime/hosted-plan-ready-inspection";
-import { successorLineage, policyDigest } from "../production-runtime/terminal-successor-admission";
+import { isNewTerminalExecution, successorLineage, policyDigest } from "../production-runtime/terminal-successor-admission";
 import terminalReview from "../../infra/mb03/mission-001-continuation-review.json";
 import { recoveryPreview, recoveryKeyFingerprint } from "./mb03-sign-mission";
 import {
@@ -450,40 +450,6 @@ export async function verifyEvidenceMount(env: NodeJS.ProcessEnv) {
     return { status: "EVIDENCE_MOUNT_VERIFIED", evidenceDigest, missionExecutionAuthorized: false };
 }
 
-/** Bind a protected controller composition to the existing coordinator.
- * The authenticated host observer supplies fresh provider readbacks.
- * This is not an alternate execution path: the coordinator retains its hard guard.
- */
-export async function dispatchProtectedForwardContinuation(input: {
-    composition: Parameters<typeof executeForwardCandidate>[0];
-    approval: SignedForwardContinuationApproval;
-    ownerNonce: string;
-    github: GitHubAppPlaybookPrApi;
-    journal: GcsRemoteDispatchJournal;
-    supplied: ReturnType<typeof constructForwardDeploymentDecision>;
-    observe: () => Promise<{ inputs: ForwardDecisionInputs; observation: unknown }>;
-    executionName: string;
-}) {
-    assertForwardExecutionAuthorized();
-    const current = await input.observe();
-    verifyAuthenticatedForwardDecision({
-        supplied: input.supplied, observed: current.inputs, approval: input.approval,
-        registeredPublicKey: input.composition.adapters.admission.trustedPublicKeyPem,
-        ownerConfirmedNonce: input.ownerNonce, now: new Date()
-    });
-    return executeForwardCandidate(input.composition, input.approval, input.ownerNonce,
-        input.github, input.journal, async () => {
-            const latest = await input.observe();
-            verifyAuthenticatedForwardDecision({
-                supplied: input.supplied, observed: latest.inputs, approval: input.approval,
-                registeredPublicKey: input.composition.adapters.admission.trustedPublicKeyPem,
-                ownerConfirmedNonce: input.ownerNonce, now: new Date()
-            });
-            return latest.observation;
-        }, uri => input.journal.readMission001ForwardReservation(uri, AbortSignal.timeout(10_000)),
-        input.executionName, undefined, { supplied: input.supplied, observed: current.inputs });
-}
-
 /** Read externally supplied documents without treating them as observations.
  * The observer separately reconstructs deployment, source and history before
  * dispatchProtectedForwardContinuation can admit this exact signed decision.
@@ -513,6 +479,26 @@ export function readProtectedForwardInputs(env: NodeJS.ProcessEnv, operatorPubli
     const rehearsalPacket: unknown = JSON.parse(
         readProtectedMb03File(rehearsalFile, 8 * 1024 * 1024, "forward-rehearsal").toString("utf8"));
     return {approval, nonce, supplied, rehearsalPacket, imageBuildRunId, githubReadToken};
+}
+
+// Before staging private material, verify the signed public envelope with the pinned
+// operator public key. This cannot grant a worker permit or replace live observation.
+export function preflightProtectedForward(env: NodeJS.ProcessEnv, readOperator: () => string) {
+    if (!Object.hasOwn(env, "PBOS_MISSION_EXECUTION_APPROVED") || env.PBOS_MISSION_EXECUTION_APPROVED !== "true" ||
+        env.CLOUD_RUN_JOB !== CANONICAL_WORKER_JOB || !isNewTerminalExecution(env.CLOUD_RUN_EXECUTION ?? "") ||
+        env.CLOUD_RUN_TASK_COUNT !== "1" || env.CLOUD_RUN_TASK_INDEX !== "0" || env.CLOUD_RUN_TASK_ATTEMPT !== "0" ||
+        env.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT !== CONTROLLER_IDENTITY ||
+        env.PBOS_APPROVAL_PUBLIC_KEY_SHA256 !== recoveryKeyFingerprint ||
+        env.PBOS_APPROVAL_PUBLIC_KEY_FILE !== "/var/lib/pbos-private/operator-public.pem" ||
+        Object.keys(env).some(name => name.startsWith("PBOS_REHEARSAL_")))
+        throw Error("FORWARD_EXECUTION_NOT_AUTHORIZED");
+    const forward = readProtectedForwardInputs(env, readOperator());
+    const {packet, receiptSha256} = inspectForwardRehearsal(forward.rehearsalPacket);
+    const {decision} = forward.supplied;
+    if (env.CLOUD_RUN_EXECUTION === decision.latestExecution ||
+        receiptSha256 !== decision.rehearsalReceiptSha256 || packet.reviewComment !== decision.rehearsalReviewComment)
+        throw Error("FORWARD_CONTROLLER_BINDING");
+    return forward;
 }
 
 export async function assertProtectedForwardDurableLineage(db: NeonLeaseSql): Promise<void> {
@@ -549,9 +535,8 @@ export async function runProtectedMb03PlaybookCodex(
     mode: boolean | "inspect-plan-ready" | "verify-recovery-package" | "recover-plan-ready" |
         "terminal-successor" | "forward-continuation" | "disposable-rehearsal" | "verify-rehearsal-bindings" = false
 ): Promise<Readonly<Record<string, unknown>>> {
-    // A registered entrypoint is not permission to execute. Keep the hard stop
-    // before reading credentials, constructing clients, or mutating any state.
-    if (mode === "forward-continuation") assertForwardExecutionAuthorized();
+    const checkedForward = mode === "forward-continuation" ? preflightProtectedForward(env, () =>
+        readPublicKeyForReadiness(env.PBOS_APPROVAL_PUBLIC_KEY_FILE!, "PBOS_APPROVAL_PUBLIC_KEY_PEM", env, false)) : undefined;
     const startedAt = Date.now();
     const verifyOnly = mode !== false && mode !== "recover-plan-ready" && mode !== "terminal-successor" && mode !== "forward-continuation" && mode !== "disposable-rehearsal";
     const rehearsalMode = mode === "disposable-rehearsal" || mode === "verify-rehearsal-bindings";
@@ -829,7 +814,8 @@ export async function runProtectedMb03PlaybookCodex(
             config.PBOS_DISPOSABLE_STATE_FILE !== "/var/lib/pbos-missions/genesis-state.json" ||
             createHash("sha256").update(mountedState).digest("hex") !== d.stateSha256 ||
             !env.PBOS_GITHUB_APP_WRITER_GRANT_JSON?.trim()) throw Error("FORWARD_CONTROLLER_BINDING");
-        const forward = readProtectedForwardInputs(env, operatorPublicKey);
+        if (!checkedForward) throw Error("FORWARD_CONTROLLER_AUTHORITY");
+        const forward = checkedForward;
         if (mission.approval.payload.nonce !== interruptedPlan.nonce) throw Error("FORWARD_PACKAGE_NONCE");
         validateProtectedPlaybookMissionFile(mission, originalPlanReadyPublicKey(interruptedPlan, operatorPublicKey),
             new Date(mission.approval.payload.issuedAt));

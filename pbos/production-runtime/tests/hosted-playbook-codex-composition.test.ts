@@ -1,5 +1,7 @@
 import {checkStateTransition} from "../../../scripts/mb03_review/a1/mutation-service";
-import { executeForwardCandidate } from "../hosted-forward-continuation";
+import * as forwardCoordinator from "../hosted-forward-continuation";
+import { constructForwardDeploymentDecision } from "../mission-forward-decision";
+import { dispatchProtectedForwardContinuation } from "../../tools/mb03-protected-playbook-codex";
 import { verifyForwardCandidateDeliveryClaims } from "../../tools/mb03-verify-terminal-delivery";
 import forwardCandidate from "../../../infra/mb03/mission-001-forward-candidate.json";
 import * as forwardClaims from "../mission-forward-claim";
@@ -1427,13 +1429,8 @@ describe("integrated forward coordinator", () => {
                 undefined, true, undefined, false, true
             );
 
-            // Test-only substitutions. No registered credentials
-            // or live provider transport are used.
-            vi.spyOn(
-                forwardClaims,
-                "assertForwardExecutionAuthorized"
-            ).mockImplementation(() => {});
-
+            // Substitute fixture keys and provider transport only. Exercise the real
+            // admission guard, signed decision, coordinator, journal and worker checks.
             vi.spyOn(
                 forwardClaims,
                 "assertForwardCustodianKey"
@@ -1535,6 +1532,14 @@ describe("integrated forward coordinator", () => {
             );
 
             const nonce = randomUUID();
+            const deployment = {...structuredClone(c.deployment),
+                controllerImage: "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:" + "a".repeat(64),
+                controllerEntrypoint: "b".repeat(64), jobGeneration: "50", jobSpecSha256: "c".repeat(64)};
+            const observed = {coreCommit: "d".repeat(40), deployment, observedDeployment: structuredClone(deployment),
+                executionCount: c.baselineCount, latestExecution: c.latestExecution, nonce,
+                rehearsalReceiptSha256: "e".repeat(64), rehearsalReviewComment: 123};
+            const supplied = constructForwardDeploymentDecision(observed);
+            const external = {supplied, observed};
 
             const signed = f.fixtureApproval({
                 schema: "pbos.hosted-forward-continuation.v1" as const,
@@ -1542,7 +1547,7 @@ describe("integrated forward coordinator", () => {
                 repository: c.repository,
                 commit: c.originalSource,
                 operatorId: "viveca-walton",
-                scopeDigest: forwardClaims.forwardCandidateDigest,
+                scopeDigest: supplied.decisionSha256,
                 issuedAt: new Date(Date.now() - 1000).toISOString(),
                 expiresAt: new Date(Date.now() + 60000).toISOString(),
                 nonce
@@ -1579,18 +1584,21 @@ describe("integrated forward coordinator", () => {
 
             if (scenario === "duplicate claim") {
                 rows[slot] =
-                    forwardClaims.expectedForwardClaim(nonce);
+                    forwardClaims.expectedForwardClaim(nonce, supplied.decisionSha256);
             }
 
             const journal = {
+                readMission001ForwardReservation: async (key: string) => rows[key],
                 claimMission001Forward: vi.fn(async (
-                    attempt: string
+                    attempt: string, _signal: AbortSignal, digest?: string
                 ) => {
+                    forwardClaims.assertForwardExecutionAuthorized(attempt, digest);
+                    expect(digest).toBe(supplied.decisionSha256);
                     if (slot in rows)
                         throw Error("SUCCESSOR_ALREADY_RESERVED");
 
                     rows[slot] =
-                        forwardClaims.expectedForwardClaim(attempt);
+                        forwardClaims.expectedForwardClaim(attempt, digest);
 
                     if (scenario === "lost claim acknowledgment")
                         throw Error("fixture claim response lost");
@@ -1669,7 +1677,7 @@ describe("integrated forward coordinator", () => {
                 });
 
             const inspect = async () => ({
-                ...forwardClaims.expectedForwardObservation(),
+                ...forwardClaims.expectedForwardObservation(deployment),
                 ...(scenario === "deployment drift"
                     ? {executionCount: c.baselineCount + 1}
                     : {})
@@ -1697,12 +1705,15 @@ describe("integrated forward coordinator", () => {
                     }, sandbox));
             }
 
-            const execute = () => executeForwardCandidate(
-                composition, signed, nonce, github,
-                journal, inspect, readObject,
-                "pbos-mb03-playbook-codex-forwardfixture",
-                f.api
-            );
+            const realCoordinator = forwardCoordinator.executeForwardCandidate;
+            vi.spyOn(forwardCoordinator, "executeForwardCandidate").mockImplementation(
+                (...args) => { args[8] = f.api; return realCoordinator(...args); });
+            const execute = () => dispatchProtectedForwardContinuation({
+                composition, approval: signed, ownerNonce: nonce, github, supplied,
+                journal: journal as unknown as Parameters<typeof dispatchProtectedForwardContinuation>[0]["journal"],
+                observe: async () => ({inputs: observed, observation: await inspect()}),
+                executionName: "pbos-mb03-playbook-codex-forwardfixture"
+            });
 
             const started = Date.now() - 1000;
 
@@ -1717,9 +1728,9 @@ describe("integrated forward coordinator", () => {
                 expect(receipt.draft.headSha).toBe(head);
 
                 expect(verifyForwardCandidateDeliveryClaims(
-                    forwardClaims.expectedForwardObservation(),
+                    forwardClaims.expectedForwardObservation(deployment),
                     receipt.claimReceipt, nonce, "123",
-                    readObject
+                    readObject, external, supplied.decisionSha256
                 ).status).toBe(
                     "FORWARD_CANDIDATE_CLAIMS_VERIFIED"
                 );
@@ -1743,7 +1754,7 @@ describe("integrated forward coordinator", () => {
                     composition.adapters.admission.trustedPublicKeyPem,
                     composition.adapters.trust,
                     {...input.mission, attemptId: nonce},
-                    started, Date.now()
+                    started, Date.now(), external
                 ).status).toBe("STOPPED_AND_REVOKED");
 
                 const {receiptSha256, ...body} = receipt;
@@ -1786,7 +1797,7 @@ describe("integrated forward coordinator", () => {
 
                 if (scenario === "lost claim acknowledgment") {
                     expect(rows[slot]).toEqual(
-                        forwardClaims.expectedForwardClaim(nonce)
+                        forwardClaims.expectedForwardClaim(nonce, supplied.decisionSha256)
                     );
 
                     await expect(execute()).rejects.toThrow();

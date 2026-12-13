@@ -593,16 +593,9 @@ export interface ForwardHostObservationOptions {
     now?: () => Date;
 }
 
-export async function observeForwardHost(options: ForwardHostObservationOptions): Promise<{inputs: ForwardDecisionInputs; observation: unknown}> {
-    const {signal} = options;
-    expectedForwardClaim(options.ownerNonce);
-    assert.match(options.executionName, /^pbos-mb03-playbook-codex-[a-z0-9]+$/, "FORWARD_EXECUTION_IDENTITY");
-    assert.notEqual(options.executionName, candidate.latestExecution, "FORWARD_EXECUTION_IDENTITY");
-    assert.match(options.imageBuildRunId, /^[1-9][0-9]*$/, "FORWARD_IMAGE_BUILD_RUN");
-    assert.ok(options.githubReadToken && !/[\r\n]/.test(options.githubReadToken), "FORWARD_GITHUB_READ_CREDENTIAL");
-    const request = options.request ?? fetch;
-    const now = options.now ?? (() => new Date());
-    const packet = structuredClone(record(options.rehearsalPacket, "FORWARD_REHEARSAL_PACKET"));
+/** Local packet validation. GitHub reviews and provider evidence are checked again by the observer. */
+export function inspectForwardRehearsal(rehearsalPacket: unknown, now = () => new Date()) {
+    const packet = structuredClone(record(rehearsalPacket, "FORWARD_REHEARSAL_PACKET"));
     const receipt = record(packet.receipt, "FORWARD_REHEARSAL_RECEIPT");
     assert.equal(receipt.schema, "pbos.mb03.disposable-rehearsal.forward.v2", "FORWARD_REHEARSAL_SCHEMA");
     assert.equal(receipt.status, "PASS", "FORWARD_REHEARSAL_STATUS");
@@ -614,6 +607,19 @@ export async function observeForwardHost(options: ForwardHostObservationOptions)
     for (const name of checks) assert.ok(receipt.checks[name].execution === receipt.execution && evidenceSha256(receipt.checks[name].evidenceSha256), "FORWARD_REHEARSAL_CHECK:" + name);
     const parity = verifyForwardHostParity(receipt);
     const receiptSha256 = digest(receipt);
+    return {packet, receipt, parity, receiptSha256};
+}
+
+export async function observeForwardHost(options: ForwardHostObservationOptions): Promise<{inputs: ForwardDecisionInputs; observation: unknown}> {
+    const {signal} = options;
+    expectedForwardClaim(options.ownerNonce);
+    assert.match(options.executionName, /^pbos-mb03-playbook-codex-[a-z0-9]+$/, "FORWARD_EXECUTION_IDENTITY");
+    assert.notEqual(options.executionName, candidate.latestExecution, "FORWARD_EXECUTION_IDENTITY");
+    assert.match(options.imageBuildRunId, /^[1-9][0-9]*$/, "FORWARD_IMAGE_BUILD_RUN");
+    assert.ok(options.githubReadToken && !/[\r\n]/.test(options.githubReadToken), "FORWARD_GITHUB_READ_CREDENTIAL");
+    const request = options.request ?? fetch;
+    const now = options.now ?? (() => new Date());
+    const {packet, receipt, parity, receiptSha256} = inspectForwardRehearsal(options.rehearsalPacket, now);
     const get = async (url: string, github: boolean): Promise<Json> => {
         signal.throwIfAborted();
         assert.ok(github ? [CORE, candidate.repository, fixture.repository].some(repo => url === `https://api.github.com/repos/${repo}` || url.startsWith(`https://api.github.com/repos/${repo}/`)) : url.startsWith(RUN_BASE + "/") || url.startsWith(SERVICE_BASE + "/"), "FORWARD_READBACK_ORIGIN");

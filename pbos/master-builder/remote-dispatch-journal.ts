@@ -171,13 +171,13 @@ export class GcsRemoteDispatchJournal {
         return body;
     }
 
-    /** No workflow entrypoint until a forward decision receives separate execution approval. */
+    /** Only the exact verified decision may claim this slot. */
     async claimMission001Forward(
         nonce: string,
         signal: AbortSignal,
         decisionSha256?: string
     ): Promise<string> {
-        assertForwardExecutionAuthorized();
+        assertForwardExecutionAuthorized(nonce, decisionSha256);
         if (this.bucket !== "pbos-genesis-staging-mb03-dispatch-journal") throw Error("SUCCESSOR_JOURNAL_BUCKET");
         const name = this.reservationName("sgwalton87/playbook-platform", "MB03-MISSION-001") + ".successor-3";
         const response = await this.createOnly(

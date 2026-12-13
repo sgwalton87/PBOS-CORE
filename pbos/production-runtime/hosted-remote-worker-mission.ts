@@ -187,10 +187,7 @@ export function terminalWorkerExecutor(input: HostedRemoteWorkerInput, adapters:
     return remoteExecutor(input, adapters, lease, undefined, committed, successor);
 }
 
-/**
- * Forward worker integration. Live authority remains
- * disabled pending the final reviewed execution decision.
- */
+// Check the live scope at construction and immediately before worker use.
 export function forwardCandidateWorkerExecutor(
     input: HostedRemoteWorkerInput,
     adapters: HostedRemoteWorkerAdapters,
@@ -205,7 +202,7 @@ export function forwardCandidateWorkerExecutor(
         observed: ForwardDecisionInputs;
     }
 ) {
-    assertForwardExecutionAuthorized();
+    assertForwardExecutionAuthorized(claim?.nonce, authenticatedDecision?.supplied.decisionSha256);
     assertBoundedInput(input, adapters);
 
     const signed = structuredClone(approval);
@@ -224,7 +221,7 @@ export function forwardCandidateWorkerExecutor(
         : c.deployment;
 
     function authorize() {
-        assertForwardExecutionAuthorized();
+        assertForwardExecutionAuthorized(reservation.nonce, decisionSha256);
         assertForwardCustodianKey(adapters.admission.trustedPublicKeyPem);
         expectedForwardClaim(signed.payload.nonce, decisionSha256);
         assertForwardProviderKey(adapters.trust.publicKey);

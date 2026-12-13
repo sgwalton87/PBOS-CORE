@@ -1,6 +1,6 @@
 # MB-03 forward continuation: completion sequence
 
-This runbook separates source validation from independent acceptance and live execution. A passing test suite does not create a mission approval, a reservation, a deployment or a certification receipt. The forward execution guard remains closed until the separately reviewed authorization path is approved.
+This runbook separates source validation from independent acceptance and live execution. A passing test suite does not create a mission approval, a reservation, a deployment or a certification receipt. The protected forward entry requires a separately reviewed deployment, a signed decision, an owner-confirmed nonce and matching live observations. Deploying the source alone grants no execution authority.
 
 ## 1. Validate the implemented source
 
@@ -40,11 +40,13 @@ Green implementation gates record working code and regression evidence. Live reh
 
 The repository does not contain a fabricated forward rehearsal receipt. The existing gate requires the genuine reviewed packet at `infra/mb03/mission-001-rehearsal-receipt.json`, committed as evidence. Old rehearsal acceptance cannot automatically cover a changed controller image or changed policy bytes.
 
-Before any live attempt, the separately authorized rollout must supply an immutable controller image and its verified source commit, a final external decision, a current forward rehearsal receipt and parity review, and the existing signed authorization/custody inputs. The hard execution stop is not an environment toggle. Do not remove it just to make a command pass.
+Before any live attempt, the separately authorized rollout must supply an immutable controller image and its verified source commit, a final external decision, a current forward rehearsal receipt and parity review, and the existing signed authorization/custody inputs. The image checks the exact command, task identity, signed decision and receipt before copying any private credential. The controller repeats the check, authenticates the provider observations and both independent reviews, and scopes authorization to the current execution, nonce and decision digest. The scope closes on return, failure or signature expiry. A repeat still encounters the create-only journal. The A1 disposable rehearsal uses its own entrypoint and cannot issue this authorization.
 
-## 2a. Prepare the generation-49 controller with execution disabled
+## 2a. Historical generation-49 preparation with execution disabled
 
-The existing protected rollout workflow now has a `forward-disabled-publication` image-source option. This is an interim deployment preparation for operator gates 2.03–2.06. It is not the final rehearsal configuration or mission authorization. The historical image-only choices for generations 41–48 retain their existing contracts.
+Skip this generation-specific procedure once the job has advanced. Never reset a job or its execution history to satisfy the old baseline.
+
+The existing protected rollout workflow has a `forward-disabled-publication` image-source option. This is an interim deployment preparation for operator gates 2.03–2.06. It is not the final rehearsal configuration or mission authorization. The historical image-only choices for generations 41–48 retain their existing contracts.
 
 This path reads the signed controller and its last execution from the provider. Its baseline must match the generation-49 identity, raw spec hash, count 34 and `gj87g` execution already recorded in `mission-001-forward-candidate.json`. It changes only the controller image and the value of the existing, unique, literal `PBOS_MISSION_EXECUTION_APPROVED` setting to `false`. The worker, command, arguments, identities, secret references, storage and network settings remain part of the exact preserved spec.
 
