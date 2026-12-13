@@ -62,15 +62,17 @@ Files:\n${inbox.files.join("\n")}`,
   if (Number(retry)>=2) {
     const cut=source.indexOf("\nfunction ",source.indexOf("export default function ")+1);
     if(cut<0) throw Error("No component boundary");
+    const start=source.indexOf("import ");
+    if(start<0 || start>=cut) throw Error("Missing imports");
     const response=await ask("source-"+retry,
       `Fix and enhance this Next.js TypeScript component to implement a useful slice of ${mission.title}.
 Previous errors and requirements: ${JSON.stringify(feedback)}
-Original source:
-${source}
-Write the complete corrected first part of the file, starting from the use client directive, including imports and the entire exported component through its closing brace. Stop BEFORE the next function. The rest of the original file will remain intact. No markdown. Preserve all existing content and styles. No network, storage, new dependencies or fake operations. Return a short title, complete source prefix and verification instruction.`,
+Original imports and component:
+${source.slice(start,cut)}
+Write the complete corrected imports and exported component ONLY. Start with import and end at the closing brace. All style constants and helper functions exist below and must never be defined here. The rest of the original file will remain intact. No markdown. Preserve all existing content and styles. No network, storage, new dependencies or fake operations. Return a short title, complete source prefix and verification instruction.`,
       {title:text,source:text,verify:text},1600,43+Number(retry));
     const record=read("source-"+retry+".json");
-    save("change-"+retry+".json",{...record,result:{title:response.title,edits:[{search:source.slice(0,cut),replacement:response.source}],verify:response.verify}});
+    save("change-"+retry+".json",{...record,result:{title:response.title,edits:[{search:source.slice(start,cut),replacement:response.source}],verify:response.verify}});
     return;
   }
   await ask("change-"+Number(redirect?0:retry||0),
