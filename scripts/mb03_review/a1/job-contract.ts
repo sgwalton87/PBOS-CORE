@@ -86,7 +86,9 @@ function checkTask(task:Obj,cfg:{seedSha:string;custodianKeySha:string},forward?
             PBOS_FORWARD_DECISION_FILE:"/var/lib/pbos-missions/forward-decision.json",
             PBOS_FORWARD_REHEARSAL_FILE:"/var/lib/pbos-missions/forward-rehearsal.json"
         });
-        literal("PBOS_FORWARD_APPROVAL_REF",/^projects\/pbos-genesis-staging\/secrets\/mb03-mission-001-recovery-approval\/versions\/[1-9][0-9]{0,18}$/);
+        // Keep the retired slots and execution DB version aligned with a1_disabled_rollout.py.
+        const approval=literal("PBOS_FORWARD_APPROVAL_REF",/^projects\/pbos-genesis-staging\/secrets\/mb03-mission-001-recovery-approval\/versions\/[1-9][0-9]{0,18}$/);
+        need(!/\/[1-5]$/.test(approval));
         literal("PBOS_FORWARD_IMAGE_BUILD_RUN_ID",/^[1-9][0-9]*$/);
     }
     for(const [name,value] of Object.entries(expected)) {
@@ -110,13 +112,16 @@ function checkTask(task:Obj,cfg:{seedSha:string;custodianKeySha:string},forward?
     }
     for(const [name,allowed] of [["PBOS_MODEL_ADMIN_CREDENTIAL","mb03-model-broker-admin-credential"],
         ...(forward?[
-            ["PBOS_A1_HOST_DATABASE_URL",undefined],["PBOS_FORWARD_GITHUB_READ_TOKEN",undefined]
-        ] as const:[]),["PBOS_DATABASE_URL",undefined],["PBOS_CHECKPOINT_KEY_BASE64",undefined]] as const) {
+            ["PBOS_A1_HOST_DATABASE_URL","mb03-a1-controller-neon"],
+            ["PBOS_FORWARD_GITHUB_READ_TOKEN","mb03-forward-github-read-token"]
+        ] as const:[]),["PBOS_DATABASE_URL",forward?"mb03-execution-neon":undefined],
+        ["PBOS_CHECKPOINT_KEY_BASE64",forward?"mb03-checkpoint-key":undefined]] as const) {
         allowedNames.add(name);
         const entry=env.get(name), ref=entry?.valueSource?.secretKeyRef;
         need(entry && entry.value===undefined && ref);
         const id=numberedSecret(ref.secret,ref.version);
         need(!allowed || id===allowed);
+        if(forward && name==="PBOS_DATABASE_URL") need(ref.version==="1");
     }
     // Never permit a reviewed image to be reconfigured with ambient credentials,
     // alternate endpoints or command injection via extra environment variables.
@@ -133,9 +138,16 @@ function checkTask(task:Obj,cfg:{seedSha:string;custodianKeySha:string},forward?
         need(gcs?.bucket===bucket && gcs.readOnly===true && Array.isArray(gcs.mountOptions) &&
             isDeepStrictEqual(gcs.mountOptions.filter((x:unknown)=>typeof x==="string"&&x.startsWith("only-dir=")),["only-dir="+prefix]));
     }
-    for(const [dir,path] of [["operator","public.pem"],["provider-public","public.pem"],["provider","private.pem"],["observation","key"]]) {
+    // Forward mounts inherit the signed job bindings. Rehearsal uses a separate set.
+    for(const [dir,path,secret] of [
+        ["operator","public.pem","mb03-operator-public-key"],
+        ["provider-public","public.pem","mb03-provider-public-key"],
+        ["provider","private.pem","mb03-provider-signing-key"],
+        ["observation","key","mb03-observation-seal-key"]
+    ] as const) {
         const ref=volumes.get(mounts.get("/var/run/secrets/mb03/"+dir)?.name)?.secret;
         need(ref && Array.isArray(ref.items) && ref.items.length===1 && ref.items[0]?.path===path);
-        numberedSecret(ref.secret,ref.items[0].version);
+        const id=numberedSecret(ref.secret,ref.items[0].version);
+        if(forward) need(id===secret);
     }
 }
