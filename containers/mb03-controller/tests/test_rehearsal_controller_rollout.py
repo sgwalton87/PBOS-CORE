@@ -137,7 +137,7 @@ class DisabledForwardControllerRollout(unittest.TestCase):
                             "controllerAmd64Image": rollout.transition.checked_image("sha256:" + "e" * 64)}
         self.reader = Mock(return_value=(self.publication, self.index))
         self.preview = {"status": "IMAGE_TRANSITION_PREVIEW", "planSha256": PLAN_SHA,
-                        "plan": {"schema": rollout.transition.FORWARD_DISABLED_SCHEMA, "workflowCore": CORE,
+                        "plan": {"schema": rollout.transition.DISABLED_SCHEMAS[50], "workflowCore": CORE,
                                  "candidateCore": self.source, "imagePublication": copy.deepcopy(self.publication)},
                         "missionAuthorized": False, "missionExecutionDisabled": True}
 
@@ -161,13 +161,21 @@ class DisabledForwardControllerRollout(unittest.TestCase):
         prepare.assert_called_once_with("job", "execution", self.source, self.image.rsplit("@", 1)[-1],
                                         forward_publication=self.publication, workflow_core=CORE)
         self.assertTrue(result["missionExecutionDisabled"])
-        self.assertEqual(result["requiredApprovalComment"], rollout.approval_comment(PLAN_SHA, 49, disabled=True))
+        self.assertEqual(result["requiredApprovalComment"], rollout.approval_comment(PLAN_SHA, 50, disabled=True))
         apply.assert_not_called()
         request.assert_not_called()
 
     def test_forward_apply_rejects_old_approval_before_publication_or_cloud_access(self):
         request = Mock()
-        self.review["comment"] = rollout.approval_comment(PLAN_SHA, 49)
+        self.review["comment"] = rollout.approval_comment(PLAN_SHA, 50)
+        with self.assertRaisesRegex(rollout.HandoffError, "exact plan"):
+            self.call("apply", request=request)
+        request.assert_not_called()
+        self.reader.assert_not_called()
+
+    def test_generation_49_approval_cannot_authorize_generation_50(self):
+        self.review["comment"] = rollout.approval_comment(PLAN_SHA, 49, disabled=True)
+        request = Mock()
         with self.assertRaisesRegex(rollout.HandoffError, "exact plan"):
             self.call("apply", request=request)
         request.assert_not_called()
@@ -186,7 +194,7 @@ class DisabledForwardControllerRollout(unittest.TestCase):
         request.assert_not_called()
 
     def test_forward_apply_rechecks_publication_before_the_single_write(self):
-        self.review["comment"] = rollout.approval_comment(PLAN_SHA, 49, disabled=True)
+        self.review["comment"] = rollout.approval_comment(PLAN_SHA, 50, disabled=True)
         endpoint = rollout.transition.h.promotion["ENDPOINT"]
         request = Mock(return_value={})
 
@@ -207,7 +215,7 @@ class DisabledForwardControllerRollout(unittest.TestCase):
                          [("PUT", endpoint + "?dryRun=all"), ("PUT", endpoint)])
 
     def test_publication_drift_or_failed_readback_blocks_actual_replacement(self):
-        self.review["comment"] = rollout.approval_comment(PLAN_SHA, 49, disabled=True)
+        self.review["comment"] = rollout.approval_comment(PLAN_SHA, 50, disabled=True)
         endpoint = rollout.transition.h.promotion["ENDPOINT"]
 
         def replace(write, *_args):
@@ -236,7 +244,7 @@ class DisabledForwardControllerRollout(unittest.TestCase):
             write("PUT", endpoint, {})
 
         for target, key, value in ((self.review, "comment", "Withdrawn"), (self.main["object"], "sha", "f" * 40)):
-            self.review["comment"] = rollout.approval_comment(PLAN_SHA, 49, disabled=True)
+            self.review["comment"] = rollout.approval_comment(PLAN_SHA, 50, disabled=True)
             self.main["object"]["sha"] = CORE
             calls = []
 

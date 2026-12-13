@@ -42,13 +42,15 @@ The repository does not contain a fabricated forward rehearsal receipt. The exis
 
 Before any live attempt, the separately authorized rollout must supply an immutable controller image and its verified source commit, a final external decision, a current forward rehearsal receipt and parity review, and the existing signed authorization/custody inputs. The image checks the exact command, task identity, signed decision and receipt before copying any private credential. The controller repeats the check, authenticates the provider observations and both independent reviews, and scopes authorization to the current execution, nonce and decision digest. The scope closes on return, failure or signature expiry. A repeat still encounters the create-only journal. The A1 disposable rehearsal uses its own entrypoint and cannot issue this authorization.
 
-## 2a. Historical generation-49 preparation with execution disabled
+## 2a. Generation 50 controller refresh with execution disabled
 
 Skip this generation-specific procedure once the job has advanced. Never reset a job or its execution history to satisfy the old baseline.
 
 The existing protected rollout workflow has a `forward-disabled-publication` image-source option. This is an interim deployment preparation for operator gates 2.03–2.06. It is not the final rehearsal configuration or mission authorization. The historical image-only choices for generations 41–48 retain their existing contracts.
 
-This path reads the signed controller and its last execution from the provider. Its baseline must match the generation-49 identity, raw spec hash, count 34 and `gj87g` execution already recorded in `mission-001-forward-candidate.json`. It changes only the controller image and the value of the existing, unique, literal `PBOS_MISSION_EXECUTION_APPROVED` setting to `false`. The worker, command, arguments, identities, secret references, storage and network settings remain part of the exact preserved spec.
+The generation 49 transition has already completed. The protected planner now checks the generation 50 job identity, exact spec, [deployed image](https://github.com/sgwalton87/PBOS-CORE/actions/runs/48105892098), worker pin, count 34 and historical `gj87g` export. It permits only an image change. The unique literal `PBOS_MISSION_EXECUTION_APPROVED=false` must remain in place. Stop on drift or an uncertain replacement and reconcile the provider state before any further action.
+
+A successful push build such as [49070044192](https://github.com/sgwalton87/PBOS-CORE/actions/runs/49070044192) cannot supply the owner-dispatched publication receipt. Reuse an eligible run for the intended source if available. Otherwise dispatch `mb03-playbook-controller-image.yml` on reviewed main with only `publish_image_source_sha` set to that exact commit and obtain the independent staging environment review.
 
 Select the publication by its real successful owner-dispatched image workflow run and source SHA. The existing authenticated artifact reader verifies the run, source, publication job, required steps, artifact digest and raw OCI manifest; it does not infer source provenance from a mutable registry tag. The plan separately binds the rollout workflow commit, image source commit, publication run, artifact and Linux/AMD64 image. It requires the retained manifest, so an older artifact without it cannot enter this path.
 

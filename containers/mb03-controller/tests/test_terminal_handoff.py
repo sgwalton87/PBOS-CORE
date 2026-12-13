@@ -377,6 +377,59 @@ class SuccessorHandoff(unittest.TestCase):
         s.mission_execution_flag(after["spec"])["value"] = "false"
         return job, execution, after, index, publication, preview
 
+    def generation_50_fixture(self):
+        _, execution, before, index, publication, _ = self.generation_49_fixture()
+        s.h.promotion["container"](before["spec"])["image"] = s.checked_image(s.GEN50_INDEX_DIGEST)
+        self.enterContext(patch.object(s, "GEN50_SPEC_SHA", s.checksum(before["spec"])))
+        preview = self.preview_50(before, execution, publication)
+        return before, execution, index, publication, preview
+
+    @staticmethod
+    def preview_50(before, execution, publication):
+        return s.preview_rehearsal_image_transition(before, execution, publication["sourceCommit"],
+            publication["image"].split("@")[1], forward_publication=publication, workflow_core="b" * 40)
+
+    def test_generation_50_image_only_lost_ack_readback_preserves_disabled_state_and_history(self):
+        before, execution, index, publication, preview = self.generation_50_fixture()
+        self.assertEqual(preview["plan"]["schema"], s.DISABLED_SCHEMAS[50])
+        self.assertTrue(preview["missionExecutionDisabled"])
+        after = copy.deepcopy(before)
+        after["metadata"].update(generation=51, resourceVersion="revision-51")
+        after["status"]["observedGeneration"] = 51
+        s.h.promotion["container"](after["spec"])["image"] = publication["image"]
+        request = Mock(side_effect=[before, execution, {"spec": after["spec"]}, OSError("lost ack"), after])
+        result = s.rollout_reviewed_rehearsal_transition(request, "--apply", preview, preview["planSha256"], index, pause=self.fail)
+        self.assertEqual((result["generation"], result["executionCount"]), (51, 34))
+        self.assertFalse(result["missionAuthorized"])
+        self.assertTrue(result["missionExecutionDisabled"])
+        writes = [c.args for c in request.call_args_list if c.args[0] != "GET"]
+        endpoint = s.h.promotion["ENDPOINT"]
+        self.assertEqual([args[:2] for args in writes], [("PUT", endpoint+"?dryRun=all"), ("PUT", endpoint)])
+        for args in writes:
+            self.assertEqual(args[2]["spec"], after["spec"])
+        s.mission_execution_flag(after["spec"])["value"] = "true"
+        with self.assertRaises(ValueError):
+            s.verify_rehearsal_image_transition(preview, preview["planSha256"], before, execution, after, index)
+
+    def test_generation_50_rejects_drift_missing_publication_and_repackaged_runtime(self):
+        before, execution, index, publication, _ = self.generation_50_fixture()
+        with self.assertRaises(ValueError):
+            s.preview_rehearsal_image_transition(before, execution, "a" * 40, publication["image"].split("@")[1])
+        for obj, field, value in [(s.mission_execution_flag(before["spec"]), "value", "true"),
+                                  (before["spec"], "added", True), (before["status"], "executionCount", 35),
+                                  (execution["metadata"], "uid", "changed"),
+                                  (s.worker_image_pin(before["spec"]), "value", "changed")]:
+            with self.subTest(field=field), patch.dict(obj, {field:value}), self.assertRaises(ValueError):
+                self.preview_50(before, execution, publication)
+        other = json.loads(index)
+        other["manifests"][0]["digest"] = s.GEN50_AMD64_DIGEST
+        raw = json.dumps(other).encode()
+        reused = {**publication, "image": s.checked_image("sha256:" + hashlib.sha256(raw).hexdigest()),
+                  "controllerAmd64Image": s.checked_image(s.GEN50_AMD64_DIGEST)}
+        preview = self.preview_50(before, execution, reused)
+        with self.assertRaisesRegex(ValueError, "change the runnable"):
+            s.reviewed_transition(preview, preview["planSha256"], before, execution, raw)
+
     def test_generation_49_baseline_uses_existing_forward_candidate_and_publication(self):
         candidate = json.loads((s.h.HERE.parents[1] / "infra/mb03/mission-001-forward-candidate.json").read_text())
         self.assertEqual(s.FORWARD_SPEC_SHA, candidate["deployment"]["jobSpecSha256"])
