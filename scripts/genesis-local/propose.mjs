@@ -36,10 +36,14 @@ async function ask(stage,prompt,properties,maxTokens,seed) {
 try {
   const redirect=retry==="retarget";
   const prior=redirect ? read("first-selection.json").result : null;
-  const candidates=redirect ? inbox.files.filter(path=>path!==prior.path) : [];
+  const gap=redirect ? read("context.json").split("|").filter(x=>x.trim()).at(-1).trim() : "";
+  const terms=gap.toLowerCase().match(/[a-z]{5,}/g) ?? [];
+  const paths=inbox.files.filter(path=>path!==prior?.path);
+  const matches=paths.filter(path=>terms.some(term=>path.toLowerCase().includes(term)));
+  const candidates=matches.length ? matches : paths;
   const selection=redirect ? await ask("selection",
-    `Keep the independently selected mission ${prior.id}. Reconsider file relevance using its traceability entry:
-${read("context.json")}
+    `Keep the independently selected mission ${prior.id}. Reconsider file relevance using the missing capability in the traceability matrix:
+${gap}
 The previous page ${prior.path} does not handle this workflow. Select the most directly matching feature component by name from these paths. Explain why it matches.
 ${candidates.join("\n")}`,
     {id:{enum:[prior.id]},path:{enum:candidates},reason:text},220,44) : retry ? read("selection.json").result : await ask("selection",
