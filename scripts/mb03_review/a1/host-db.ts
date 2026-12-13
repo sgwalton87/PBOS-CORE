@@ -1,3 +1,4 @@
+import { rehearsalSql } from "../../../pbos/production-runtime/a1-rehearsals";
 import { neon } from "@neondatabase/serverless";
 import type { NeonLeaseSql } from "../../../pbos/production-runtime/neon-fenced-lease-provider";
 import { timeLeft } from "./google-identity";
@@ -20,7 +21,9 @@ export function checkDbUrl(raw: string, role: string) {
 }
 
 /** Node client always reaches Neon over HTTPS. Every function call is a separate autocommit transaction. */
-export async function privateDb(raw: string, role: string, deadline: number): Promise<NeonLeaseSql> {
+export async function privateDb(raw: string, role: string, deadline: number, forward: boolean): Promise<NeonLeaseSql> {
+    if (!forward && !/^mb03_a1_rehearsal_(issuer|launcher|observer|state|publisher|reader)$/.test(role))
+        throw Error("A1_REHEARSAL_ROLE");
     checkDbUrl(raw, role);
     const sql = neon(raw, {fullResults: true});
     const db: NeonLeaseSql = {
@@ -30,7 +33,7 @@ export async function privateDb(raw: string, role: string, deadline: number): Pr
             const archival = query === archiveOperationSql ||
                 query === "SELECT mb03_a1.archive_response($1::uuid,$2::text,$3::text) AS ref" ||
                 query === archiveMutationSql;
-            const result = await sql.query(query, [...params], {fetchOptions: {
+            const result = await sql.query(forward ? query : rehearsalSql(query), [...params], {fetchOptions: {
                 signal: AbortSignal.timeout(archival ? 4000 : timeLeft(deadline)), redirect: "error"
             }});
             return {rows: result.rows as T[]};
@@ -46,6 +49,12 @@ export async function privateDb(raw: string, role: string, deadline: number): Pr
             OR r.rolname IN ('pg_read_all_data','pg_write_all_data','pg_execute_server_program','pg_write_server_files','pg_read_server_files')))
         AS ok`, [role, database, branch, endpoint]);
     if (result.rows.length !== 1 || result.rows[0].ok !== true) throw Error("A1_DB_IDENTITY");
+    // Check the other schema by parameter so its name cannot be rewritten.
+    const isolated = await db.query(`SELECT NOT EXISTS (SELECT FROM pg_roles
+        WHERE pg_has_role(current_user,oid,'MEMBER') AND
+        has_schema_privilege(oid,to_regnamespace($1::text),'USAGE,CREATE')) AS ok`,
+        [forward ? "mb03_a1_rehearsal" : "mb03_a1"]);
+    if (isolated.rows.length!==1 || isolated.rows[0].ok!==true) throw Error("A1_DB_CROSS_SCOPE");
     return db;
 }
 

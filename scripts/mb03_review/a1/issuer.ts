@@ -1,5 +1,6 @@
 /** Independent admission issuer. The launch and observe hosts have no INSERT privilege.
  * An ambiguous commit is spent. This program never sends a RunJob request. */
+import {ackDrill, mode} from "./rehearsal-target";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { evidenceJson, evidenceDigest, ed25519PublicPemFingerprint } from "../../../pbos/master-builder/remote-attestation";
@@ -25,7 +26,7 @@ const missionCredentials=["mb03-staging-writer-grant","mb03-vercel-sandbox-token
 export { readDecision };
 const mission = "MB03-MISSION-001";
 const writer = 365019426;
-const role = "mb03_a1_issuer";
+const issuerRole = (forward:boolean) => forward ? "mb03_a1_issuer" : "mb03_a1_rehearsal_issuer";
 // Historical fingerprint verified for this attempt under #139. A change requires reviewed trust rotation.
 const custody = "9ad0e296e18fe99480f69fe289973a1923a4b92e9170cb37de2d1fdc5462741c";
 const sha = (v: unknown): v is string => typeof v === "string" && /^(?!0{64})[a-f0-9]{64}$/.test(v);
@@ -33,9 +34,9 @@ const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(
 const operations = ["dispatch-once","worker-edit-one-file","journal-create-only","lock-create-only",
     "state-compare-and-swap","release-acquired-lock","evidence-create-only","publish-one-draft"];
 const deployment = {repository:rehearsalFixture.repository, repositoryId:rehearsalFixture.repositoryId,
-    baseRef:rehearsalFixture.baseRef, baseSha:rehearsalFixture.baseSha, branch:rehearsalBranch(attempt,true),
+    baseRef:rehearsalFixture.baseRef, baseSha:rehearsalFixture.baseSha, branch:rehearsalBranch(attempt,ackDrill),
     path:"docs/pbos-missions/MB03-MISSION-001.md",writerBotId:writer,workerImage:rehearsalWorker.image,
-    workerBinary:rehearsalWorker.binary,mode:"ack-drill",taskCount:1,parallelism:1,retries:0,merge:false};
+    workerBinary:rehearsalWorker.binary,mode,taskCount:1,parallelism:1,retries:0,merge:false};
 
 function check(ok: unknown, reason: string): asserts ok {
     if (!ok) throw Error("A1_ISSUER_" + reason);
@@ -71,11 +72,13 @@ export function reviewBoundary(doc: Record<string,any>, registeredFingerprint: s
     fields(doc.runtime,runtimeFields.filter(k=>k!=="etag"));
     fields(doc.mutationPolicy,mutationFields);
     staticRuntimePins(doc,false);
+    if (!forward) check(doc.runtime.launcherDbRole==="mb03_a1_rehearsal_launcher" &&
+        doc.runtime.observerDbRole==="mb03_a1_rehearsal_observer","MANIFEST_PINS");
     assertActivation(doc.activationProjection,doc.runtime,false,forward);
     fields(doc.release,["coreCommit","custodianKeySha256","containmentReceiptSha256","killSwitch","revocationReceiptSha256"]);
     check(typeof doc.release.coreCommit === "string" && /^(?!0{40})[a-f0-9]{40}$/.test(doc.release.coreCommit) &&
         doc.release.custodianKeySha256 === registeredFingerprint && sha(doc.release.containmentReceiptSha256) &&
-        sha(doc.release.revocationReceiptSha256) && doc.release.killSwitch === "mb03_a1.revoke_attempt", "RELEASE");
+        sha(doc.release.revocationReceiptSha256) && doc.release.killSwitch === (forward ? "mb03_a1.revoke_attempt" : "mb03_a1_rehearsal.revoke_attempt"), "RELEASE");
     fields(doc.budget,["maxUsdMicros","enforcementSha256"]);
     check(Number.isSafeInteger(doc.budget.maxUsdMicros) && doc.budget.maxUsdMicros >= 0 &&
         sha(doc.budget.enforcementSha256), "FUNDING");
@@ -164,7 +167,7 @@ export async function readIssuerProvider(cfg:Runtime,request:typeof fetch=fetch)
 }
 
 /** Only original INSERT columns; reject inherited, direct-table or execution privileges. */
-export async function verifyIssuerRole(db: NeonLeaseSql) {
+export async function verifyIssuerRole(db: NeonLeaseSql, forward=true) {
     const args = ["attempt","manifest","package_sha","policy_sha","release_digest","job_generation","valid_from","expires","writer_ref","sandbox_ref"];
     const res = await db.query(`SELECT current_user::text=$1 AND session_user::text=$1
         AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname<>current_user AND pg_has_role(current_user,oid,'MEMBER'))
@@ -188,12 +191,12 @@ export async function verifyIssuerRole(db: NeonLeaseSql) {
         AND NOT EXISTS (SELECT FROM pg_attribute a WHERE attrelid='mb03_a1.admission'::regclass
             AND attnum>0 AND NOT attisdropped AND has_column_privilege(current_user,attrelid,attnum,'INSERT')<>(attname=ANY($2::text[])))
         AND (SELECT count(*) FROM pg_attribute WHERE attrelid='mb03_a1.admission'::regclass AND attnum>0 AND NOT attisdropped
-            AND attname=ANY($2::text[]))=$3::int AS ok`,[role,args,args.length]);
+            AND attname=ANY($2::text[]))=$3::int AS ok`,[issuerRole(forward),args,args.length]);
     check(res.rows.length === 1 && res.rows[0].ok === true, "DB_PRIVILEGES");
 }
 
 async function requireAvailable(db:NeonLeaseSql,nonce:string=attempt) {
-    await verifyIssuerRole(db);
+    await verifyIssuerRole(db,nonce!==attempt);
     const availability=await db.query("SELECT mb03_a1.issuer_available($1::uuid) AS ok",[nonce]);
     check(availability.rows.length===1 && availability.rows[0].ok===true,"ALREADY_USED_WITHDRAWN_OR_LEASED");
 }
@@ -216,7 +219,7 @@ function verifiedPackage(bytes: Buffer, packageBytes: Buffer, publicPem: string,
         Date.parse(payload.expiresAt) >= cfg.expires, "CUSTODY_SCOPE");
     fields(file.approval,["payload","signatureBase64"]);
     fields(payload,["schema","missionId","repository","commit","operatorId","scopeDigest","issuedAt","expiresAt","nonce","a1ManifestSha256"]);
-    const bindings = {storageId:attempt,writerBotId:writer,publicKeyPem:publicPem,ackDrill:true,a1ManifestSha256:cfg.manifest};
+    const bindings = {storageId:attempt,writerBotId:writer,publicKeyPem:publicPem,ackDrill,a1ManifestSha256:cfg.manifest};
     const signature=file.approval.signatureBase64;
     check(typeof signature==="string" && /^[A-Za-z0-9+/]{86}==$/.test(signature),"SIGNATURE_ENCODING");
     const signatureBytes=Buffer.from(signature,"base64");
@@ -300,7 +303,7 @@ async function main() {
     }
     if (mode === "preview") {
         check(!packageFile && !comment, "ARGUMENTS");
-        const db=await privateDb(process.env.PBOS_A1_HOST_DATABASE_URL ?? "",role,cfg.expires);
+        const db=await privateDb(process.env.PBOS_A1_HOST_DATABASE_URL ?? "",issuerRole(!!cfg.forwardNonce),cfg.expires,!!cfg.forwardNonce);
         await Promise.all([requireAvailable(db,cfg.forwardNonce),readIssuerProvider(cfg)]);
         const gateAt = await readDecision(doc.gateAComment,95,reviewer,a1GateText(doc.attempt,boundary),cfg.expires,token);
         check(gateAt <= cfg.validFrom, "GATE_WINDOW");
@@ -309,11 +312,11 @@ async function main() {
             return;
         }
         console.log(JSON.stringify(previewProtectedRehearsalApproval(doc.custodian,{storageId:attempt,writerBotId:writer,
-            publicKeyPem:pem,ackDrill:true,a1ManifestSha256:cfg.manifest},new Date(cfg.validFrom))));
+            publicKeyPem:pem,ackDrill,a1ManifestSha256:cfg.manifest},new Date(cfg.validFrom))));
         return;
     }
     check(packageFile && comment && /^[1-9]\d*$/.test(comment), "ARGUMENTS");
-    const db = await privateDb(process.env.PBOS_A1_HOST_DATABASE_URL ?? "",role,cfg.expires);
+    const db = await privateDb(process.env.PBOS_A1_HOST_DATABASE_URL ?? "",issuerRole(!!cfg.forwardNonce),cfg.expires,!!cfg.forwardNonce);
     await issue(db,bytes,readFileSync(packageFile),pem,cfg.custodianKeySha,Number(comment),token);
     console.log("Admission recorded for the independently approved manifest.");
 }

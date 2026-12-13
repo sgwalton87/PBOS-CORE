@@ -1,3 +1,4 @@
+import ids from "../../../pbos/genesis-state/a1-rehearsals.json";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi, afterEach } from "vitest";
@@ -28,7 +29,7 @@ function fixture() {
         taskSha:hash("task"),jobTemplateSha:hash("job"),executionCount:23,validFrom:start,expires:start+720_000,
         launcher:"fixture-launcher@pbos-genesis-staging.iam.gserviceaccount.com",
         observer:"fixture-observer@pbos-genesis-staging.iam.gserviceaccount.com",
-        launcherDbRole:"a1_launcher",observerDbRole:"a1_observer"};
+        launcherDbRole:"mb03_a1_rehearsal_launcher",observerDbRole:"mb03_a1_rehearsal_observer"};
     const manifest = {schema:"pbos.mb03.a1.manifest.v1",missionId:"MB03-MISSION-001",attempt,runtime,
         policySha:hash("policy"),gateAComment:gate,custodian:"viveca-walton",
         activationProjection:{schema:"pbos.mb03.a1.activation-projection.v1",job:resource,jobUid:runtime.jobUid,inertGeneration:"25",
@@ -37,7 +38,7 @@ function fixture() {
         mutationPolicy:{seedGeneration:"179","seedSha256":hash("seed"),maxReplacements:3,
             sourceSha:rehearsalWorker.source,deadline:runtime.expires,serviceRevision:"pbos-mb03-a1-state-fixture"},
         release:{coreCommit:"f".repeat(40),custodianKeySha256:fingerprint,containmentReceiptSha256:hash("containment"),
-            revocationReceiptSha256:hash("kill"),killSwitch:"mb03_a1.revoke_attempt"},
+            revocationReceiptSha256:hash("kill"),killSwitch:"mb03_a1_rehearsal.revoke_attempt"},
         credentialWindow:{attempt,credentialVersion:17,deadlineUtc:new Date(start+1000000).toISOString(),githubExpiresAt:new Date(start+1300000).toISOString()},
         credentials:{writer:"projects/pbos-genesis-staging/secrets/mb03-rehearsal-writer-grant/versions/17",
             sandbox:"projects/pbos-genesis-staging/secrets/mb03-rehearsal-vercel-token/versions/17"},
@@ -45,15 +46,15 @@ function fixture() {
         operations:["dispatch-once","worker-edit-one-file","journal-create-only","lock-create-only",
             "state-compare-and-swap","release-acquired-lock","evidence-create-only","publish-one-draft"],
         target:{repository:rehearsalFixture.repository,repositoryId:rehearsalFixture.repositoryId,baseRef:rehearsalFixture.baseRef,
-            baseSha:rehearsalFixture.baseSha,branch:rehearsalBranch(attempt,true),path:"docs/pbos-missions/MB03-MISSION-001.md",
-            writerBotId:365019426,workerImage:rehearsalWorker.image,workerBinary:rehearsalWorker.binary,mode:"ack-drill",
+            baseSha:rehearsalFixture.baseSha,branch:rehearsalBranch(attempt,attempt===ids.ack),path:"docs/pbos-missions/MB03-MISSION-001.md",
+            writerBotId:365019426,workerImage:rehearsalWorker.image,workerBinary:rehearsalWorker.binary,mode:attempt===ids.ack?"ack-drill":"full",
             taskCount:1,parallelism:1,retries:0,merge:false}};
     const bytes=Buffer.from(json(manifest)), digest=hash(bytes);
     const {boundary}=readManifest(bytes,fingerprint);
-    const bindings={storageId:attempt,writerBotId:365019426,publicKeyPem:pub,ackDrill:true,a1ManifestSha256:digest};
+    const bindings={storageId:attempt,writerBotId:365019426,publicKeyPem:pub,ackDrill:attempt===ids.ack,a1ManifestSha256:digest};
     const preview=previewProtectedRehearsalApproval(manifest.custodian,bindings,new Date(start));
     const pem=Buffer.from(testKeys.privateKey.export({format:"pem",type:"pkcs8"}));
-    const approval=signReviewedRehearsalApproval(preview,pub,pem,"",true,new Date(start+2000),digest);
+    const approval=signReviewedRehearsalApproval(preview,pub,pem,"",attempt===ids.ack,new Date(start+2000),digest);
     pem.fill(0);
     const file=buildProtectedRehearsalFile(approval,before,bindings);
     const pack=Buffer.from(json(file));
@@ -123,7 +124,7 @@ describe("A1 issuer",()=>{
         later.credentials.writer=later.credentials.writer.replace("mb03-rehearsal-writer-grant","some-other-writer");
         expect(()=>readManifest(Buffer.from(json(later)),fingerprint)).toThrow(/CREDENTIAL_REFERENCE|MANIFEST_RELEASE_INPUTS/);
     });
-    it.each(["mb03_a1_publisher","pbos_mb03_a1_state","pbos_mb03_rehearsal_executor","mb03_a1_issuer"])
+    it.each(["mb03_a1_launcher","mb03_a1_rehearsal_reader","mb03_a1_publisher","pbos_mb03_a1_state","pbos_mb03_rehearsal_executor","mb03_a1_issuer"])
     ("rejects a launcher with the %s DB identity",role=>{
         const {manifest}=fixture(); manifest.runtime.launcherDbRole=role;
         expect(()=>readManifest(Buffer.from(json(manifest)),fingerprint)).toThrow("MANIFEST_PINS");

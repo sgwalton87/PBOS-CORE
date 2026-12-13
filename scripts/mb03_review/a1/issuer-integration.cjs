@@ -8,7 +8,7 @@ const {issue,verifyIssuerRole} = require("./issuer");
 const {makeIssuerFixture}=require("./issuer-fixture.cjs");
 const host=process.env.PGHOST;
 assert(host?.startsWith("/") && !process.env.PGSERVICE);
-const role="mb03_a1_issuer";
+const role="mb03_a1_rehearsal_issuer";
 const readText=p=>read(p,"utf8");
 
 // Observe actual PostgreSQL lock contention before letting the first transaction finish.
@@ -71,7 +71,7 @@ async function scenario(order){
         await assert.rejects(writer.query("SELECT * FROM mb03_a1.admission"),/permission denied/);
         await assert.rejects(writer.query("UPDATE mb03_a1.admission SET revoked_at=now()"),/permission denied/);
         await db.query("GRANT INSERT(operation) ON mb03_a1.admission TO "+role);
-        await assert.rejects(verifyIssuerRole(writer),/A1_ISSUER_DB_PRIVILEGES/);
+        await assert.rejects(verifyIssuerRole(writer,false),/A1_ISSUER_DB_PRIVILEGES/);
         console.log("PASS isolated exact signed admission persisted once; duplicate refused, private fields unreadable, overpermission rejected");
     } finally {
         await writer.end().catch(()=>{});

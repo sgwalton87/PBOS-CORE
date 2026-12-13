@@ -31,7 +31,7 @@ function makeArmedFixtureTask(image,seedSha,custodianKeySha,pins) {
     for(const [name,secret] of [["PBOS_MODEL_ADMIN_CREDENTIAL","mb03-model-broker-admin-credential"],["PBOS_CHECKPOINT_KEY_BASE64","mb03-checkpoint-key"],["PBOS_DATABASE_URL","mb03-rehearsal-neon"]]){
         env.push({name,valueSource:{secretKeyRef:{secret,version:"1"}}});
     }
-    env.push({name:"PBOS_REHEARSAL_DRAFT_ACK_DRILL",value:"withhold-one-create-response"});
+    if (attempt === require("../../../pbos/genesis-state/a1-rehearsals.json").ack) env.push({name:"PBOS_REHEARSAL_DRAFT_ACK_DRILL",value:"withhold-one-create-response"});
     const volumes=["state","evidence"].map(name=>({name,gcs:{bucket:"pbos-genesis-staging-mb03-rehearsal",
         readOnly:true,mountOptions:["only-dir=rehearsals/"+attempt+"/"+name]}}));
     volumes.push(

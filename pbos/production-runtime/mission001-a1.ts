@@ -1,3 +1,4 @@
+import { a1Mode } from "./a1-rehearsals";
 import { setTimeout as pause } from "node:timers/promises";
 import type { NeonLeaseSql } from "./neon-fenced-lease-provider";
 import { evidenceDelivery } from "./mission001-evidence";
@@ -7,7 +8,6 @@ import candidate from "../../infra/mb03/mission-001-forward-candidate.json";
 import { isNewTerminalExecution } from "./terminal-successor-admission";
 import { forwardFence } from "./mission001-forward-fence";
 import { expectedForwardClaim } from "./mission-forward-claim";
-const rehearsalAttempt = "1de355a4-a25a-44bd-8086-ba546b5613b0";
 const digest = /^(?!0{64})[0-9a-f]{64}$/;
 const args = "$1::uuid,$2::text,$3::text,$4::text";
 
@@ -20,11 +20,11 @@ export async function enterMission001(db: NeonLeaseSql, input: {
     const forward = input.forwardDecision !== undefined;
     if (forward) {
         expectedForwardClaim(attempt,input.forwardDecision);
-        if (attempt===rehearsalAttempt || process.env.CLOUD_RUN_JOB!=="pbos-mb03-playbook-codex" ||
+        if (a1Mode(attempt) || process.env.CLOUD_RUN_JOB!=="pbos-mb03-playbook-codex" ||
             !isNewTerminalExecution(execution) || execution===candidate.latestExecution) throw Error("A1_FORWARD_SCOPE");
     }
     const expires = Date.parse(expiresAt);
-    if ((!forward && attempt !== rehearsalAttempt) || !digest.test(input.manifest) || !digest.test(packageSha) ||
+    if ((!forward && !a1Mode(attempt)) || !digest.test(input.manifest) || !digest.test(packageSha) ||
         execution !== process.env.CLOUD_RUN_EXECUTION || execution.length > 63 ||
         (!forward && !/^pbos-mb03-playbook-rehearsal-[a-z0-9]+$/.test(execution)) || !Number.isFinite(expires))
         throw Error("A1_INPUT");

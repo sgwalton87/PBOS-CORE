@@ -1,8 +1,10 @@
 /** Single-shot dispatch state transitions shared by the protected host and the fixture. */
+import { a1Mode } from "../../../pbos/production-runtime/a1-rehearsals";
+import {attempt} from "./rehearsal-target";
 import type { NeonLeaseSql } from "../../../pbos/production-runtime/neon-fenced-lease-provider";
 import { evidenceDigest, evidenceJson } from "../../../pbos/master-builder/remote-attestation";
 
-export const attempt = "1de355a4-a25a-44bd-8086-ba546b5613b0";
+export {attempt};
 const job = "pbos-mb03-playbook-rehearsal";
 const region = "projects/pbos-genesis-staging/locations/us-west1";
 export const resource = region + "/jobs/" + job;
@@ -27,7 +29,7 @@ function requireOk(ok: unknown): asserts ok {
     if (!ok) throw Error("A1_DISPATCH_BINDING");
 }
 export function pinsFor(p: Pins, observedAt=Date.now()) {
-    if (p.forwardNonce!==undefined) requireOk(uuid4.test(p.forwardNonce) && p.forwardNonce!==attempt);
+    if (p.forwardNonce!==undefined) requireOk(uuid4.test(p.forwardNonce) && !a1Mode(p.forwardNonce));
     requireOk(typeof p.image === "string");
     const digest = p.image.split("@")[1];
     requireOk(sha.test(p.manifest) && sha.test(p.taskSha) && /^[1-9][0-9]*$/.test(p.generation) &&

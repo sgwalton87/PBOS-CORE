@@ -35,6 +35,7 @@ ATTEMPT_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 MAX_WORKER_ARCHIVE = 8 * 1024 * 1024
 SECRET_VERSION_RETIREMENT = "pbos.mb03.rehearsal-secret-version-retirement.v1"
 EPHEMERAL_CREDENTIAL_ENV = ("PBOS_REHEARSAL_WRITER_GRANT_JSON", "PBOS_VERCEL_SANDBOX_TOKEN")
+A1_FULL = "c8d7be86-2e92-4bc3-9497-84f4a8c5ddec"
 A1_ATTEMPT = "1de355a4-a25a-44bd-8086-ba546b5613b0"
 SECRET_NAME = r"[a-zA-Z0-9_-]{1,255}"
 SECRET_VERSION = r"[1-9][0-9]{0,18}"
@@ -737,13 +738,23 @@ def execution_credential_versions(obj, container):
     return versions
 
 
-def prepare_secret_version_retirement(execution, nonce, obj, exports):
+def prepare_secret_version_retirement(execution, nonce, obj, exports, *, a1_summary=None, controller_result=None):
     """Check local metadata for the disposable run's exact sources, not provider token validity."""
     execution = canonical_rehearsal_execution(execution)
     _, completed = completed_rehearsal_execution(execution, obj)
     container, = obj["spec"]["template"]["spec"]["containers"]
     require_rehearsal_execution_mode(container, nonce)
-    consumed = execution_credential_versions(obj, container)
+    if nonce == A1_FULL:
+        require(isinstance(controller_result, dict) and controller_result.get("execution") == execution
+                and controller_result.get("attemptNonce") == nonce, "Missing or unrelated A1 full result")
+        started, _ = completed_rehearsal_execution(execution, obj)
+        controller_publication(controller_result, container)
+        check_a1_retrospective(a1_summary, controller_result, obj, started, completed)
+        consumed = a1_credential_versions(a1_summary)
+    else:
+        require(nonce != A1_ATTEMPT and a1_summary is None and controller_result is None,
+                "Full retirement evidence cannot substitute for a drill or historical execution")
+        consumed = execution_credential_versions(obj, container)
     require(isinstance(exports, list) and len(exports) == len(consumed),
             "Expected exactly one export per consumed rehearsal credential version")
     states = {}
@@ -827,6 +838,9 @@ def check_credential_controls(pins, retired=(), *, drill_versions=()):
 def require_separate_ack_drill(ack, receipt):
     require_disposable_execution(receipt.get("execution"))
     require_disposable_execution(ack.get("execution"))
+    if receipt.get("attemptNonce") in (A1_FULL, A1_ATTEMPT) or ack.get("attemptNonce") in (A1_FULL, A1_ATTEMPT):
+        require(receipt.get("attemptNonce") == A1_FULL and ack.get("attemptNonce") == A1_ATTEMPT,
+                "A1 requires its separate full and lost-ack attempts")
     # Both allowed project identifiers address the same regional Cloud Run job.
     require(ack["execution"].rsplit("/", 1)[-1] != receipt["execution"].rsplit("/", 1)[-1],
             "The acknowledgment drill requires a separate Cloud Run execution")
@@ -1106,6 +1120,10 @@ def require_rehearsal_execution_mode(container, nonce):
             "Executed rehearsal nonce differs from the attested attempt")
     require(literal_env(container, "PBOS_REHEARSAL_EXECUTION_APPROVED") == "true",
             "Disposable execution lacks explicit rehearsal authorization")
+    if nonce in (A1_FULL, A1_ATTEMPT):
+        flags = [entry for entry in container["env"] if entry["name"] == "PBOS_REHEARSAL_DRAFT_ACK_DRILL"]
+        require(flags == ([{"name": "PBOS_REHEARSAL_DRAFT_ACK_DRILL", "value": "withhold-one-create-response"}]
+                          if nonce == A1_ATTEMPT else []), "A1 attempt and execution mode differ")
     mission_authority = {"PBOS_SUCCESSOR_OWNER_NONCE", "PBOS_RECOVERY_APPROVAL_JSON",
                          "PBOS_GITHUB_APP_WRITER_GRANT_JSON", "PBOS_GITHUB_APP_INSTALLATION_TOKEN"}
     require(literal_env(container, "PBOS_MISSION_EXECUTION_APPROVED") == "false" and
@@ -1125,6 +1143,33 @@ def check_controller_image(container, expected, index):
         except (ValueError, KeyError, TypeError) as exc:
             raise HandoffError("Executed controller image index is invalid or differs from its pin") from exc
         require(container["image"] == child, "Executed controller image differs from verified Linux image")
+
+
+def full_credential_versions(receipt, obj, container, started, completed):
+    summary = receipt.get("a1Retrospective")
+    if receipt["attemptNonce"] != A1_FULL:
+        require(summary is None and receipt["attemptNonce"] != A1_ATTEMPT,
+                "Unexpected A1 evidence on a historical full execution")
+        return execution_credential_versions(obj, container)
+    resource = receipt["execution"]
+    entry, result = rehearsal_stdout_marker(drill_stdout(resource, obj),
+        "pbos.mb03.disposable-rehearsal-result.v1", "REHEARSAL_DRAFT_PUBLISHED",
+        resource.rsplit("/", 1)[-1], started, completed)
+    proof = receipt["brokerStreamProof"]
+    require(result.get("execution") == resource and result.get("attemptNonce") == A1_FULL
+            and result.get("status") == "REHEARSAL_DRAFT_PUBLISHED"
+            and result.get("stopReason") == "INDEPENDENT_VERIFICATION_REQUIRED"
+            and result.get("certificationGranted") is False and result.get("missionExecutionAuthorized") is False
+            and "draftAckDrill" not in result and digest(result) == proof["controllerResultSha256"]
+            and result.get("workerEvidenceSha256") == proof["workerEvidenceSha256"]
+            and result.get("executionStartedAt") == proof["executionStartedAt"]
+            and evidence_time(started) <= evidence_time(result["executionStartedAt"]) <= evidence_time(entry["timestamp"])
+            and controller_publication(result, container) == proof["publication"],
+            "A1 full output does not match the reviewed broker and draft evidence")
+    check_a1_retrospective(summary, result, obj, started, completed)
+    require(evidence_time(summary["originalCollectionAt"]) <= evidence_time(receipt["verifiedAt"]),
+            "A1 retrospective collected after independent verification")
+    return a1_credential_versions(summary)
 
 
 def verify_execution(receipt, read=describe_execution):
@@ -1185,7 +1230,8 @@ def verify_execution(receipt, read=describe_execution):
     require(literal_env(container, "PBOS_PROVIDER_AUTHORITY_ID") == receipt["brokerStreamProof"]["providerAuthorityId"],
             "Executed provider authority differs from the worker archive proof")
     retired = receipt["secretVersionRetirementProof"]["versions"]
-    require({item["environmentVariable"]: item["resource"] for item in retired} == execution_credential_versions(obj, container),
+    require({item["environmentVariable"]: item["resource"] for item in retired} ==
+            full_credential_versions(receipt, obj, container, started, completed),
             "Rehearsal Secret Manager retirement proof does not match the executed credential versions")
 
     for field, env in (("providerPublicKeySha256", "PBOS_PROVIDER_PUBLIC_KEY_SHA256"), ("providerId", "PBOS_PROVIDER_ID"),
@@ -1410,7 +1456,7 @@ def check_a1_retrospective(summary, result, obj, started, completed):
     container, = obj["spec"]["template"]["spec"]["containers"]
     require(not container.get("envFrom") and not any(e["name"] in EPHEMERAL_CREDENTIAL_ENV for e in container["env"]),
             "A1 cannot use mounted rehearsal credentials")
-    require(result["draft"].get("baseSha") == attempt_destination(A1_ATTEMPT, True).base_sha,
+    require(result["draft"].get("baseSha") == attempt_destination(result["attemptNonce"], result["attemptNonce"] == A1_ATTEMPT).base_sha,
             "A1 requires the attempt-scoped draft destination")
     fields = {"schema", "manifestSha256", "packageSha256", "execution", "executionUid", "operation",
               "writerRef", "sandboxRef", "taskSha256", "generation", "image", "correlation", "revoked",
@@ -1750,6 +1796,8 @@ def main(argv=None):
     shutdown.add_argument("--worker-archive", type=Path, required=True)
     shutdown.add_argument("--provider-public-pem", type=Path, required=True)
     retirement = commands.add_parser("verify-secret-version-retirement", help="Prepare proof for local Secret Manager version metadata")
+    retirement.add_argument("--a1-summary", type=Path)
+    retirement.add_argument("--controller-result", type=Path)
     retirement.add_argument("--execution", required=True)
     retirement.add_argument("--attempt-nonce", required=True)
     retirement.add_argument("--execution-export", type=Path, required=True)
@@ -1807,7 +1855,9 @@ def main(argv=None):
                               "evidenceSha256": sha}}, "independentReviewRequired": True}))
         elif args.operation == "verify-secret-version-retirement":
             proof = prepare_secret_version_retirement(args.execution, args.attempt_nonce, read_review_export(args.execution_export),
-                                                       read_review_export(args.secret_version_exports))
+                                                       read_review_export(args.secret_version_exports),
+                                                       a1_summary=read_review_export(args.a1_summary) if args.a1_summary else None,
+                                                       controller_result=read_review_export(args.controller_result) if args.controller_result else None)
             print(json.dumps({"status": "SECRET_VERSION_RETIREMENT_EVIDENCE_PREPARED", "proof": proof, "proofSha256": digest(proof),
                               "independentReviewRequired": True, "missionExecutionAuthorized": False}))
     except HandoffError as exc:

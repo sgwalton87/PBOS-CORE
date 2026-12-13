@@ -4,6 +4,7 @@
  * canonical Genesis identity, durable state, fenced lease, and host attestation
  * must be verified separately. No signing key is generated or stored here.
  */
+import { a1Mode, matchesA1Mode } from "./a1-rehearsals";
 import { isPlaybookRehearsalAttemptId } from "../master-builder/playbook-remote-mission";
 import { rehearsalBranch, rehearsalFixture } from "./rehearsal-destination";
 import type { PlanReadyHandoff } from "./plan-ready-lease-handoff";
@@ -139,7 +140,8 @@ export function hostedRehearsalScopeDigest(scope: HostedMissionScope, namespace:
 
 export function verifyHostedRehearsalApproval(approval: SignedHostedRehearsalApproval, expected: HostedMissionLineage,
   namespace: string, writerBotId: number, key: string, now = new Date(), ackDrill = false): boolean {
-  if (!approval?.payload || !isPlaybookRehearsalAttemptId(approval.payload.nonce) ||
+  if (!approval?.payload || (approval.payload.a1ManifestSha256 !== undefined && !matchesA1Mode(approval.payload.nonce, ackDrill)) ||
+      !isPlaybookRehearsalAttemptId(approval.payload.nonce) ||
       namespace !== `mb03-rehearsal-${approval.payload.nonce}`) return false;
   return verifyEnvelope(approval, expected, key, now, "pbos.hosted-disposable-rehearsal.v1",
     hostedRehearsalScopeDigest(expected.scope, namespace, writerBotId, ackDrill));
@@ -158,14 +160,14 @@ export function hostedApprovalSigningBytes(p: HostedApproval["payload"]): Buffer
   if (p.schema === "pbos.hosted-forward-continuation.v1" &&
       ("a1BoundarySha256" in p || "a1ManifestSha256" in p)) {
     const digest = /^(?!0{64})[a-f0-9]{64}$/;
-    if (p.nonce === "1de355a4-a25a-44bd-8086-ba546b5613b0" ||
+    if (a1Mode(p.nonce) !== undefined ||
         typeof p.a1BoundarySha256 !== "string" || !digest.test(p.a1BoundarySha256) ||
         typeof p.a1ManifestSha256 !== "string" || !digest.test(p.a1ManifestSha256) ||
         p.a1BoundarySha256 === p.a1ManifestSha256) throw Error("Invalid A1 forward binding.");
     fields.push("pbos.mb03.a1.gate-boundary.v1", p.a1BoundarySha256,
       "pbos.mb03.a1.manifest.v1", p.a1ManifestSha256);
   } else if ("a1ManifestSha256" in p) {
-    if (p.schema !== "pbos.hosted-disposable-rehearsal.v1" || p.nonce !== "1de355a4-a25a-44bd-8086-ba546b5613b0" ||
+    if (p.schema !== "pbos.hosted-disposable-rehearsal.v1" || !a1Mode(p.nonce) ||
         typeof p.a1ManifestSha256 !== "string" || !/^(?!0{64})[a-f0-9]{64}$/.test(p.a1ManifestSha256))
       throw Error("Invalid A1 rehearsal manifest binding.");
     fields.push("pbos.mb03.a1.manifest.v1", p.a1ManifestSha256);

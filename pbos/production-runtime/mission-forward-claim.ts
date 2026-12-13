@@ -1,3 +1,4 @@
+import { a1Mode } from "./a1-rehearsals";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isNewTerminalExecution } from "./terminal-successor-admission";
 import type { constructForwardDeploymentDecision, ForwardDecisionInputs } from "./mission-forward-decision";
@@ -83,7 +84,7 @@ export function expectedForwardClaim(
 ) {
     assert.match(decisionSha256, /^[a-f0-9]{64}$/);
     assert.match(nonce, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    assert.ok(![candidate.spentNonce, predecessor.decision.predecessorNonce, interruptedPlan.nonce].includes(nonce));
+    assert.ok(!a1Mode(nonce) && ![candidate.spentNonce, predecessor.decision.predecessorNonce, interruptedPlan.nonce].includes(nonce));
     return {
         schema: "pbos.mb03.forward-claim.v1",
         decisionSha256,

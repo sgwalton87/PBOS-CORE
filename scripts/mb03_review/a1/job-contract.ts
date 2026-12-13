@@ -1,5 +1,6 @@
 // Inspect the v2 *read-back*. Both the immutable template digest and this
 // executable contract must match before the launcher can reserve a dispatch.
+import {ackDrill} from "./rehearsal-target";
 import { isDeepStrictEqual } from "node:util";
 import { rehearsalWorker } from "../../../pbos/master-builder/vercel-remote-provider";
 import {expectedForwardClaim} from "../../../pbos/production-runtime/mission-forward-claim";
@@ -52,7 +53,7 @@ function checkTask(task:Obj,cfg:{seedSha:string;custodianKeySha:string},forward?
     literal("PBOS_PROVIDER_ID",/^[A-Za-z0-9._-]+$/);
     const expected:Record<string,string>={
         PBOS_REHEARSAL_EXECUTION_APPROVED:"true", PBOS_MISSION_EXECUTION_APPROVED:"false",
-        PBOS_REHEARSAL_DRAFT_ACK_DRILL:"withhold-one-create-response", PBOS_REHEARSAL_WRITER_BOT_ID:"365019426",
+        ...(ackDrill ? {PBOS_REHEARSAL_DRAFT_ACK_DRILL:"withhold-one-create-response"} : {}), PBOS_REHEARSAL_WRITER_BOT_ID:"365019426",
         PBOS_REHEARSAL_STORAGE_ID:attempt, PBOS_STATE_NAMESPACE:"mb03-rehearsal-"+attempt,
         PBOS_REHEARSAL_STATE_SHA256:cfg.seedSha, PBOS_APPROVAL_PUBLIC_KEY_SHA256:cfg.custodianKeySha,
         PBOS_PLAYBOOK_SOURCE_SHA:rehearsalWorker.source, PBOS_PLAYBOOK_IMAGE:rehearsalWorker.image,

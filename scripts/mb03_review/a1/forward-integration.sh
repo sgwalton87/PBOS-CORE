@@ -36,4 +36,14 @@ grep -q A1_FORWARD_TARGET_OR_BASELINE "$root/rejected"
 node scripts/mb03_review/a1/forward-install.cjs --verify | psql -X -q -v ON_ERROR_STOP=1
 echo "A1 forward installation and effective permissions passed"
 
+node scripts/mb03_review/a1/rehearsal-install.cjs > "$root/pair.sql"
+# Reproduce the live login state and require a closed role during installation.
+psql -X -q -v ON_ERROR_STOP=1 -U fixture_admin -c 'ALTER ROLE pbos_mb03_rehearsal_executor LOGIN'
+if psql -X -q -v ON_ERROR_STOP=1 -f "$root/pair.sql" 2>"$root/rejected"; then exit 1; fi
+grep -q A1_FORWARD_TARGET_OR_BASELINE "$root/rejected"
+psql -X -q -v ON_ERROR_STOP=1 -U fixture_admin -c 'ALTER ROLE pbos_mb03_rehearsal_executor NOLOGIN'
+psql -X -q -v ON_ERROR_STOP=1 -f "$root/pair.sql"
+node --import tsx scripts/mb03_review/a1/rehearsal-pair-integration.cjs
+# The original verification asserts all four forward tables are still empty.
+node scripts/mb03_review/a1/forward-install.cjs --verify | psql -X -q -v ON_ERROR_STOP=1
 node --import tsx scripts/mb03_review/a1/forward-integration.cjs

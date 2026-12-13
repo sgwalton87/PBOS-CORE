@@ -5,6 +5,7 @@
  * signed file scope, and before/after target contents.  This module joins those
  * values without signing, uploading, or changing any authority.
  */
+import { matchesA1Mode } from "../production-runtime/a1-rehearsals";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -259,7 +260,7 @@ export function previewProtectedRehearsalApproval(operatorId: string, bindings: 
             stateNamespace, attemptId: storageId })) {
         throw new Error("Expected a rehearsal storage UUID and positive writer bot ID.");
     }
-    if (bindings.a1ManifestSha256 !== undefined && !bindings.ackDrill) throw Error("A1 requires the reviewed rehearsal mode.");
+    if (bindings.a1ManifestSha256 !== undefined && !matchesA1Mode(storageId, bindings.ackDrill)) throw Error("A1 requires the reviewed rehearsal mode.");
     const testPublicKeySha256 = rehearsalPublicKeyFingerprint(publicKeyPem);
     const payload: SignedHostedRehearsalApproval["payload"] = {
         schema: "pbos.hosted-disposable-rehearsal.v1", missionId: REHEARSAL_MISSION,

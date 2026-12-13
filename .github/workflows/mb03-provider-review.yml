@@ -12,6 +12,8 @@ on:
       - Dockerfile.mb03-a1-hosts
       - pbos/master-builder/one-shot-fetch.*
       - pbos/genesis-state/a1-mutation-client.cjs
+      - pbos/genesis-state/a1-rehearsals.json
+      - pbos/production-runtime/a1-rehearsals.ts
       - pbos/genesis-state/gcs-disposable-state.ts
       - pbos/genesis-state/gcs-state-request.cjs
       - pbos/master-builder/remote-dispatch-journal.ts
@@ -48,6 +50,16 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm ci --prefix scripts/mb03_review/a1/fixture --ignore-scripts --no-audit --no-fund
       - run: ./node_modules/.bin/vitest run scripts/mb03_review/a1/forward-contract.test.ts
+      - name: Check both disposable admission modes and receipt verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          for mode in ack full; do
+            export PBOS_REHEARSAL_STORAGE_ID="$(node -p "require('./pbos/genesis-state/a1-rehearsals.json').$mode")"
+            ./node_modules/.bin/vitest run scripts/mb03_review/a1/{issuer,activation-projection,job-contract}.test.ts
+          done
+          unset PBOS_REHEARSAL_STORAGE_ID
+          python3 -B -m unittest discover -s containers/mb03-controller/tests -p test_rehearsal_gate.py
       - name: Verify one on-wire TLS request per mutation
         run: node scripts/mb03_review/a1/one-shot-fetch-check.cjs
       - name: Fetch and verify pinned emulator

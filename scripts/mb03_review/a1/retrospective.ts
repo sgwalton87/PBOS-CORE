@@ -141,7 +141,9 @@ async function main(){
     const bytes=readFileSync(manifest);
     check(bytes.length>0 && bytes.length<=262144);
     const deadline=Date.now()+30000;
-    const db=await privateDb(process.env.PBOS_A1_HOST_DATABASE_URL??"",readerRole,deadline);
+    const forward=JSON.parse(bytes.toString("utf8")).runtime?.job===forwardResource;
+    const db=await privateDb(process.env.PBOS_A1_HOST_DATABASE_URL??"",
+        forward ? readerRole : "mb03_a1_rehearsal_reader",deadline,forward);
     const packet=await collect(db,bytes,deadline);
     if (signedFile && publicFile && packet.summary.startedAt) {
         try {

@@ -1,4 +1,5 @@
 // Read-only projection. This module has no Cloud SDK, client or update method.
+import {ackDrill} from "./rehearsal-target";
 import {verifyArmedTask,verifyForwardTask} from "./job-contract";
 import {readFileSync} from "node:fs";
 import {isDeepStrictEqual} from "node:util";
@@ -52,7 +53,7 @@ export function projectActivation(job:unknown,forwardNonce?:string) {
             literal("PBOS_REHEARSAL_WRITER_BOT_ID","365019426") && !env.has(drill) && transient.every(name=>!env.has(name)));
         c.args[2]="--disposable-rehearsal";
         env.get("PBOS_REHEARSAL_EXECUTION_APPROVED")!.value="true";
-        c.env.push({name:drill,value:"withhold-one-create-response"});
+        if (ackDrill) c.env.push({name:drill,value:"withhold-one-create-response"});
     }
     const seedSha=env.get("PBOS_REHEARSAL_STATE_SHA256")?.value;
     const custodianKeySha=env.get("PBOS_APPROVAL_PUBLIC_KEY_SHA256")?.value;
