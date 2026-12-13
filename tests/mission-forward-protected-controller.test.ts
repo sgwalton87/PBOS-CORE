@@ -24,17 +24,19 @@ afterEach(() => {
 
 function receiptFixture() {
     const hash = (v: unknown) => evidenceDigest(evidenceJson(v));
-    const mission = {isolationPolicy: candidate.missionIsolationProfile};
-    const rehearsal = {isolationPolicy: "b".repeat(64)};
+    const controllerIdentity = {mission:"pbos-mb03-a1-controller@pbos-genesis-staging.iam.gserviceaccount.com",
+        rehearsal:candidate.deployment.controllerIdentity};
+    const mission = {isolationPolicy: candidate.missionIsolationProfile, controllerIdentity:controllerIdentity.mission};
+    const rehearsal = {isolationPolicy: "b".repeat(64), controllerIdentity:controllerIdentity.rehearsal};
     const isolationPolicy = {mission: mission.isolationPolicy, rehearsal: rehearsal.isolationPolicy};
     const execution = "pbos-mb03-playbook-rehearsal-fixture";
     return {reviewComment: 123, receipt: {
         schema: "pbos.mb03.disposable-rehearsal.forward.v2", status: "PASS", missionId: candidate.missionId,
         execution, verifiedAt: new Date(Date.now()-5000).toISOString(), expiresAt: new Date(Date.now()+60000).toISOString(),
-        missionContract: mission, observedContract: rehearsal,
+        plannedDeployment: structuredClone(candidate.deployment), missionContract: mission, observedContract: rehearsal,
         forwardParity: {reviewComment: 456, record: {schema: "pbos.mb03.scope-aware-parity.v1",
             missionExecutionAuthorized: false, missionContractSha256: hash(mission), rehearsalContractSha256: hash(rehearsal),
-            isolationProfiles: isolationPolicy, differences: {isolationPolicy}}},
+            isolationProfiles: isolationPolicy, differences: {isolationPolicy, controllerIdentity}}},
         workerShutdownProof: {archive: {value: {provision: {payload: {isolationProfile: rehearsal.isolationPolicy}}}}},
         checks: Object.fromEntries(["workerEdit", "brokerStream", "exactDiff", "draftPublication", "exactHeadCI",
             "workerShutdown", "credentialRetirement", "independentExecutionReceipt"].map(name =>
@@ -60,7 +62,9 @@ function fixture(packet?: ReturnType<typeof receiptFixture>, legacy = false) {
     const nonce = "8b72d9a3-5b00-48f9-9893-677baf225252";
     const deployment = {...structuredClone(candidate.deployment),
         controllerImage: "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:" + "a".repeat(64),
-        controllerEntrypoint: "b".repeat(64), jobGeneration: "50", jobSpecSha256: "c".repeat(64)};
+        controllerEntrypoint: "b".repeat(64), jobGeneration: "54",
+        controllerIdentity: "pbos-mb03-a1-controller@pbos-genesis-staging.iam.gserviceaccount.com", jobSpecSha256: "c".repeat(64)};
+    if (packet) packet.receipt.plannedDeployment = structuredClone(deployment);
     const observed = {coreCommit: "d".repeat(40), deployment, observedDeployment: structuredClone(deployment),
         executionCount: candidate.baselineCount, latestExecution: candidate.latestExecution, nonce,
         rehearsalReceiptSha256: packet ? evidenceDigest(evidenceJson(packet.receipt)) : "e".repeat(64), rehearsalReviewComment: 123};
@@ -77,7 +81,7 @@ function fixture(packet?: ReturnType<typeof receiptFixture>, legacy = false) {
     // must reject this intentionally incomplete packet before any dispatch.
     writeFileSync(rehearsalFile, JSON.stringify(packet ?? {unverifiedFixture: true}), {mode: 0o600});
     const env = {CLOUD_RUN_JOB: "pbos-mb03-playbook-codex", CLOUD_RUN_EXECUTION: "pbos-mb03-playbook-codex-fixture",
-        PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT: "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com",
+        PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT: deployment.controllerIdentity,
         CLOUD_RUN_TASK_COUNT: "1", CLOUD_RUN_TASK_ATTEMPT: "0", CLOUD_RUN_TASK_INDEX: "0",
         PBOS_APPROVAL_PUBLIC_KEY_SHA256: recoveryKeyFingerprint, PBOS_APPROVAL_PUBLIC_KEY_FILE: "/var/lib/pbos-private/operator-public.pem",
         PBOS_MISSION_EXECUTION_APPROVED: "true", PBOS_RECOVERY_APPROVAL_JSON: JSON.stringify(approval), PBOS_SUCCESSOR_OWNER_NONCE: nonce,
@@ -226,7 +230,8 @@ describe("protected forward controller boundary", () => {
         expect(preflightProtectedForward(f.env, read).nonce).toBe(f.nonce);
         for (const overrides of [{PBOS_MISSION_EXECUTION_APPROVED: "false"}, {CLOUD_RUN_TASK_ATTEMPT: "1"},
             {CLOUD_RUN_TASK_INDEX: "1"}, {CLOUD_RUN_TASK_COUNT: "2"}, {CLOUD_RUN_EXECUTION: candidate.latestExecution},
-            {PBOS_REHEARSAL_STORAGE_ID: f.nonce}, {PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT: "wrong"}])
+            {PBOS_REHEARSAL_STORAGE_ID: f.nonce}, {PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT: "wrong"},
+            {PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT: candidate.deployment.controllerIdentity}])
             expect(() => preflightProtectedForward({...f.env, ...overrides}, read)).toThrow();
         for (const change of [{reviewComment: 222}, {receipt: {...packet.receipt, status: "FAIL"}},
             {receipt: {...packet.receipt, execution: "different"}}, {receipt: {...packet.receipt, extra: true}},

@@ -13,11 +13,11 @@ import { privateDb, verifyHostDbRole } from "./host-db";
 import { verifyForwardTask, verifyArmedTask } from "./job-contract";
 import { verifyVersionMetadata } from "../../../pbos/production-runtime/a1-credentials";
 import { checkMutationRelay } from "./mutation-readiness";
-import { forwardResource, forwardExecutionName, attempt, resource, operationName, executionName, uuid4, pinsFor, reserveAndStart, observeAndBind,
+import a1Controller from "../../../pbos/production-runtime/mission001-a1-controller.json";
+import { controllerIdentity, forwardResource, forwardExecutionName, attempt, resource, operationName, executionName, uuid4, pinsFor, reserveAndStart, observeAndBind,
     type Pins, type Execution, type Operation } from "./observer";
 
 type Actor = "launch" | "observe";
-const worker = "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com";
 const numericResource = resource.replace("pbos-genesis-staging", "211508256780");
 const imagePrefix = "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@";
 export type Runtime = Pins & {
@@ -39,6 +39,8 @@ export function staticRuntimePins(doc: Record<string, any>, deployed=true) {
     const forward=rt?.job===forwardResource;
     if (forward) check(uuid4.test(doc.attempt) && !a1Mode(doc.attempt) &&
         rt.launcherDbRole==="mb03_a1_launcher" && rt.observerDbRole==="mb03_a1_observer" &&
+        rt.launcher===a1Controller.launcher && rt.observer===a1Controller.observer &&
+        rt.generation===a1Controller.armedGeneration &&
         rt.jobUid==="573e3868-7259-4621-bae3-329ebbb44079" && rt.executionCount===34, "FORWARD_TARGET");
     check((forward || doc?.attempt === attempt) && doc?.missionId === "MB03-MISSION-001" &&
         rt?.schema === "pbos.mb03.a1.cloud-run.v1" && rt.job === (forward?forwardResource:resource), "MANIFEST_SCOPE");
@@ -54,9 +56,9 @@ export function staticRuntimePins(doc: Record<string, any>, deployed=true) {
         uuid4.test(cfg.jobUid) && hash.test(cfg.taskSha) && hash.test(cfg.jobTemplateSha) &&
         Number.isSafeInteger(cfg.executionCount) && cfg.executionCount >= 0 &&
         stagingPrincipal.test(cfg.creator) && stagingPrincipal.test(cfg.observer) &&
-        new Set([cfg.creator, cfg.observer, worker,
+        new Set([cfg.creator, cfg.observer, controllerIdentity(), a1Controller.serviceAccount,
             ...["pbos-mb03-a1-publisher","pbos-mb03-a1-evidence","pbos-mb03-a1-state","pbos-mb03-a1-issuer","pbos-mb03-a1-reader"]
-            .map(name => name + "@pbos-genesis-staging.iam.gserviceaccount.com")]).size === 8 &&
+            .map(name => name + "@pbos-genesis-staging.iam.gserviceaccount.com")]).size === 9 &&
         typeof cfg.launcherDbRole === "string" && roles.test(cfg.launcherDbRole) &&
         typeof cfg.observerDbRole === "string" && roles.test(cfg.observerDbRole) &&
         new Set([cfg.launcherDbRole,cfg.observerDbRole,"mb03_a1_issuer","mb03_a1_publisher",
@@ -103,7 +105,7 @@ export function verifyJob(job: Job, cfg: Runtime, actor: Actor) {
     if (actor === "launch") check(job.etag === cfg.etag, "JOB_ETAG");
     const t = job.template;
     check(t.taskCount === 1 && t.parallelism === 1 && t.template.maxRetries === 0 &&
-        t.template.serviceAccount === worker && t.template.containers.length === 1 &&
+        t.template.serviceAccount === controllerIdentity(cfg.forwardNonce) && t.template.containers.length === 1 &&
         t.template.containers[0].image === cfg.image && evidenceDigest(evidenceJson(t)) === cfg.jobTemplateSha &&
         evidenceDigest(evidenceJson(t.template)) === cfg.taskSha, "JOB_TEMPLATE");
     if (cfg.forwardNonce) verifyForwardTask(t.template,cfg.forwardNonce);

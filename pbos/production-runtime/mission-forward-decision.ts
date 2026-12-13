@@ -14,6 +14,7 @@ import { assertForwardCustodianKey }
  * credential access, or execution authority.
  */
 import { strict as assert } from "node:assert";
+import a1Controller from "./mission001-a1-controller.json";
 import candidate from "../../infra/mb03/mission-001-forward-candidate.json";
 import {
     evidenceDigest, evidenceJson
@@ -74,15 +75,19 @@ export function constructForwardDeploymentDecision(
         Object.keys(candidate.deployment).sort()
     );
 
-    // Only controller-specific changes are permitted
-    // under this proposed image-transition contract.
+    // Keep historical decisions reproducible. The inert generation is never a
+    // forward decision, and the armed transition has one exact identity.
+    assert.match(deployment.jobGeneration, /^[1-9][0-9]*$/);
+    const armed = deployment.jobGeneration === a1Controller.armedGeneration;
+    assert.ok(armed || BigInt(deployment.jobGeneration) < BigInt(a1Controller.inertGeneration),
+        "FORWARD_UNREVIEWED_GENERATION");
     for (const key of Object.keys(
         candidate.deployment
     ) as (keyof Deployment)[]) {
         if (!(controllerFields as readonly string[]).includes(key)) {
             assert.deepEqual(
                 deployment[key],
-                candidate.deployment[key],
+                armed && key === "controllerIdentity" ? a1Controller.serviceAccount : candidate.deployment[key],
                 "FORWARD_UNREVIEWED_CHANGE:" + key
             );
         }
@@ -97,8 +102,6 @@ export function constructForwardDeploymentDecision(
         deployment.controllerImage,
         candidate.deployment.controllerImage
     );
-
-    assert.match(deployment.jobGeneration, /^[1-9][0-9]*$/);
 
     assert.ok(
         BigInt(deployment.jobGeneration) >

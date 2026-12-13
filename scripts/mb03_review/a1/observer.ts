@@ -1,10 +1,15 @@
 /** Single-shot dispatch state transitions shared by the protected host and the fixture. */
+import a1Controller from "../../../pbos/production-runtime/mission001-a1-controller.json";
+import candidate from "../../../infra/mb03/mission-001-forward-candidate.json";
 import { a1Mode } from "../../../pbos/production-runtime/a1-rehearsals";
 import {attempt} from "./rehearsal-target";
 import type { NeonLeaseSql } from "../../../pbos/production-runtime/neon-fenced-lease-provider";
 import { evidenceDigest, evidenceJson } from "../../../pbos/master-builder/remote-attestation";
 
 export {attempt};
+export function controllerIdentity(forwardNonce?: string): string {
+    return forwardNonce ? a1Controller.serviceAccount : candidate.deployment.controllerIdentity;
+}
 const job = "pbos-mb03-playbook-rehearsal";
 const region = "projects/pbos-genesis-staging/locations/us-west1";
 export const resource = region + "/jobs/" + job;
@@ -29,7 +34,8 @@ function requireOk(ok: unknown): asserts ok {
     if (!ok) throw Error("A1_DISPATCH_BINDING");
 }
 export function pinsFor(p: Pins, observedAt=Date.now()) {
-    if (p.forwardNonce!==undefined) requireOk(uuid4.test(p.forwardNonce) && !a1Mode(p.forwardNonce));
+    if (p.forwardNonce!==undefined) requireOk(uuid4.test(p.forwardNonce) && !a1Mode(p.forwardNonce) &&
+        p.generation===a1Controller.armedGeneration && p.creator===a1Controller.launcher);
     requireOk(typeof p.image === "string");
     const digest = p.image.split("@")[1];
     requireOk(sha.test(p.manifest) && sha.test(p.taskSha) && /^[1-9][0-9]*$/.test(p.generation) &&
@@ -98,7 +104,7 @@ export async function observeAndBind(host: Host, ref: Readonly<{reservation:stri
         [live.retriedCount,live.cancelledCount,live.failedCount].every(n => n === undefined || n === 0) && live.taskCount === 1 && live.parallelism === 1 &&
         live.template.maxRetries === 0 && live.template.containers.length === 1 &&
         live.template.containers[0].image === pins.image &&
-        live.template.serviceAccount === "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com" &&
+        live.template.serviceAccount === controllerIdentity(pins.forwardNonce) &&
         evidenceDigest(evidenceJson(live.template)) === pins.taskSha);
     requireOk(evidenceJson(await host.approved()) === evidenceJson(pins));
     pinsFor(pins);

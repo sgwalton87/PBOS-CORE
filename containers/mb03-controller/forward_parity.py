@@ -5,6 +5,7 @@ No execution authority. Historical receipt rules remain unchanged.
 import re
 import hashlib
 import json
+from pathlib import Path
 
 from writer_handoff import require
 
@@ -21,11 +22,26 @@ def digest(value):
     ).hexdigest()
 
 
+def controller_scope(deployment, mission, rehearsal):
+    """The generation 54 split must be explicit in both independent records."""
+    root = Path(__file__).resolve().parents[2]
+    controller = json.loads((root / "pbos/production-runtime/mission001-a1-controller.json").read_text())
+    if deployment is None or deployment.get("jobGeneration") != controller["armedGeneration"]:
+        return {}
+    prior = json.loads((root / "infra/mb03/mission-001-forward-candidate.json").read_text())["deployment"]
+    require(deployment.get("jobUid") == prior["jobUid"] and
+            deployment.get("controllerIdentity") == mission.get("controllerIdentity") == controller["serviceAccount"] and
+            rehearsal.get("controllerIdentity") == prior["controllerIdentity"],
+            "Forward parity controller identity mismatch")
+    return {"controllerIdentity": "scopeIdentity"}
+
+
 def check_scope_aware_parity(
     mission_contract,
     rehearsal_contract,
     reviewed,
     independently_observed,
+    *, deployment=None,
 ):
     require(
         reviewed.get("schema") ==
@@ -61,6 +77,7 @@ def check_scope_aware_parity(
         "verifierPath",
     }
 
+    scope_fields.update(controller_scope(deployment, mission_contract, rehearsal_contract))
     expected_differences = {}
 
     for key in sorted(mission_contract):
@@ -204,6 +221,7 @@ def verify_reviewed_forward_parity(
     reviewed,
     independently_observed,
     expected_comment,
+    *, deployment=None,
 ):
     """Read the independent review through the existing GitHub API."""
     from writer_handoff import gh_json
@@ -232,6 +250,7 @@ def verify_reviewed_forward_parity(
         rehearsal_contract,
         reviewed,
         independently_observed,
+        deployment=deployment,
     )
 
     require(

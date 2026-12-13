@@ -488,6 +488,29 @@ describe("authenticated forward host observation", () => {
         expect(deriveForwardPredecessorHistory(f.job, f.listing, f.current, executionName, ownerNonce)).toEqual({executionCount: 34, latestExecution: candidate.latestExecution});
     });
 
+    it("requires the exact directed controller split and its explicit parity record on generation 54", () => {
+        const dedicated = "pbos-mb03-a1-controller@pbos-genesis-staging.iam.gserviceaccount.com";
+        const shared = candidate.deployment.controllerIdentity;
+        function packet(mission = dedicated, rehearsal = shared, generation = "54") {
+            const receipt = receiptFixture({...python.deployment, jobGeneration:generation, controllerIdentity:mission}).receipt;
+            receipt.observedContract.controllerIdentity = rehearsal;
+            const record = receipt.forwardParity.record;
+            record.rehearsalContractSha256 = pd(receipt.observedContract);
+            if (mission !== rehearsal) record.differences.controllerIdentity = {mission,rehearsal};
+            return receipt;
+        }
+        expect(verifyForwardHostParity(packet()).record.missionExecutionAuthorized).toBe(false);
+        for (const invalid of [packet(shared,shared),packet(dedicated,dedicated),packet(shared,dedicated),
+            packet(dedicated,"other"),packet("other",shared),packet(dedicated,shared,"53")])
+            expect(()=>verifyForwardHostParity(invalid)).toThrow();
+        const omitted = packet();
+        delete omitted.forwardParity.record.differences.controllerIdentity;
+        expect(()=>verifyForwardHostParity(omitted)).toThrow("FORWARD_PARITY_DIFFERENCES");
+        const wrong = packet();
+        wrong.plannedDeployment.jobUid="00000000-0000-4000-8000-000000000000";
+        expect(()=>verifyForwardHostParity(wrong)).toThrow();
+    });
+
     it("refuses a receipt whose contract contains unapproved worker changes", () => {
         const receipt = receiptFixture().receipt;
         receipt.observedContract.workerImage += "changed";

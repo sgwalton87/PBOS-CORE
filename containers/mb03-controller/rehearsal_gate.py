@@ -1036,10 +1036,13 @@ def check(packet, review, current, now, *, forward_decision=None,
     require(planned["controllerEntrypoint"] == current["controllerEntrypoint"] and
             observed["controllerEntrypoint"] == current["rehearsalControllerEntrypoint"],
             "Rehearsal controllerEntrypoint differs beyond the authorization mode")
+    scope_pins = {}
     if forward:
+        from forward_parity import controller_scope
         check_forward_parity_bindings(packet, forward_decision, independently_observed_parity)
+        scope_pins = {**FORWARD_SCOPE_PINS, **controller_scope(current, planned, observed)}
     for field in PATH_PINS:
-        if forward and field in FORWARD_SCOPE_PINS:
+        if field in scope_pins:
             continue
         require(isinstance(planned[field], str) and planned[field] and observed[field] == planned[field],
                 f"Rehearsal path mismatch: {field}")
@@ -1047,7 +1050,7 @@ def check(packet, review, current, now, *, forward_decision=None,
             require(planned[field] == current[field], f"Rehearsal deployment changed: {field}")
     require(observed["upstreamVersion"] == "3", "Unreviewed upstream secret version")
     differences = []
-    substitutions = {**SUBSTITUTIONS, **FORWARD_SCOPE_PINS} if forward else SUBSTITUTIONS
+    substitutions = {**SUBSTITUTIONS, **scope_pins}
     for field, kind in sorted(substitutions.items()):
         require(isinstance(planned[field], str) and planned[field] and isinstance(observed[field], str)
                 and observed[field] and planned[field] != observed[field], f"Disposable scope not isolated: {field}")
@@ -1633,6 +1636,7 @@ def check_forward_parity_packet(
         parity["record"],
         independently_observed,
         parity["reviewComment"],
+        deployment=receipt.get("plannedDeployment"),
     )
 
     require(

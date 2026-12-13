@@ -4,9 +4,8 @@ import {ackDrill} from "./rehearsal-target";
 import { isDeepStrictEqual } from "node:util";
 import { rehearsalWorker } from "../../../pbos/master-builder/vercel-remote-provider";
 import {expectedForwardClaim} from "../../../pbos/production-runtime/mission-forward-claim";
-import { attempt, uuid4 } from "./observer";
+import { attempt, controllerIdentity, uuid4 } from "./observer";
 
-const service = "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com";
 import candidate from "../../../infra/mb03/mission-001-forward-candidate.json";
 const rehearsalRoutes = require("../../../pbos/genesis-state/mb03-storage-routes.cjs").storageRoutes({
     CLOUD_RUN_JOB:"pbos-mb03-playbook-rehearsal",PBOS_REHEARSAL_STORAGE_ID:attempt
@@ -31,6 +30,8 @@ export function verifyArmedTask(task:Obj, cfg:{seedSha:string;custodianKeySha:st
     checkTask(task,cfg);
 }
 function checkTask(task:Obj,cfg:{seedSha:string;custodianKeySha:string},forward?:string) {
+    const service = controllerIdentity(forward);
+    need(task.serviceAccount === service);
     const routes=forward ? require("../../../pbos/genesis-state/mb03-storage-routes.cjs").storageRoutes({
         CLOUD_RUN_JOB:"pbos-mb03-playbook-codex"}) : rehearsalRoutes;
     const [c]=task.containers;
