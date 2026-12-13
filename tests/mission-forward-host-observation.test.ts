@@ -242,6 +242,13 @@ describe("publication readback before deployment", () => {
         expect(f.request).not.toHaveBeenCalled();
     });
 
+    it("rejects a push publication before reading any artifact, even on the intended main SHA", async () => {
+        const f = networkFixture(imageIndex());
+        f.responses[root + "/actions/runs/3"].event = "push";
+        await expect(observeForwardImagePublication(options(f))).rejects.toThrow("FORWARD_IMAGE_RUN_EVENT");
+        expect(f.request).toHaveBeenCalledTimes(1);
+    });
+
     it.each(["expired-artifact", "retried-run", "changed-archive", "missing-publication-step"])
     ("refuses unverified publication evidence: %s", async kind => {
         const f = networkFixture(imageIndex());
