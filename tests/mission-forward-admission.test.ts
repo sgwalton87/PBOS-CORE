@@ -7,7 +7,9 @@ import {
     forwardCandidateWorkerExecutor
 } from "../pbos/production-runtime/hosted-remote-worker-mission";
 
-import { generateKeyPairSync, sign } from "node:crypto";
+import {applyMutation} from "../scripts/mb03_review/a1/mutation-service";
+import type {NeonLeaseSql} from "../pbos/production-runtime/neon-fenced-lease-provider";
+import { createHash,generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import {
     hostedApprovalSigningBytes,
     type SignedForwardContinuationApproval
@@ -110,7 +112,7 @@ function fixture(enableOffline = true, loseClaimAck = false) {
 
         expect(url.host).toBe("storage.googleapis.com");
 
-        if (options?.method === "GET") {
+        if ((options?.method ?? "GET") === "GET") {
             expect(url.pathname).toBe("/storage/v1/b/" + bucket);
 
             return Response.json({
@@ -147,12 +149,36 @@ function fixture(enableOffline = true, loseClaimAck = false) {
         if (loseClaimAck) throw Error("fixture claim response lost");
 
         return Response.json({
-            bucket, name, generation: "123"
+            bucket, name, generation: "123",size:String(Buffer.byteLength(String(options?.body))),
+            md5Hash:createHash("md5").update(String(options?.body)).digest("base64")
         });
     };
 
+    // The controller cannot write directly. Exercise the real private relay with
+    // a process-local one-use SQL slot and the storage transport above.
+    let reserved=false,decision=forward.forwardCandidateDigest;
+    const db={query:async(sql:string)=>{
+        if(sql.includes("reserve_mutation(")){
+            const ticket=reserved?null:randomUUID();
+            reserved=true;
+            return {rows:[{ticket}]};
+        }
+        expect(sql).toMatch(/advance_mutation\(|retain_mutation_response\(/);
+        return {rows:[{ok:true}]};
+    }} as unknown as NeonLeaseSql;
+    const deadline=Date.now()+120000,manifest="a".repeat(64);
+    const proof={entry:randomUUID(),owner:randomUUID(),manifest,expires:deadline,
+        execution:"pbos-mb03-playbook-codex-fixture",fence:"1"};
     const journal = new GcsRemoteDispatchJournal(
-        bucket, token, http
+        bucket,token,async()=>{throw Error("unexpected direct controller HTTP");},async()=>true,
+        async data=>{
+            const receipt=await applyMutation({proof,kind:"journal",expected:"0",body:JSON.stringify(data)},
+                {manifest,deadline,forwardBody:JSON.stringify(forward.expectedForwardClaim(nonce,decision)),
+                    seed:d.stateGeneration,seedSha:d.stateSha256,scope:decision,approval:"b".repeat(64),
+                    packageSha:"c".repeat(64),limit:0,revision:"pbos-mb03-a1-state-fixture"},
+                db,async()=>({value:await token(),expires:deadline}),http);
+            return receipt.generation;
+        }
     );
 
     const input = {
@@ -173,7 +199,7 @@ function fixture(enableOffline = true, loseClaimAck = false) {
     };
 
     return {
-        input, rows, before, token,
+        input, rows, before, token, bindDecision:(sha:string)=>{decision=sha;},
         posts: () => posts
     };
 }
@@ -189,6 +215,14 @@ describe("forward one-shot admission (offline)", () => {
         expect(f.token).not.toHaveBeenCalled();
         expect(f.input.inspect).not.toHaveBeenCalled();
         expect(f.input.submitOnce).not.toHaveBeenCalled();
+    });
+
+    it("refuses an unmediated forward claim before any direct request",async()=>{
+        const f=fixture();
+        const direct=new GcsRemoteDispatchJournal(bucket,f.token);
+        await expect(direct.claimMission001Forward(nonce,f.input.signal,forward.forwardCandidateDigest))
+            .rejects.toThrow("A1_FORWARD_JOURNAL_AUTHORITY");
+        expect(f.token).not.toHaveBeenCalled();
     });
 
     it("creates one slot and submits exactly once", async () => {
@@ -239,7 +273,8 @@ describe("forward one-shot admission (offline)", () => {
 
         await expect(
             submitForwardCandidateOnce(f.input)
-        ).rejects.toThrow("SUCCESSOR_ALREADY_RESERVED");
+        ).rejects.toThrow("A1_MUTATION_OCCUPIED");
+        expect(f.posts()).toBe(1);
 
         expect(f.input.submitOnce).not.toHaveBeenCalled();
     });
@@ -257,7 +292,8 @@ describe("forward one-shot admission (offline)", () => {
 
         await expect(
             submitForwardCandidateOnce(f.input)
-        ).rejects.toThrow("SUCCESSOR_ALREADY_RESERVED");
+        ).rejects.toThrow("A1_MUTATION_OCCUPIED");
+        expect(f.posts()).toBe(1);
 
         expect(f.input.submitOnce).toHaveBeenCalledOnce();
     });
@@ -442,6 +478,7 @@ function externalFixture(loseClaimAck = false) {
     const supplied =
         constructForwardDeploymentDecision(observed);
 
+    f.bindDecision(supplied.decisionSha256);
     f.input.inspect.mockResolvedValue(
         forward.expectedForwardObservation(deployment)
     );
@@ -567,7 +604,8 @@ describe("external decision admission integration", () => {
 
         await expect(
             submitForwardCandidateOnce(f.input)
-        ).rejects.toThrow("SUCCESSOR_ALREADY_RESERVED");
+        ).rejects.toThrow("A1_MUTATION_OCCUPIED");
+        expect(f.posts()).toBe(1);
 
         expect(f.input.submitOnce).not.toHaveBeenCalled();
     });
@@ -585,7 +623,8 @@ describe("external decision admission integration", () => {
 
         await expect(
             submitForwardCandidateOnce(f.input)
-        ).rejects.toThrow("SUCCESSOR_ALREADY_RESERVED");
+        ).rejects.toThrow("A1_MUTATION_OCCUPIED");
+        expect(f.posts()).toBe(1);
 
         expect(f.input.submitOnce).toHaveBeenCalledOnce();
     });
