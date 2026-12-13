@@ -33,7 +33,7 @@ export function projectActivation(job:unknown) {
     check(task.maxRetries===0 && task.serviceAccount==="pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com" &&
         Array.isArray(task.containers) && task.containers.length===1);
     const c=task.containers[0];
-    check(obj(c) && (!("command" in c) || isDeepStrictEqual(c.command,[]) || isDeepStrictEqual(c.command,["/usr/local/bin/mb03-stage-secrets"])) && isDeepStrictEqual(c.args,inertArgs) && Array.isArray(c.env));
+    check(obj(c) && isDeepStrictEqual(c.command,["/usr/local/bin/mb03-stage-secrets"]) && isDeepStrictEqual(c.args,inertArgs) && Array.isArray(c.env));
     const env=new Map<string,Obj>();
     for (const value of c.env) {
         check(obj(value) && typeof value.name==="string" && !env.has(value.name));

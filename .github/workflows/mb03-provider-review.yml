@@ -68,6 +68,7 @@ jobs:
           done
           node --import tsx scripts/mb03_review/a1/issuer-integration.cjs
           node --import tsx scripts/mb03_review/a1/mutation-integration.cjs
+          node --import tsx scripts/mb03_review/a1/retrospective-integration.cjs
           python3 -B scripts/mb03_loopback/run.py "$RUNNER_TEMP/fake-gcs-server" --a1
 
   private-host-image:
@@ -85,7 +86,7 @@ jobs:
           test "$(docker run --rm --network=none mb03-a1-hosts:test)" = A1_HOSTS_INERT
           docker run --rm --network=none mb03-a1-hosts:test -e '
             if (process.getuid() === 0) process.exit(1);
-            for (const role of ["issuer","cloud-run-host","publisher-host","mutation-service"]) {
+            for (const role of ["issuer","cloud-run-host","publisher-host","mutation-service","retrospective"]) {
               require("./scripts/mb03_review/a1/"+role+".ts");
             }
           '

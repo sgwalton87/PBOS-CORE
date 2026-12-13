@@ -2,7 +2,7 @@
 // executable contract must match before the launcher can reserve a dispatch.
 import { isDeepStrictEqual } from "node:util";
 import { rehearsalWorker } from "../../../pbos/master-builder/vercel-remote-provider";
-import { attempt } from "./observer";
+import { attempt, uuid4 } from "./observer";
 
 const service = "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com";
 const routes = require("../../../pbos/genesis-state/mb03-storage-routes.cjs").storageRoutes({
@@ -21,10 +21,23 @@ function keyed(list:unknown,key:string):Map<string,Obj> {
 }
 export function verifyArmedTask(task:Obj, cfg:{seedSha:string;custodianKeySha:string}) {
     const [c]=task.containers;
-    need(c && !c.envFrom && (!c.command || isDeepStrictEqual(c.command,[]) ||
-        isDeepStrictEqual(c.command,["/usr/local/bin/mb03-stage-secrets"])) &&
+    need(c && !c.envFrom && isDeepStrictEqual(c.command,["/usr/local/bin/mb03-stage-secrets"]) &&
         isDeepStrictEqual(c.args,["./node_modules/.bin/tsx","pbos/tools/mb03-protected-playbook-codex.ts","--disposable-rehearsal"]));
     const env=keyed(c.env,"name");
+    const allowedNames=new Set<string>();
+    const literal=(name:string,pattern:RegExp)=>{
+        allowedNames.add(name);
+        const value=env.get(name)?.value;
+        need(typeof value==="string" && pattern.test(value) && isDeepStrictEqual(env.get(name),{name,value}));
+        return value;
+    };
+    const digest=/^(?!0{64})[a-f0-9]{64}$/;
+    const snapshot=literal("PBOS_EXPECTED_STATE_SET_SHA256",digest);
+    literal("PBOS_PPS_MANIFEST_SHA256",digest);
+    need(literal("PBOS_PROVIDER_PUBLIC_KEY_SHA256",digest)!==cfg.custodianKeySha);
+    literal("PBOS_DISPOSABLE_AUTHORITY_ID",uuid4);
+    literal("PBOS_PROVIDER_AUTHORITY_ID",/^[A-Za-z0-9._-]+$/);
+    literal("PBOS_PROVIDER_ID",/^[A-Za-z0-9._-]+$/);
     const expected={
         PBOS_REHEARSAL_EXECUTION_APPROVED:"true", PBOS_MISSION_EXECUTION_APPROVED:"false",
         PBOS_REHEARSAL_DRAFT_ACK_DRILL:"withhold-one-create-response", PBOS_REHEARSAL_WRITER_BOT_ID:"365019426",
@@ -39,23 +52,57 @@ export function verifyArmedTask(task:Obj, cfg:{seedSha:string;custodianKeySha:st
         PBOS_MODEL_ADMIN_ORIGIN:"https://mb03-model-admin.playbookseriesinc.org",
         PBOS_EVIDENCE_DIRECTORY:"/var/lib/pbos-evidence",PBOS_MISSION_INPUT_FILE:"/var/lib/pbos-missions/mission.json",
         PBOS_DISPOSABLE_STATE_FILE:"/var/lib/pbos-missions/genesis-state.json",
+        PBOS_OBSERVATION_HOME:"/var/lib/pbos-observation",PBOS_PPS_DIRECTORY:"/var/run/pbos-canon",
+        PBOS_OBSERVATION_KEY_FILE:"/var/lib/pbos-private/observation-key",
+        PBOS_APPROVAL_PUBLIC_KEY_FILE:"/var/lib/pbos-private/operator-public.pem",
+        PBOS_PROVIDER_PUBLIC_KEY_FILE:"/var/lib/pbos-private/provider-public.pem",
         PBOS_PROVIDER_SIGNING_KEY_FILE:"/var/lib/pbos-private/provider-private.pem"
     };
-    for(const [name,value] of Object.entries(expected)) need(isDeepStrictEqual(env.get(name),{name,value}));
-    need(/^ep-crimson-hall-arwa9ba2(?:-pooler)?\.(?:[a-z0-9-]+\.)*neon\.tech$/.test(env.get("PBOS_EXPECTED_NEON_HOST")?.value??""));
+    for(const [name,value] of Object.entries(expected)) {
+        allowedNames.add(name);
+        need(isDeepStrictEqual(env.get(name),{name,value}));
+    }
+    literal("PBOS_EXPECTED_NEON_HOST",/^ep-crimson-hall-arwa9ba2(?:-pooler)?\.(?:[a-z0-9-]+\.)*neon\.tech$/);
     for(const name of ["PBOS_REHEARSAL_WRITER_GRANT_JSON","PBOS_VERCEL_SANDBOX_TOKEN","PBOS_RECOVERY_APPROVAL_JSON",
-        "PBOS_SUCCESSOR_OWNER_NONCE","PBOS_GITHUB_APP_WRITER_GRANT_JSON","PBOS_GITHUB_APP_INSTALLATION_TOKEN"]) need(!env.has(name));
+        "PBOS_SUCCESSOR_OWNER_NONCE","PBOS_GITHUB_APP_WRITER_GRANT_JSON","PBOS_GITHUB_APP_INSTALLATION_TOKEN",
+        "PBOS_PROVIDER_SIGNING_KEY_PEM","PBOS_PROVIDER_PUBLIC_KEY_PEM","PBOS_APPROVAL_PUBLIC_KEY_PEM"]) need(!env.has(name));
+    // The A1 grant pair is resolved only after the authorized execution is bound.
+    const seen=new Set<string>();
+    function numberedSecret(secret:unknown,version:unknown) {
+        need(typeof secret==="string" &&
+            /^(?:projects\/(?:211508256780|pbos-genesis-staging)\/secrets\/)?[A-Za-z0-9_-]+$/.test(secret) &&
+            typeof version==="string" && /^[1-9][0-9]*$/.test(version));
+        const id=secret.split("/").pop()!;
+        need(!seen.has(id) && !["mb03-rehearsal-writer-grant","mb03-rehearsal-vercel-token"].includes(id));
+        seen.add(id);
+        return id;
+    }
     for(const [name,allowed] of [["PBOS_MODEL_ADMIN_CREDENTIAL","mb03-model-broker-admin-credential"],
         ["PBOS_DATABASE_URL",undefined],["PBOS_CHECKPOINT_KEY_BASE64",undefined]] as const) {
+        allowedNames.add(name);
         const entry=env.get(name), ref=entry?.valueSource?.secretKeyRef;
-        need(entry && entry.value===undefined && ref && typeof ref.secret==="string" &&
-            /^(?:projects\/(?:211508256780|pbos-genesis-staging)\/secrets\/)?[A-Za-z0-9_-]+$/.test(ref.secret) &&
-            (!allowed || ref.secret.split("/").pop()===allowed) && /^[1-9][0-9]*$/.test(ref.version));
+        need(entry && entry.value===undefined && ref);
+        const id=numberedSecret(ref.secret,ref.version);
+        need(!allowed || id===allowed);
     }
+    // Never permit a reviewed image to be reconfigured with ambient credentials,
+    // alternate endpoints or command injection via extra environment variables.
+    need(env.size===allowedNames.size && [...env.keys()].every(name=>allowedNames.has(name)));
     const mounts=keyed(c.volumeMounts,"mountPath"), volumes=keyed(task.volumes,"name");
-    for(const [dir,prefix] of [["/var/lib/pbos-missions",routes.statePrefix],["/var/lib/pbos-evidence",routes.evidencePrefix]]) {
+    // Match the staging wrapper's four secret inputs and the controller's four read-only GCS mounts.
+    need(mounts.size===8 && volumes.size===8 && new Set([...mounts.values()].map(m=>m.name)).size===8);
+    for(const [dir,bucket,prefix] of [
+        [expected.PBOS_OBSERVATION_HOME,"pbos-genesis-staging-mb03-observation-state","mb03-admission/"+snapshot],
+        [expected.PBOS_PPS_DIRECTORY,"pbos-genesis-staging-mb03-pps","PPS"],
+        ["/var/lib/pbos-missions",routes.bucket,routes.statePrefix],
+        ["/var/lib/pbos-evidence",routes.bucket,routes.evidencePrefix]]) {
         const gcs=volumes.get(mounts.get(dir)?.name)?.gcs;
-        need(gcs?.bucket===routes.bucket && gcs.readOnly===true && Array.isArray(gcs.mountOptions) &&
+        need(gcs?.bucket===bucket && gcs.readOnly===true && Array.isArray(gcs.mountOptions) &&
             isDeepStrictEqual(gcs.mountOptions.filter((x:unknown)=>typeof x==="string"&&x.startsWith("only-dir=")),["only-dir="+prefix]));
+    }
+    for(const [dir,path] of [["operator","public.pem"],["provider-public","public.pem"],["provider","private.pem"],["observation","key"]]) {
+        const ref=volumes.get(mounts.get("/var/run/secrets/mb03/"+dir)?.name)?.secret;
+        need(ref && Array.isArray(ref.items) && ref.items.length===1 && ref.items[0]?.path===path);
+        numberedSecret(ref.secret,ref.items[0].version);
     }
 }

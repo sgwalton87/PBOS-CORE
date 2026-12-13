@@ -31,7 +31,16 @@ function createConnectedFixture({custodianKeys,policySha,start,expires,template,
         launcherDbRole:dbName+"_launch",observerDbRole:dbName+"_observe"};
     const statePolicy={seedGeneration:"7",seedSha256:hash(seed),maxReplacements:3,sourceSha:rehearsalWorker.source,
         deadline:expires,serviceRevision:"pbos-mb03-a1-state-00001-tst"};
-    const fixture=makeIssuerFixture({runtime:rawRuntime,custodianKeys,policySha,mutationPolicy:statePolicy});
+    const {projectActivation}=require("./activation-projection.ts");
+    const inert=structuredClone(job);
+    inert.generation=inert.observedGeneration=String(Number(job.generation)-1);
+    inert.etag="inert-review";
+    const c=inert.template.template.containers[0];
+    c.args[2]="--verify-rehearsal-bindings";
+    c.env.find(entry=>entry.name==="PBOS_REHEARSAL_EXECUTION_APPROVED").value="false";
+    assert.equal(c.env.pop().name,"PBOS_REHEARSAL_DRAFT_ACK_DRILL");
+    const activationProjection=projectActivation(inert);
+    const fixture=makeIssuerFixture({runtime:rawRuntime,custodianKeys,policySha,mutationPolicy:statePolicy,activationProjection});
     const cfg=readRuntime(fixture.bytes), policy=mutationPolicy(fixture.bytes,fixture.packageBytes);
     const createdRoles = [];
     let relay, launcher, observer, fixtureExecution;
