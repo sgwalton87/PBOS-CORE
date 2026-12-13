@@ -34,7 +34,15 @@ async function ask(stage,prompt,properties,maxTokens,seed) {
   return result;
 }
 try {
-  const selection=retry ? read("selection.json").result : await ask("selection",
+  const redirect=retry==="retarget";
+  const prior=redirect ? read("first-selection.json").result : null;
+  const candidates=redirect ? inbox.files.filter(path=>path!==prior.path) : [];
+  const selection=redirect ? await ask("selection",
+    `Keep the independently selected mission ${prior.id}. Reconsider file relevance using its traceability entry:
+${read("context.json")}
+The previous page ${prior.path} does not handle this workflow. Select the most directly matching feature component by name from these paths. Explain why it matches.
+${candidates.join("\n")}`,
+    {id:{enum:[prior.id]},path:{enum:candidates},reason:text},220,44) : retry ? read("selection.json").result : await ask("selection",
     `Choose ONE eligible application mission and one matching client file for a small useful interactive feature on Playbook. Choose a task you can substantially advance with existing information, without backend access or invented facts. Prefer a specific user action with observable results on an existing screen. Avoid changes to permissions, identity, money, private data or remote writes.
 Return the mission id, file path, and one sentence explaining the choice.
 Missions:\n${inbox.tasks.map(x=>x.id+" "+x.title).join("\n")}
@@ -46,13 +54,13 @@ Files:\n${inbox.files.join("\n")}`,
   const file=realpathSync(join(base,selection.path));
   if(!file.startsWith(base+sep)) throw Error("Outside workspace");
   const source=readFileSync(file,"utf8");
-  const feedback=retry ? read("feedback-"+Number(retry)+".json") : "";
-  await ask("change-"+Number(retry||0),
+  const feedback=retry && !redirect ? read("feedback-"+Number(retry)+".json") : "";
+  await ask("change-"+Number(redirect?0:retry||0),
     `Implement one useful functional slice of this requirement: ${mission.title}.
 Context: ${selection.reason}
 Current file ${selection.path} in a Next.js React app:\n${source}
-Use only this file. Write a real interactive improvement with semantic accessible controls and a useful visible state change. Preserve existing behavior. Use strict TypeScript, existing fields and React APIs only. Keep it small. Do not add imports from new packages, remote calls, storage, made-up data, secrets, links, mock behavior, or change authorization. No markdown, TODOs or placeholders.
+Use only this file. Implement one choice well. Do not imply a local choice triggers a server action or persists. Write a real interactive improvement with semantic accessible controls and a useful visible state change. Preserve existing behavior. Use strict TypeScript, existing fields and React APIs only. Keep it small. Use short search anchors (one line when possible) and keep existing styles. Do not add imports from new packages, remote calls, storage, made-up data, secrets, links, mock behavior, or change authorization. No markdown, TODOs or placeholders.
 Return a short title, an array of edits and a verification instruction. Each edit has search (a SHORT unique literal substring copied exactly from the original source) and replacement (complete working code replacing it). Keep unrelated parts intact. Use multiple small edits if necessary. All edits must match the original source exactly including whitespace. Encode newlines as JSON escapes.\n${feedback ? "Previous attempt failed. Produce a fresh corrected solution against the original file. "+JSON.stringify(feedback):""}`,
     {title:text,edits:{type:"array",minItems:1,maxItems:6,items:{type:"object",properties:{search:text,replacement:text}}},verify:text},
-    1800,43+Number(retry||0));
+    1800,43+Number(redirect?0:retry||0));
 } finally {await context.dispose();await model.dispose();await llama.dispose();}
