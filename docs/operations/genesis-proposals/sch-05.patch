@@ -1,0 +1,163 @@
+diff --git a/app/scholarships/README.md b/app/scholarships/README.md
+index 1bc009f..558e4e4 100644
+--- a/app/scholarships/README.md
++++ b/app/scholarships/README.md
+@@ -1,3 +1,7 @@
+ # Scholarship Finder
+ 
+ This route is a Scholar-focused view of the canonical Marketplace Opportunity Catalog. It owns no scholarship listing data and creates no separate application system.
++
++## Eligibility self-check
++
++Answers stay in page memory per listing across searches. Leaving or reloading clears them. Sponsor criteria are separate from topic matches. Answers never determine eligibility or restrict the application workspace.
+diff --git a/app/scholarships/ScholarshipCheck.tsx b/app/scholarships/ScholarshipCheck.tsx
+new file mode 100644
+index 0000000..b1dadda
+--- /dev/null
++++ b/app/scholarships/ScholarshipCheck.tsx
+@@ -0,0 +1,74 @@
++"use client";
++
++import { useState } from "react";
++
++type Answer = "yes" | "no" | "unknown";
++type Props = {
++  title: string;
++  criteria: string[];
++  topics: string[];
++  query: string;
++  answers: Record<string, Answer>;
++  onChange: (answers: Record<string, Answer>) => void;
++};
++
++function distinct(values: string[]): string[] {
++  return [...new Set((values ?? []).map(value => value.trim()).filter(Boolean))];
++}
++
++export function ScholarshipCheck({ title, criteria, topics, query, answers, onChange }: Props) {
++  const rules = distinct(criteria);
++  const term = query.trim().toLowerCase();
++  const matches = distinct(topics).filter(tag => term && tag.toLowerCase().includes(term));
++  const count = (answer: Answer) => rules.filter(rule => Object.hasOwn(answers, rule) && answers[rule] === answer).length;
++  const gaps = count("no");
++  const unknown = rules.length - gaps - count("yes");
++
++  return (
++    <section aria-label={`Eligibility for ${title}`} style={{ overflowWrap: "anywhere", color: "#15243A" }}>
++      <h3>Eligibility</h3>
++      {matches.length > 0 && <p>Topic match for your search: {matches.join(", ")}. This does not establish eligibility.</p>}
++      {rules.length === 0 ? (
++        <p>No criteria listed. Ask the sponsor about eligibility before applying.</p>
++      ) : (
++        <>
++          <p>Compare your situation with each listed criterion. Only the sponsor can confirm eligibility.</p>
++          <p>Answers stay on this page and clear when you leave or reload.</p>
++          {rules.map(rule => (
++            <label key={rule} style={{ display: "grid", gap: 6, marginBlock: 14 }}>
++              <strong>{rule}</strong>
++              <select
++                style={{ width: "100%", minWidth: 0, minHeight: 44, padding: 8, fontSize: 16,
++                  color: "#15243A", background: "white", border: "1px solid #64748B", borderRadius: 8 }}
++                value={Object.hasOwn(answers, rule) ? answers[rule] : "unknown"}
++                onChange={event => onChange({ ...answers, [rule]: event.target.value as Answer })}
++              >
++                <option value="unknown">Need to check</option>
++                <option value="yes">I meet this</option>
++                <option value="no">I don’t meet this</option>
++              </select>
++            </label>
++          ))}
++          <div role="status" aria-live="polite" style={{ background: "#F1F5F9", borderRadius: 12, padding: 14 }}>
++            <strong>{count("yes")} of {rules.length} marked met · {unknown} to check · {gaps} possible {gaps === 1 ? "gap" : "gaps"}</strong>
++            <p style={{ marginBottom: 0 }}>
++              {gaps > 0 ? "Ask the sponsor whether the gaps you marked rule out an application."
++                : unknown > 0 ? "Check the remaining criteria with the sponsor."
++                : "You marked every criterion met. You can now review the application requirements."}
++            </p>
++          </div>
++          <button type="button" disabled={!Object.keys(answers).length} onClick={() => onChange({})}
++            style={{ minHeight: 44, textDecoration: "underline" }}>Reset answers</button>
++        </>
++      )}
++    </section>
++  );
++}
++
++export function useScholarshipChecks() {
++  const [byListing, setByListing] = useState<Record<string, Props["answers"]>>({});
++  return (id: string) => ({
++    answers: Object.hasOwn(byListing, id) ? byListing[id] : {},
++    onChange: (answers: Props["answers"]) => setByListing(previous => ({ ...previous, [id]: answers })),
++  });
++}
+diff --git a/app/scholarships/page.tsx b/app/scholarships/page.tsx
+index 3d66d43..82e18c5 100644
+--- a/app/scholarships/page.tsx
++++ b/app/scholarships/page.tsx
+@@ -1,6 +1,7 @@
+ "use client";
+ 
+ import Link from "next/link";
++import { ScholarshipCheck, useScholarshipChecks } from "./ScholarshipCheck";
+ import { useEffect, useMemo, useState } from "react";
+ import { PlaybookCard, PlaybookGrid, PlaybookHero, PlaybookMetric, PlaybookMetrics, PlaybookPage, PlaybookPill } from "@/components/ui";
+ 
+@@ -10,6 +11,7 @@ type CatalogResponse={opportunities?:Scholarship[];error?:string};
+ function applicationHref(item:Scholarship){const query=new URLSearchParams({opportunityId:item.id,opportunityName:item.title,opportunityType:"scholarship"});if(item.deadline)query.set("deadline",item.deadline);return `/application-workspaces?${query.toString()}`;}
+ 
+ export default function ScholarshipsPage(){
++ const checkFor = useScholarshipChecks();
+  const[items,setItems]=useState<Scholarship[]>([]);const[loading,setLoading]=useState(true);const[error,setError]=useState("");const[query,setQuery]=useState("");
+  useEffect(()=>{let active=true;void fetch("/api/marketplace/opportunities",{cache:"no-store"}).then(async response=>{const body=await response.json() as CatalogResponse;if(!response.ok)throw new Error(body.error||"Scholarships could not be loaded.");if(active)setItems((body.opportunities||[]).filter(item=>item.opportunity_type==="scholarship"));}).catch(cause=>{if(active)setError(cause instanceof Error?cause.message:"Scholarships could not be loaded.");}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[]);
+  const visible=useMemo(()=>{const needle=query.trim().toLowerCase();return items.filter(item=>!needle||`${item.title} ${item.organization_name} ${item.description} ${(item.tags||[]).join(" ")}`.toLowerCase().includes(needle));},[items,query]);
+@@ -22,7 +24,7 @@ export default function ScholarshipsPage(){
+    <div style={toolbar}><label style={label}>Search scholarships<input aria-label="Search scholarships" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Scholarship, organization, topic…" style={input}/></label><Link href="/opportunities" style={secondary}>All opportunities →</Link></div>
+    {error?<div role="alert" style={alert}>{error}</div>:null}
+    <p role="status" aria-live="polite" style={status}>{loading?"Loading published scholarships…":`${visible.length} scholarship${visible.length===1?"":"s"} found.`}</p>
+-   {loading?<PlaybookCard eyebrow="Scholarships" title="Loading catalog"><p style={copy}>Connecting to the governed Marketplace Opportunity Catalog…</p></PlaybookCard>:visible.length===0?<PlaybookCard eyebrow="Scholarships" title="No published scholarships in this view"><p style={copy}>{items.length?"Try a different search.":"No scholarship listing has completed human publication review yet. Playbook will not fabricate listings to fill this page."}</p></PlaybookCard>:<PlaybookGrid min={340}>{visible.map(item=><PlaybookCard key={item.id} eyebrow={item.organization_name} title={item.title}><div style={pills}>{item.deadline?<PlaybookPill>Deadline {item.deadline}</PlaybookPill>:<PlaybookPill>Open deadline</PlaybookPill>}{item.compensation_summary?<PlaybookPill>{item.compensation_summary}</PlaybookPill>:null}</div><p style={copy}>{item.description}</p>{item.eligibility?.length?<section><h3 style={subhead}>Eligibility</h3><ul style={list}>{item.eligibility.map(value=><li key={value}>{value}</li>)}</ul></section>:null}{item.requirements?.length?<section><h3 style={subhead}>Requirements</h3><ul style={list}>{item.requirements.map(value=><li key={value}>{value}</li>)}</ul></section>:null}<div style={actions}><Link href={applicationHref(item)} style={primary}>Start Application Workspace →</Link>{item.external_url?<Link href={item.external_url} target="_blank" rel="noreferrer" style={secondary}>Official listing ↗</Link>:null}</div></PlaybookCard>)}</PlaybookGrid>}
++   {loading?<PlaybookCard eyebrow="Scholarships" title="Loading catalog"><p style={copy}>Connecting to the governed Marketplace Opportunity Catalog…</p></PlaybookCard>:visible.length===0?<PlaybookCard eyebrow="Scholarships" title="No published scholarships in this view"><p style={copy}>{items.length?"Try a different search.":"No scholarship listing has completed human publication review yet. Playbook will not fabricate listings to fill this page."}</p></PlaybookCard>:<PlaybookGrid min={340}>{visible.map(item=><PlaybookCard key={item.id} eyebrow={item.organization_name} title={item.title}><div style={pills}>{item.deadline?<PlaybookPill>Deadline {item.deadline}</PlaybookPill>:<PlaybookPill>Open deadline</PlaybookPill>}{item.compensation_summary?<PlaybookPill>{item.compensation_summary}</PlaybookPill>:null}</div><p style={copy}>{item.description}</p><ScholarshipCheck title={item.title} criteria={item.eligibility} topics={item.tags} query={query} {...checkFor(item.id)} />{item.requirements?.length?<section><h3 style={subhead}>Requirements</h3><ul style={list}>{item.requirements.map(value=><li key={value}>{value}</li>)}</ul></section>:null}<div style={actions}><Link href={applicationHref(item)} style={primary}>Start Application Workspace →</Link>{item.external_url?<Link href={item.external_url} target="_blank" rel="noreferrer" style={secondary}>Official listing ↗</Link>:null}</div></PlaybookCard>)}</PlaybookGrid>}
+   </section>
+  </PlaybookPage>;
+ }
+diff --git a/tests/unit/academic/scholarship-check.test.tsx b/tests/unit/academic/scholarship-check.test.tsx
+new file mode 100644
+index 0000000..177cc45
+--- /dev/null
++++ b/tests/unit/academic/scholarship-check.test.tsx
+@@ -0,0 +1,36 @@
++import React from "react";
++import { afterEach, expect, it, vi } from "vitest";
++import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
++import ScholarshipsPage from "@/app/scholarships/page";
++
++afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
++
++it("keeps a scholar’s answers private, separate and reversible across searches", async () => {
++  const opportunities = ["North", "South", "West"].map((title, index) => ({
++    id: String(index), title, opportunity_type: "scholarship", organization_name: "Sample sponsor",
++    description: "Sample listing", tags: ["Arts"], requirements: ["Essay"],
++    eligibility: index === 2 ? [] : ["Grade 12", "Grade 12", "Resident"],
++  }));
++  const request = vi.fn(async () => Response.json({ opportunities }));
++  vi.stubGlobal("fetch", request);
++  render(<ScholarshipsPage />);
++  const north = () => within(screen.getByRole("region", { name: "Eligibility for North" }));
++  await screen.findByRole("region", { name: "Eligibility for North" });
++  expect(north().getAllByRole("combobox")).toHaveLength(2);
++  expect(screen.getByText(/No criteria listed/)).toBeTruthy();
++  fireEvent.change(north().getByLabelText("Grade 12"), { target: { value: "no" } });
++  expect(north().getByText(/1 possible gap/)).toBeTruthy();
++  expect(within(screen.getByRole("region", {name:"Eligibility for South"})).getByText(/2 to check/)).toBeTruthy();
++  const search = screen.getByLabelText("Search scholarships");
++  fireEvent.change(search, { target: { value: "South" } });
++  expect(screen.queryByRole("region", {name:"Eligibility for North"})).toBeNull();
++  fireEvent.change(search, { target: { value: "arts" } });
++  expect(north().getByText(/does not establish eligibility/)).toBeTruthy();
++  expect(north().getByText(/1 possible gap/)).toBeTruthy();
++  for (const input of north().getAllByRole("combobox")) fireEvent.change(input, {target:{value:"yes"}});
++  expect(north().getByText(/You marked every criterion met/)).toBeTruthy();
++  fireEvent.click(north().getByRole("button", {name:"Reset answers"}));
++  expect(north().getByText(/2 to check/)).toBeTruthy();
++  expect(request).toHaveBeenCalledTimes(1);
++  expect(screen.getAllByRole("link", {name:/Start Application Workspace/})).toHaveLength(3);
++});

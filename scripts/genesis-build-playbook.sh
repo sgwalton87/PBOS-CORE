@@ -10,11 +10,16 @@ revision=$(git ls-remote --exit-code "$repo" refs/heads/main | cut -f1)
 core=$(git rev-parse HEAD)
 echo "Genesis $core / Playbook $revision"
 node_modules/.bin/tsx pbos/tools/genesis-cloud-bootstrap.ts "$root/plan" "$revision" > "$root/plan.log"
+node_modules/.bin/tsx pbos/tools/genesis-feature.ts "$root/plan"
+cmp "$root/plan/feature.patch" docs/operations/genesis-proposals/sch-05.patch
+echo "Generated scholarship patch matches published proposal byte for byte"
 cd "$root/plan/repositories/sgwalton87--playbook-platform"
-[[ "$(git rev-parse HEAD)" == "$revision" ]]
+[[ "$(git rev-parse HEAD^)" == "$revision" ]]
 mkdir "$root/home"
 clean=(env -i PATH="$PATH" HOME="$root/home" CI=true NEXT_TELEMETRY_DISABLED=1)
 "${clean[@]}" npm ci --ignore-scripts --no-audit --no-fund
+"${clean[@]}" node scripts/pbos/patch-next-eslint-glob.mjs
+"${clean[@]}" npm test -- tests/unit/academic/scholarship-check.test.tsx tests/unit/academic/scholarships.test.ts
 "${clean[@]}" npm run build
 # Next.js refreshes its generated route declarations during compilation.
 git diff --quiet HEAD -- . ':(exclude)next-env.d.ts'
@@ -33,5 +38,5 @@ if (!buildId || !paths.length || receipt.revision !== revision ||
     throw Error('Build or Genesis state could not be verified');
 console.log(JSON.stringify({core, revision, buildId, appEntries:paths.length,
     manifestSha256:hash(manifest), queueCount:receipt.count,
-    type:'build-only', deployed:false},null,2));
+    type:'feature-proposal', feature:JSON.parse(fs.readFileSync(plan + '/feature.json','utf8')).patchSha256, deployed:false},null,2));
 NODE

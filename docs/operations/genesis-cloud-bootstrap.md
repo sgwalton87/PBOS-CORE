@@ -48,3 +48,14 @@ against an existing planning directory to write route-map.proposed.md once.
 This calculates the projected mapping from committed inputs. It retains
 unmatched old rows for reconciliation. No changes are applied to Playbook and
 the proposal grants no completion credit or mission authority.
+
+## Scholarship Finder feature proposal
+
+On the migration branch, the build script now runs the bounded SCH-05 generator
+between queue initialization and compilation. It selects the eligible requirement
+supported by the template, writes a local Playbook branch through the original
+Git gateway, and checks the resulting diff against genesis-proposals/sch-05.patch.
+A mismatch stops the build. The patch is an expected result, never a generator input.
+The script runs the Scholarship Finder interaction and catalog checks on that branch
+before building. The local branch is discarded with the runner. This mode creates
+no Playbook PR, uses no model or mission credentials, and does not certify SCH-05.

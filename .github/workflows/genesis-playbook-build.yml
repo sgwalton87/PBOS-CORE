@@ -6,6 +6,9 @@ on:
       - .github/workflows/genesis-playbook-build.yml
       - scripts/genesis-build-playbook.sh
       - pbos/tools/genesis-cloud-bootstrap.ts
+      - pbos/tools/genesis-feature.ts
+      - pbos/application-readiness/scholarship/**
+      - docs/operations/genesis-proposals/sch-05.patch
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,5 +29,5 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Plan in Genesis and compile Playbook main
+      - name: Generate, verify and build the Scholarship Finder change
         run: bash scripts/genesis-build-playbook.sh
