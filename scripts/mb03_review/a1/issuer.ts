@@ -115,8 +115,16 @@ export function readManifest(bytes: Buffer, registeredFingerprint: string, obser
         /^[1-9][0-9]*$/.test(ref.slice(names[index].length+10))), "CREDENTIAL_REFERENCE");
     const w=doc.credentialWindow;
     fields(w,["deadlineUtc","githubExpiresAt","attempt","credentialVersion"]);
-    check(w.attempt===doc.attempt && positive(w.credentialVersion) &&
-        refs.every(ref=>ref.endsWith("/versions/"+w.credentialVersion)) &&
+    // Secret Manager numbers each secret independently. Preserve the original scalar
+    // contract for rehearsal and existing same-version manifests.
+    const pin=w.credentialVersion;
+    let versions=[pin,pin];
+    if(cfg.forwardNonce && pin!==null && typeof pin==="object"){
+        fields(pin,["writer","sandbox"]);
+        versions=[pin.writer,pin.sandbox];
+    }
+    check(w.attempt===doc.attempt && versions.every((version,i)=>
+        positive(version) && refs[i]===names[i]+"/versions/"+version) &&
         typeof w.deadlineUtc==="string" && typeof w.githubExpiresAt==="string" &&
         /(?:Z|[+]00:00)$/.test(w.deadlineUtc) && /(?:Z|[+]00:00)$/.test(w.githubExpiresAt) &&
         cfg.expires <= Date.parse(w.deadlineUtc) && Date.parse(w.deadlineUtc) <= Date.parse(w.githubExpiresAt)-120000,
