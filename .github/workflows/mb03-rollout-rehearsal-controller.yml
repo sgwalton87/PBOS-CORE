@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - .github/workflows/mb03-rollout-rehearsal-controller.yml
+      - containers/mb03-controller/a1_projection.cjs
+      - containers/mb03-controller/a1_disabled_rollout.py
+      - containers/mb03-controller/tests/test_a1_disabled_rollout.py
       - containers/mb03-controller/rehearsal_controller_rollout.py
       - infra/mb03/controller-6f0fce1.index.json
       - infra/mb03/controller-e291d5b.index.json
@@ -31,13 +34,16 @@ on:
       image_source:
         description: Choose the reviewed image publication for the source job generation
         type: choice
-        options: [current-main, generation-42-publication, generation-43-publication, generation-44-publication, generation-45-publication, generation-46-publication, generation-47-publication, generation-48-publication, forward-disabled-publication]
+        options: [current-main, generation-42-publication, generation-43-publication, generation-44-publication, generation-45-publication, generation-46-publication, generation-47-publication, generation-48-publication, forward-disabled-publication, a1-disabled-configuration, a1-reviewed-activation]
         default: current-main
       published_core:
-        description: Exact image source SHA for forward-disabled-publication only
+        description: Exact image source SHA for protected forward publication
         type: string
       image_publication_run_id:
-        description: Successful owner-dispatched image publication run for forward-disabled-publication only
+        description: Successful owner-dispatched image publication run for protected forward publication
+        type: string
+      a1_bindings:
+        description: A1 JSON only. Disabled uses controllerDbVersion, githubReadVersion, approvalSlot, nonce strings. Activation uses boundary and gateAComment. No secrets.
         type: string
       reviewed_plan_sha:
         description: Exact plan SHA-256 for apply, blank for plan
@@ -61,6 +67,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
+      - run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_a1_disabled_rollout.py
       - run: npm run typecheck
       - run: ./node_modules/.bin/vitest run tests/mission-forward-host-observation.test.ts
 
@@ -71,8 +78,9 @@ jobs:
       github.event_name == 'workflow_dispatch' && github.repository == 'sgwalton87/PBOS-CORE' &&
       github.ref == 'refs/heads/main' && github.actor_id == '294628948' && github.run_attempt == '1' &&
       inputs.reviewed_core == github.sha &&
-      ((inputs.image_source == 'forward-disabled-publication' && inputs.published_core && inputs.image_publication_run_id) ||
-       (inputs.image_source != 'forward-disabled-publication' && !inputs.published_core && !inputs.image_publication_run_id)) &&
+      (((inputs.image_source == 'a1-disabled-configuration' || inputs.image_source == 'a1-reviewed-activation') && inputs.published_core == github.sha && inputs.image_publication_run_id && inputs.a1_bindings) ||
+       (inputs.image_source == 'forward-disabled-publication' && inputs.published_core && inputs.image_publication_run_id && !inputs.a1_bindings) ||
+       (inputs.image_source != 'forward-disabled-publication' && inputs.image_source != 'a1-disabled-configuration' && inputs.image_source != 'a1-reviewed-activation' && !inputs.published_core && !inputs.image_publication_run_id && !inputs.a1_bindings)) &&
       ((inputs.mode == 'plan' && !inputs.reviewed_plan_sha) || (inputs.mode == 'apply' && inputs.reviewed_plan_sha))
     runs-on: ubuntu-latest
     environment: pbos-genesis-staging
@@ -82,6 +90,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       actions: read
+      issues: read
       contents: read
       id-token: write
     steps:
@@ -90,12 +99,12 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
-        if: inputs.image_source == 'forward-disabled-publication'
+        if: inputs.image_publication_run_id != ''
         with:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
-        if: inputs.image_source == 'forward-disabled-publication'
+        if: inputs.image_publication_run_id != ''
       - uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
@@ -107,6 +116,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ROLLOUT_MODE: ${{ inputs.mode }}
           REVIEWED_CORE: ${{ inputs.reviewed_core }}
+          A1_BINDINGS: ${{ inputs.a1_bindings }}
           IMAGE_SOURCE: ${{ inputs.image_source }}
           PUBLISHED_CORE: ${{ inputs.published_core }}
           IMAGE_PUBLICATION_RUN_ID: ${{ inputs.image_publication_run_id }}
@@ -114,11 +124,17 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVIEWED_CORE"
-          if [[ "$IMAGE_SOURCE" == forward-disabled-publication ]]; then
+          if [[ -n "$IMAGE_PUBLICATION_RUN_ID" ]]; then
+            extra=()
+            if [[ "$IMAGE_SOURCE" == a1-disabled-configuration ]]; then
+              extra+=(--a1-disabled)
+            elif [[ "$IMAGE_SOURCE" == a1-reviewed-activation ]]; then
+              extra+=(--a1-activate)
+            fi
             [[ "$PUBLISHED_CORE" =~ ^[a-f0-9]{40}$ ]]
             [[ "$IMAGE_PUBLICATION_RUN_ID" =~ ^[1-9][0-9]*$ ]]
             python3 containers/mb03-controller/rehearsal_controller_rollout.py \
-              --mode "$ROLLOUT_MODE" --core "$REVIEWED_CORE" --image-source "$PUBLISHED_CORE" \
+              "${extra[@]}" --mode "$ROLLOUT_MODE" --core "$REVIEWED_CORE" --image-source "$PUBLISHED_CORE" \
               --image-publication-run-id "$IMAGE_PUBLICATION_RUN_ID" --reviewed-plan-sha "$REVIEWED_PLAN_SHA" \
               | tee "$RUNNER_TEMP/controller-rollout-result.json"
             jq -r '.requiredApprovalComment // empty' "$RUNNER_TEMP/controller-rollout-result.json" >> "$GITHUB_STEP_SUMMARY"

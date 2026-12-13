@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm_staging_only:
-        description: DEPLOY-SIGNED-CONTROLLER-STAGING, PROMOTE-RECOVERY-IMAGE-STAGING, or ROTATE-STAGING-OPERATOR-V2
+        description: PROMOTE-RECOVERY-IMAGE-STAGING or ROTATE-STAGING-OPERATOR-V2
         required: true
         type: string
       playbook_source_sha:
@@ -84,8 +84,7 @@ jobs:
     if: >-
       github.repository == 'sgwalton87/PBOS-CORE' &&
       github.ref == 'refs/heads/main' &&
-      (inputs.confirm_staging_only == 'DEPLOY-SIGNED-CONTROLLER-STAGING' ||
-       (inputs.confirm_staging_only == 'ROTATE-STAGING-OPERATOR-V2' && github.run_attempt == 1)) && !inputs.recovery_manifest_sha256 &&
+      inputs.confirm_staging_only == 'ROTATE-STAGING-OPERATOR-V2' && github.run_attempt == 1 && !inputs.recovery_manifest_sha256 &&
       inputs.playbook_source_sha == 'b2c2259d67f30ca068f32cd1889542991f294e42'
     runs-on: ubuntu-latest
     environment: pbos-genesis-staging
@@ -147,62 +146,3 @@ jobs:
         run: |
           set -euo pipefail
           python3 containers/mb03-controller/rotate-operator-trust.py "$IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Render and validate signed-job manifest (no execution)
-        if: inputs.confirm_staging_only == 'DEPLOY-SIGNED-CONTROLLER-STAGING'
-        env:
-          IMAGE: ${{ steps.image.outputs.pinned }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          template=infra/mb03/job.signed-mission.review-only.yaml
-          manifest="$RUNNER_TEMP/mb03-signed-job.yaml"
-          sed "s#REPLACE_WITH_EXACT_APPROVED_EXECUTION_CONTROLLER_DIGEST#$IMAGE#g" "$template" > "$manifest"
-          ! grep -Fq REPLACE_WITH_EXACT_APPROVED_EXECUTION_CONTROLLER_DIGEST "$manifest"
-          grep -Fqx "          - image: $IMAGE" "$manifest"
-          grep -Fq 'command:' "$manifest"
-          grep -Fq -- '- /usr/local/bin/mb03-stage-secrets' "$manifest"
-          grep -Fq -- '- ./node_modules/.bin/tsx' "$manifest"
-          grep -Fq -- '- pbos/tools/mb03-protected-playbook-codex.ts' "$manifest"
-          grep -Fq 'value: "true"' "$manifest"
-          grep -Fq 'bucketName: pbos-genesis-staging-mb03-execution-state' "$manifest"
-          grep -Fq 'mountPath: /var/lib/pbos-evidence' "$manifest"
-          grep -Fq 'only-dir=synthetic/evidence' "$manifest"
-          grep -Fq 'bucketName: pbos-genesis-staging-mb03-observation-state' "$manifest"
-          grep -Fq 'readOnly: true' "$manifest"
-          grep -Fq 'serviceAccountName: pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com' "$manifest"
-          env_names="$(awk '/^[[:space:]]+env:/{inside=1; next} inside && /^[[:space:]]+volumeMounts:/{inside=0} inside && /^[[:space:]]+- name:/{print}' "$manifest")"
-          test "$(printf "%s\n" "$env_names" | grep -c -- '- name:')" = "$(printf "%s\n" "$env_names" | sort -u | grep -c -- '- name:')"
-          grep -Fq 'name: PBOS_PROVIDER_SIGNING_KEY_FILE' "$manifest"
-          grep -Fq 'value: b2c2259d67f30ca068f32cd1889542991f294e42' "$manifest"
-          cp "$manifest" "$RUNNER_TEMP/mb03-signed-job-reviewed.yaml"
-          echo "- Manifest rendered and validated; no Cloud Run execution" >> "$GITHUB_STEP_SUMMARY"
-      - name: Replace signed controller job after protected approval
-        if: inputs.confirm_staging_only == 'DEPLOY-SIGNED-CONTROLLER-STAGING'
-        shell: bash
-        run: |
-          set -euo pipefail
-          project=pbos-genesis-staging
-          region=us-west1
-          manifest="$RUNNER_TEMP/mb03-signed-job-reviewed.yaml"
-          gcloud run jobs replace "$manifest" --project="$project" --region="$region"
-          gcloud run jobs describe pbos-mb03-playbook-codex --project="$project" --region="$region" --format=json > "$RUNNER_TEMP/job.json"
-          node --input-type=module - "$RUNNER_TEMP/job.json" "${{ steps.image.outputs.pinned }}" <<'NODE'
-          import fs from 'node:fs';
-          const [file, expectedImage] = process.argv.slice(2);
-          const job = JSON.parse(fs.readFileSync(file, 'utf8'));
-          const spec = job.spec?.template?.spec?.template?.spec;
-          const container = spec?.containers?.[0];
-          if (!spec || !container || container.image !== expectedImage) throw new Error('signed job image read-back mismatch');
-          if (spec.serviceAccountName !== 'pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com') throw new Error('runtime identity mismatch');
-          if (job.status?.observedGeneration !== job.metadata?.generation) throw new Error('job generation is not observed');
-          if (container.env?.some((entry) => entry.name === 'PBOS_MISSION_EXECUTION_APPROVED' && entry.value !== 'true')) throw new Error('mission approval binding mismatch');
-          console.log(JSON.stringify({status:'SIGNED_CONTROLLER_DEPLOYED_READBACK_VERIFIED',generation:job.metadata.generation,image:container.image,missionExecutionAuthorized:true}));
-          NODE
-          echo "- Signed controller job replaced and read back; no mission executed" >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload reviewed manifest evidence
-        if: inputs.confirm_staging_only == 'DEPLOY-SIGNED-CONTROLLER-STAGING'
-        uses: actions/upload-artifact@v4
-        with:
-          name: mb03-signed-controller-manifest-${{ github.sha }}
-          path: ${{ runner.temp }}/mb03-signed-job-reviewed.yaml
-          retention-days: 30
