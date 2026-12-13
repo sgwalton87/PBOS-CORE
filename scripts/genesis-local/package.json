@@ -1,0 +1,6 @@
+{
+  "name": "genesis-local-inference",
+  "private": true,
+  "type": "module",
+  "dependencies": {"node-llama-cpp": "3.22.4"}
+}
