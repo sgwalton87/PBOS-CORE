@@ -68,7 +68,7 @@ function signed(
 }
 
 function fixture(enableOffline = true, loseClaimAck = false) {
-    // ONLY the test substitutes the disabled authority guard.
+    // This legacy sequencing fixture substitutes the controller scope. The integrated test uses the real guard.
     // The journal uses a process-local HTTP transport.
     if (enableOffline) {
         vi.spyOn(

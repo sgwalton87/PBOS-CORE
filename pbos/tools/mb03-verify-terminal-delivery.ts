@@ -63,6 +63,19 @@ type ForwardWorkerEvidence = Omit<WorkerEvidence, "successor"> & {
     successor: SignedForwardContinuationApproval;
 };
 
+/** Independently verify the archived worker link on the exact Platform draft. */
+export function verifyForwardDraftProvenance(pr: {
+    user: {id:number; type:string; login:string}; head:{repo:{id:number}}; base:{repo:{id:number}}; body:string;
+}, digest: string) {
+    assert.match(digest, /^(?!0{64})[0-9a-f]{64}$/);
+    assert.equal(pr.user.type, "Bot");
+    assert.equal(pr.user.id, 362845364);
+    assert.equal(pr.user.login, "pbos-mb03-staging-writer[bot]");
+    assert.equal(pr.head.repo.id, 1273877600);
+    assert.equal(pr.base.repo.id, 1273877600);
+    assert.equal(pr.body, "Forward candidate evidence: " + digest);
+}
+
 export function verifySuccessorWorkerEvidence(worker: WorkerEvidence, nonce: string, operatorPem: string,
     trust: {providerId: string; authorityId: string; publicKey: KeyObject; isolationProfile: string},
     mission: RemoteWorkerBinding["mission"], start: number, end: number, expectedDigest = policyDigest) {
@@ -804,6 +817,7 @@ async function verifyDelivery([execution, receiptSha, image, ci, ...extra]: stri
         assert.deepEqual(prs.map((pr: {number: number}) => pr.number), [draft.number]);
         const [pr] = prs;
         assert.equal(pr.user.login, "pbos-mb03-staging-writer[bot]");
+        if (forward) verifyForwardDraftProvenance(pr, result.workerEvidenceSha256);
         assert.equal(pr.head.ref, d.branch);
         assert.equal(pr.head.sha, draft.headSha);
         assert.equal(pr.head.repo.full_name, d.repository);

@@ -6,15 +6,18 @@ if [ "$(id -u)" -ne 0 ]; then
   echo 'MB03_SECRET_STAGE:wrong-uid' >&2
   exit 2
 fi
-# The image wrapper must honor the same forward authorization stop before
-# staging even a single secret. Run the guard without root privileges; after
-# a separately reviewed authorization change the normal handoff still applies.
+# Pass only the pinned public key to the unprivileged preflight. Reject an
+# invalid envelope before installing any credential or creating its directory.
 if [ "$#" -ge 3 ] && [ "$1" = "./node_modules/.bin/tsx" ] &&
    [ "$2" = "pbos/tools/mb03-protected-playbook-codex.ts" ] &&
    [ "$3" = "--forward-continuation" ]; then
-  if ! gosu node ./node_modules/.bin/tsx --eval \
-      'require("./pbos/production-runtime/mission-forward-claim.ts").assertForwardExecutionAuthorized()' \
-      >/dev/null 2>&1; then
+  public=/var/run/secrets/mb03/operator/public.pem
+  if [ "$#" -ne 3 ] || [ ! -f "$public" ] || [ -L "$public" ] ||
+     [ "$(readlink -f "$public")" != /run/secrets/mb03/operator/public.pem ] ||
+     [ "$(wc -c < "$public")" -gt 16384 ] ||
+     ! gosu node ./node_modules/.bin/tsx --eval \
+      'require("./pbos/tools/mb03-protected-playbook-codex.ts").preflightProtectedForward(process.env, () => require("node:fs").readFileSync(0,"utf8"))' \
+      < "$public" >/dev/null 2>&1; then
     echo 'MB03_SECRET_STAGE:forward-execution-not-authorized' >&2
     exit 2
   fi

@@ -29,7 +29,7 @@ const keys=()=>generateKeyPairSync('ed25519');
 const reviewer=keys(),validator=keys(),operator=keys(),provider=keys();
 const root=(pair,owner)=>({owner,publicKey:Buffer.from(pair.publicKey.export({format:'jwk'}).x,'base64url').toString('hex'),validFrom:iso(-30000),validUntil:iso(1200000)});
 assert.deepEqual(roots.keys,{});
-roots.keys={reviewer:root(reviewer,'github:359396399'),validator:root(validator,'fixture')};
+roots.keys={reviewer:root(reviewer,'github:359396399'),validator:root(validator,'github:368415379')};
 Object.assign(process.env,{CLOUD_RUN_JOB:job,CLOUD_RUN_EXECUTION:execution,PBOS_REHEARSAL_STORAGE_ID:attempt});
 const operatorPublicPem=operator.publicKey.export({type:'spki',format:'pem'});
 const policy={schema:'mb03.a1.publisher-policy.v1',attempt,publisherPrincipal,writerPrincipal,databaseRole:'mb03_a1_publisher',

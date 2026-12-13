@@ -12,12 +12,11 @@ import { readRuntime, staticRuntimePins, verifyJob, type Runtime } from "./cloud
 import { privateDb } from "./host-db";
 import { attempt, resource } from "./observer";
 import { assertActivation } from "./activation-projection";
+import { a1GateText, a1ExecutiveText, readDecision, owner, reviewer } from "../../../pbos/production-runtime/mission001-a1-decisions";
 const credentialNames = ["mb03-rehearsal-writer-grant", "mb03-rehearsal-vercel-token"]
     .map(name => "projects/pbos-genesis-staging/secrets/" + name);
 
-const repo = "sgwalton87/PBOS-CORE";
-const owner = 294628948;
-const reviewer = 359396399;
+export { readDecision };
 const mission = "MB03-MISSION-001";
 const writer = 365019426;
 const role = "mb03_a1_issuer";
@@ -111,26 +110,9 @@ export function readCustodyManifest(bytes: Buffer, publicPem: string) {
     check(ed25519PublicPemFingerprint(publicPem) === custody, "CUSTODIAN");
     return readManifest(bytes,custody);
 }
-export const gateText = (sha: string) => `I accept Gate A for MB03-MISSION-001 attempt ${attempt} under Amendment A1 at containment boundary SHA-256 ${sha}. This verifies containment only.`;
+export const gateText = (sha: string) => a1GateText(attempt, sha);
 export const executiveText = (manifest: string, signature: string) =>
-    `I authorize one staging dispatch of MB03-MISSION-001 attempt ${attempt} at signed manifest SHA-256 ${manifest}, custodian signature SHA-256 ${signature}. Zero retries.`;
-
-type Decision = {id?:number;html_url?:string;issue_url?:string;user?:{id?:number;type?:string};body?:string;created_at?:string;updated_at?:string};
-export async function readDecision(id: number, issue: number, actor: number, body: string, deadline: number,
-    token: string, request: typeof fetch = fetch): Promise<number> {
-    check(positive(id) && token && !/\s/.test(token), "DECISION_BINDING");
-    const result = await request("https://api.github.com/repos/" + repo + "/issues/comments/" + id,{method:"GET",
-        headers:{Authorization:"Bearer " + token,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"},
-        redirect:"error",cache:"no-store",signal:AbortSignal.timeout(timeLeft(deadline))});
-    if (result.status !== 200) { await result.body?.cancel(); throw Error("A1_ISSUER_DECISION_UNAVAILABLE"); }
-    const record = await boundedJson(result,32768) as Decision;
-    const created = Date.parse(record?.created_at ?? "");
-    check(record?.id === id && record.html_url === `https://github.com/${repo}/issues/${issue}#issuecomment-${id}` &&
-        record.issue_url === `https://api.github.com/repos/${repo}/issues/${issue}` &&
-        record.user?.id === actor && record.user.type === "User" && record.body === body &&
-        Number.isFinite(created) && created <= Date.now() && record.created_at === record.updated_at, "DECISION");
-    return created;
-}
+    a1ExecutiveText(attempt, manifest, signature);
 
 const issuerPrincipal="pbos-mb03-a1-issuer@pbos-genesis-staging.iam.gserviceaccount.com";
 
@@ -246,6 +228,24 @@ export async function issue(db: NeonLeaseSql, bytes: Buffer, packageBytes: Buffe
 /** Only an independently provisioned host has a login with the narrow INSERT capability. */
 async function main() {
     const [mode,manifestFile,publicFile,packageFile,comment,...extra] = process.argv.slice(2);
+    if (mode === "platform-target") {
+        check(process.argv.length === 3, "ARGUMENTS");
+        const token = process.env.PBOS_A1_GITHUB_READ_TOKEN;
+        check(token && !/\s/.test(token), "READ_TOKEN");
+        const {verifyForwardTarget} = await import("../../../pbos/production-runtime/forward-host-observation.js");
+        const deadline = Date.now() + 30_000;
+        const target = await verifyForwardTarget(async url => {
+            check(url.startsWith("https://api.github.com/repos/sgwalton87/playbook-platform/") ||
+                url === "https://api.github.com/repos/sgwalton87/playbook-platform", "PLATFORM_URL");
+            const result = await fetch(url, {method:"GET", redirect:"error", cache:"no-store",
+                headers:{Authorization:"Bearer " + token, Accept:"application/vnd.github+json"},
+                signal:AbortSignal.timeout(timeLeft(deadline))});
+            if (result.status !== 200) { await result.body?.cancel(); throw Error("A1_ISSUER_PLATFORM_READ"); }
+            return await boundedJson(result, 2*1024*1024) as Record<string,unknown>;
+        });
+        console.log(JSON.stringify({target, admissionIssued:false, missionExecutionAuthorized:false}));
+        return;
+    }
     check(["boundary","preview","owner-text","issue"].includes(mode) && manifestFile && extra.length === 0, "ARGUMENTS");
     const bytes = readFileSync(manifestFile);
     if (mode === "boundary") {

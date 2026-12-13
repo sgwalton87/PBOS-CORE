@@ -96,7 +96,12 @@ export interface SignedTerminalSuccessorApproval {
 export interface SignedForwardContinuationApproval {
   readonly payload: Omit<SignedHostedMissionApproval["payload"], "schema"> & {
     readonly schema: "pbos.hosted-forward-continuation.v1";
+    // Earlier offline decision fixtures remain readable. Protected entry requires both.
+    readonly a1BoundarySha256?: string;
+    readonly a1ManifestSha256?: string;
   };
+  readonly gateAComment?: number;
+  readonly ownerComment?: number;
   readonly signatureBase64: string;
 }
 
@@ -150,7 +155,16 @@ export function verifyTerminalSuccessorApproval(approval: SignedTerminalSuccesso
 export function hostedApprovalSigningBytes(p: HostedApproval["payload"]): Buffer {
   const fields = [p.schema, p.missionId, p.repository, p.commit,
     p.operatorId, p.scopeDigest, p.issuedAt, p.expiresAt, p.nonce];
-  if ("a1ManifestSha256" in p) {
+  if (p.schema === "pbos.hosted-forward-continuation.v1" &&
+      ("a1BoundarySha256" in p || "a1ManifestSha256" in p)) {
+    const digest = /^(?!0{64})[a-f0-9]{64}$/;
+    if (p.nonce === "1de355a4-a25a-44bd-8086-ba546b5613b0" ||
+        typeof p.a1BoundarySha256 !== "string" || !digest.test(p.a1BoundarySha256) ||
+        typeof p.a1ManifestSha256 !== "string" || !digest.test(p.a1ManifestSha256) ||
+        p.a1BoundarySha256 === p.a1ManifestSha256) throw Error("Invalid A1 forward binding.");
+    fields.push("pbos.mb03.a1.gate-boundary.v1", p.a1BoundarySha256,
+      "pbos.mb03.a1.manifest.v1", p.a1ManifestSha256);
+  } else if ("a1ManifestSha256" in p) {
     if (p.schema !== "pbos.hosted-disposable-rehearsal.v1" || p.nonce !== "1de355a4-a25a-44bd-8086-ba546b5613b0" ||
         typeof p.a1ManifestSha256 !== "string" || !/^(?!0{64})[a-f0-9]{64}$/.test(p.a1ManifestSha256))
       throw Error("Invalid A1 rehearsal manifest binding.");

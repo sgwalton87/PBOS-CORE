@@ -9,7 +9,7 @@ import candidate from "../infra/mb03/mission-001-forward-candidate.json";
 import fixturePins from "../pbos/production-runtime/rehearsal-fixture.json";
 import ciPolicies from "./fixtures/mission-forward-ci-policies.json";
 import { evidenceDigest, evidenceJson } from "../pbos/master-builder/remote-attestation";
-import { deriveForwardHostDeployment, deriveForwardPredecessorHistory, observeForwardHost, observeForwardImagePublication,
+import { verifyForwardTarget, deriveForwardHostDeployment, deriveForwardPredecessorHistory, observeForwardHost, observeForwardImagePublication,
     readForwardImageArtifact, readForwardImagePublication, resolveForwardControllerExecutionImage, verifyForwardHostParity } from "../pbos/production-runtime/forward-host-observation";
 import { constructForwardDeploymentDecision } from "../pbos/production-runtime/mission-forward-decision";
 import { verifyForwardImagePublicationCli } from "../pbos/tools/mb03-verify-forward-image-publication";
@@ -115,7 +115,12 @@ function sourceResponses(): Record<string, Json> {
         content("sgwalton87/PBOS-CORE", path, coreCommit, readFileSync(path));
     content(candidate.repository, ".github/workflows/ci.yml", candidate.publication.candidatePublicationBase, Buffer.from(ciPolicies.mission.content));
     content(fixturePins.repository, ".github/workflows/verify-disposable-edit.yml", fixturePins.baseSha, Buffer.from(ciPolicies.rehearsal.content));
-    responses[`repos/${candidate.repository}`] = {id: 1273877600};
+    responses[`repos/${candidate.repository}`] = {id: 1273877600, full_name: candidate.repository,
+        default_branch: "main", disabled: false, archived: false, has_pull_requests: true};
+    const base = candidate.publication.candidatePublicationBase;
+    responses[`repos/${candidate.repository}/git/commits/${base}`] = {sha: base, tree: {sha: "b37fa029ff4d8779b3d1adc508935e8cf0dbf53d"}};
+    for (const revision of [candidate.originalSource, base]) content(candidate.repository, candidate.publication.path,
+        revision, readFileSync("pbos/production-runtime/tests/fixtures/mission-001-reviewed-input.md"));
     responses[`repos/${fixturePins.repository}`] = {id: fixturePins.repositoryId, private: true};
     for (const [repo, ref, sha, id, path] of [[candidate.repository, "main", candidate.publication.candidatePublicationBase, 327448423, ".github/workflows/ci.yml"],
         [fixturePins.repository, fixturePins.baseRef, fixturePins.baseSha, 439358392, ".github/workflows/verify-disposable-edit.yml"]]) {
@@ -487,5 +492,23 @@ describe("authenticated forward host observation", () => {
         expect(() => readForwardImageArtifact(zip(`image: ${image}\n`, "../outside.yaml"))).toThrow("FORWARD_IMAGE_ARTIFACT_NAME");
         expect(() => readForwardImageArtifact(zip(`image: ${image}\nimage: ${image}\n`))).toThrow("FORWARD_IMAGE_ARTIFACT_IMAGE");
         expect(() => readForwardImageArtifact(Buffer.alloc(1024 * 1024 + 1))).toThrow("FORWARD_IMAGE_ARTIFACT_SIZE");
+    });
+});
+
+describe("read-only Platform target before signing", () => {
+    it.each(["source", "base", "tree", "repository", "workflow"])("rejects %s drift", async field => {
+        const data = sourceResponses();
+        const root = "repos/" + candidate.repository;
+        const {path, candidatePublicationBase: base} = candidate.publication;
+        if (field === "tree") data[root + "/git/commits/" + base].tree.sha = "c".repeat(40);
+        else if (field === "repository") data[root].id = fixturePins.repositoryId;
+        else if (field === "workflow") data[root + "/actions/workflows/327448423"].state = "disabled_manually";
+        else {
+            const file = data[root + "/contents/" + path + "?ref=" + (field === "source" ? candidate.originalSource : base)];
+            file.content = Buffer.from("drift").toString("base64");
+            file.sha = createHash("sha1").update("blob 5\0drift").digest("hex");
+        }
+        await expect(verifyForwardTarget(async url => data[url.slice("https://api.github.com/".length)]))
+            .rejects.toThrow(/FORWARD_(BASE_TREE|MISSION_REPOSITORY|CI_WORKFLOW|PREIMAGE_DRIFT)/);
     });
 });

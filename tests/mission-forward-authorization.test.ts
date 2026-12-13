@@ -109,7 +109,7 @@ describe("external decision authorization primitives", () => {
             .toThrow();
     });
 
-    it("keeps live execution disabled", () => {
+    it("denies execution without a verified controller scope", () => {
         expect(() => assertForwardExecutionAuthorized())
             .toThrow("FORWARD_EXECUTION_NOT_AUTHORIZED");
     });

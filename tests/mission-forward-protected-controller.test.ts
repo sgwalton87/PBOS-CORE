@@ -4,11 +4,15 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import candidate from "../infra/mb03/mission-001-forward-candidate.json";
+import { forwardDecisions, verifyForwardDecisions } from "../pbos/production-runtime/mission001-a1-decisions";
+import trust from "../pbos/master-builder/mb03-storage-trust.json";
 import * as claims from "../pbos/production-runtime/mission-forward-claim";
 import * as coordinator from "../pbos/production-runtime/hosted-forward-continuation";
 import { constructForwardDeploymentDecision } from "../pbos/production-runtime/mission-forward-decision";
 import { hostedApprovalSigningBytes } from "../pbos/production-runtime/hosted-signed-mission-approval";
-import { assertProtectedForwardDurableLineage, dispatchProtectedForwardContinuation, readProtectedForwardInputs, runProtectedMb03PlaybookCodex }
+import { evidenceDigest, evidenceJson } from "../pbos/master-builder/remote-attestation";
+import { recoveryKeyFingerprint } from "../pbos/tools/mb03-sign-mission";
+import { preflightProtectedForward, assertProtectedForwardDurableLineage, dispatchProtectedForwardContinuation, readProtectedForwardInputs, runProtectedMb03PlaybookCodex }
     from "../pbos/tools/mb03-protected-playbook-codex";
 
 const directories: string[] = [];
@@ -17,7 +21,35 @@ afterEach(() => {
     for (const directory of directories.splice(0)) rmSync(directory, {recursive: true, force: true});
 });
 
-function fixture() {
+function receiptFixture() {
+    const hash = (v: unknown) => evidenceDigest(evidenceJson(v));
+    const mission = {isolationPolicy: candidate.missionIsolationProfile};
+    const rehearsal = {isolationPolicy: "b".repeat(64)};
+    const isolationPolicy = {mission: mission.isolationPolicy, rehearsal: rehearsal.isolationPolicy};
+    const execution = "pbos-mb03-playbook-rehearsal-fixture";
+    return {reviewComment: 123, receipt: {
+        schema: "pbos.mb03.disposable-rehearsal.forward.v2", status: "PASS", missionId: candidate.missionId,
+        execution, verifiedAt: new Date(Date.now()-5000).toISOString(), expiresAt: new Date(Date.now()+60000).toISOString(),
+        missionContract: mission, observedContract: rehearsal,
+        forwardParity: {reviewComment: 456, record: {schema: "pbos.mb03.scope-aware-parity.v1",
+            missionExecutionAuthorized: false, missionContractSha256: hash(mission), rehearsalContractSha256: hash(rehearsal),
+            isolationProfiles: isolationPolicy, differences: {isolationPolicy}}},
+        workerShutdownProof: {archive: {value: {provision: {payload: {isolationProfile: rehearsal.isolationPolicy}}}}},
+        checks: Object.fromEntries(["workerEdit", "brokerStream", "exactDiff", "draftPublication", "exactHeadCI",
+            "workerShutdown", "credentialRetirement", "independentExecutionReceipt"].map(name =>
+                [name, {execution, evidenceSha256: "c".repeat(64)}]))
+    }};
+}
+
+function trustedFixture(validatorOwner = "github:368415379") {
+    const entry = (owner: string, char: string) => ({owner, publicKey: char.repeat(64),
+        validFrom: new Date(Date.now()-60_000).toISOString(), validUntil: new Date(Date.now()+60_000).toISOString()});
+    vi.spyOn(trust, "keys", "get").mockReturnValue({
+        reviewer:entry("github:359396399","a"), validator:entry(validatorOwner,"b")
+    });
+}
+
+function fixture(packet?: ReturnType<typeof receiptFixture>, legacy = false) {
     const directory = realpathSync(mkdtempSync(join(tmpdir(), "mb03-forward-controller-")));
     directories.push(directory);
     const keys = generateKeyPairSync("ed25519");
@@ -28,19 +60,24 @@ function fixture() {
         controllerEntrypoint: "b".repeat(64), jobGeneration: "50", jobSpecSha256: "c".repeat(64)};
     const observed = {coreCommit: "d".repeat(40), deployment, observedDeployment: structuredClone(deployment),
         executionCount: candidate.baselineCount, latestExecution: candidate.latestExecution, nonce,
-        rehearsalReceiptSha256: "e".repeat(64), rehearsalReviewComment: 123};
+        rehearsalReceiptSha256: packet ? evidenceDigest(evidenceJson(packet.receipt)) : "e".repeat(64), rehearsalReviewComment: 123};
     const supplied = constructForwardDeploymentDecision(observed);
     const payload = {schema: "pbos.hosted-forward-continuation.v1" as const, missionId: candidate.missionId,
         repository: candidate.repository, commit: candidate.originalSource, operatorId: "viveca-walton",
         scopeDigest: supplied.decisionSha256, issuedAt: new Date(Date.now() - 1000).toISOString(),
         expiresAt: new Date(Date.now() + 120_000).toISOString(), nonce};
-    const approval = {payload, signatureBase64: sign(null, hostedApprovalSigningBytes(payload), keys.privateKey).toString("base64")};
+    const bound = legacy ? payload : {...payload,a1BoundarySha256:"1".repeat(64),a1ManifestSha256:"2".repeat(64)};
+    const approval = {payload:bound, gateAComment:101, ownerComment:202, signatureBase64: sign(null, hostedApprovalSigningBytes(bound), keys.privateKey).toString("base64")};
     const decisionFile = join(directory, "decision.json"), rehearsalFile = join(directory, "rehearsal.json");
     writeFileSync(decisionFile, JSON.stringify(supplied), {mode: 0o600});
     // Input parsing is separate from provider authentication. The real observer
     // must reject this intentionally incomplete packet before any dispatch.
-    writeFileSync(rehearsalFile, JSON.stringify({unverifiedFixture: true}), {mode: 0o600});
-    const env = {PBOS_RECOVERY_APPROVAL_JSON: JSON.stringify(approval), PBOS_SUCCESSOR_OWNER_NONCE: nonce,
+    writeFileSync(rehearsalFile, JSON.stringify(packet ?? {unverifiedFixture: true}), {mode: 0o600});
+    const env = {CLOUD_RUN_JOB: "pbos-mb03-playbook-codex", CLOUD_RUN_EXECUTION: "pbos-mb03-playbook-codex-fixture",
+        PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT: "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com",
+        CLOUD_RUN_TASK_COUNT: "1", CLOUD_RUN_TASK_ATTEMPT: "0", CLOUD_RUN_TASK_INDEX: "0",
+        PBOS_APPROVAL_PUBLIC_KEY_SHA256: recoveryKeyFingerprint, PBOS_APPROVAL_PUBLIC_KEY_FILE: "/var/lib/pbos-private/operator-public.pem",
+        PBOS_MISSION_EXECUTION_APPROVED: "true", PBOS_RECOVERY_APPROVAL_JSON: JSON.stringify(approval), PBOS_SUCCESSOR_OWNER_NONCE: nonce,
         PBOS_FORWARD_DECISION_FILE: decisionFile, PBOS_FORWARD_REHEARSAL_FILE: rehearsalFile,
         PBOS_FORWARD_IMAGE_BUILD_RUN_ID: "123", PBOS_FORWARD_GITHUB_READ_TOKEN: "fixture-read-token"};
     vi.spyOn(claims, "assertForwardCustodianKey").mockImplementation(() => {});
@@ -48,7 +85,7 @@ function fixture() {
 }
 
 describe("protected forward controller boundary", () => {
-    it("retains the live stop before reading any environment or credential", async () => {
+    it("rejects a missing mission approval before reading credentials", async () => {
         const env = new Proxy({}, {get() {throw Error("Environment accessed before authority");}});
         await expect(runProtectedMb03PlaybookCodex(env, "forward-continuation"))
             .rejects.toThrow("FORWARD_EXECUTION_NOT_AUTHORIZED");
@@ -91,18 +128,114 @@ describe("protected forward controller boundary", () => {
     ])("rejects missing historical nonce consumption or an existing checkpoint", async (...rows) => {
         const query = vi.fn().mockResolvedValue({rows});
         await expect(assertProtectedForwardDurableLineage({query})).rejects.toThrow("FORWARD_NEON_LINEAGE");
-        expect(query.mock.calls[0][0]).toContain("count(nonce)");
+        expect(query.mock.calls[0][0]).toContain("count(DISTINCT nonce)");
         expect(query.mock.calls[0][1][1]).toBe(candidate.missionId);
     });
 
-    it("accepts only the two known consumed parents and an empty checkpoint slot", async () => {
+    it("checks all three spent parents including gj87g and an empty checkpoint slot", async () => {
         const query = vi.fn().mockResolvedValue({rows: [{consumed: true, clear: true}]});
         await expect(assertProtectedForwardDurableLineage({query})).resolves.toBeUndefined();
+        expect(query.mock.calls[0][1]).toContain(candidate.spentNonce);
+        expect(query.mock.calls[0][0]).toMatch(/count\(DISTINCT nonce\).*?= 3 AS consumed/is);
+    });
+
+    it("refuses an unrelated validator even when the key owners differ", () => {
+        const f = fixture(receiptFixture());
+        trustedFixture("github:294628948");
+        expect(() => preflightProtectedForward(f.env, () => f.key)).toThrow("STORAGE_HANDOFF_VALIDATOR_OWNER");
+    });
+
+    it("requires signed packet and exact receipt on the non-retry controller before staging", () => {
+        const packet = receiptFixture(), f = fixture(packet);
+        trustedFixture();
+        const read = () => f.key;
+        expect(preflightProtectedForward(f.env, read).nonce).toBe(f.nonce);
+        for (const overrides of [{PBOS_MISSION_EXECUTION_APPROVED: "false"}, {CLOUD_RUN_TASK_ATTEMPT: "1"},
+            {CLOUD_RUN_TASK_INDEX: "1"}, {CLOUD_RUN_TASK_COUNT: "2"}, {CLOUD_RUN_EXECUTION: candidate.latestExecution},
+            {PBOS_REHEARSAL_STORAGE_ID: f.nonce}, {PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT: "wrong"}])
+            expect(() => preflightProtectedForward({...f.env, ...overrides}, read)).toThrow();
+        for (const change of [{reviewComment: 222}, {receipt: {...packet.receipt, status: "FAIL"}},
+            {receipt: {...packet.receipt, execution: "different"}}, {receipt: {...packet.receipt, extra: true}},
+            {receipt: {...packet.receipt, expiresAt: new Date(0).toISOString()}}]) {
+            writeFileSync(f.env.PBOS_FORWARD_REHEARSAL_FILE, JSON.stringify({...packet, ...change}));
+            expect(() => preflightProtectedForward(f.env, read)).toThrow();
+        }
+        expect(() => claims.assertForwardExecutionAuthorized(f.nonce, f.supplied.decisionSha256)).toThrow();
+    });
+
+    it("rejects legacy, untrusted and tampered A1 bindings before staging", () => {
+        const legacy = fixture(receiptFixture(), true);
+        expect(() => preflightProtectedForward(legacy.env, () => legacy.key)).toThrow("A1_ISSUER_FORWARD_DECISIONS");
+        const f = fixture(receiptFixture());
+        vi.spyOn(trust, "keys", "get").mockReturnValue({});
+        expect(() => preflightProtectedForward(f.env, () => f.key)).toThrow("STORAGE_HANDOFF_TRUST");
+        for (const field of ["a1ManifestSha256", "a1BoundarySha256"]) {
+            const altered = {...f.approval, payload: {...f.approval.payload,[field]:"3".repeat(64)}};
+            const env = {...f.env, PBOS_RECOVERY_APPROVAL_JSON:JSON.stringify(altered)};
+            expect(() => preflightProtectedForward(env, () => f.key)).toThrow("FORWARD_CONTROLLER_AUTHORITY");
+        }
+    });
+
+    it.each(["match","wrong reviewer","wrong issue","engineering only","edited","old executive","wrong signature","wrong boundary"])(
+        "checks independent A1 decisions through the issuer reader (%s)",async scenario=>{
+            const f = fixture(receiptFixture());
+            const {gate,executive}=forwardDecisions(f.approval);
+            const request:typeof fetch = async (url, init) => {
+                expect(init?.method).toBe("GET");
+                const id=Number(String(url).split("/").pop());
+                const isGate=id===101;
+                const issue=isGate && scenario!=="wrong issue"?95:324;
+                const created=new Date(Date.now()-(isGate?8000:scenario==="old executive"?5000:0)).toISOString();
+                const repo="sgwalton87/PBOS-CORE";
+                return Response.json({id,user:{type:"User",id:isGate && scenario!=="wrong reviewer"?359396399:294628948},
+                    created_at:created,updated_at:scenario==="edited"?"edited":created,
+                    issue_url:"https://api.github.com/repos/"+repo+"/issues/"+issue,
+                    html_url:"https://github.com/"+repo+"/issues/"+issue+"#issuecomment-"+id,
+                    body:isGate ? scenario==="engineering only"?"I accept the amended engineering scope":
+                        scenario==="wrong boundary"?gate.replace("1".repeat(64),"b".repeat(64)):gate :
+                        scenario==="wrong signature"?executive+" changed":executive});
+            };
+            const result=verifyForwardDecisions(f.approval,"fixture",request);
+            if (scenario==="match") await expect(result).resolves.toBeUndefined();
+            else await expect(result).rejects.toThrow("A1_ISSUER");
+        });
+
+    it("limits authority to the verified nonce, decision, execution and lifetime, including detached work", async () => {
+        const f = fixture(), name = f.env.CLOUD_RUN_EXECUTION, digest = f.supplied.decisionSha256;
+        const observed = claims.expectedForwardObservation(f.observed.deployment);
+        const input = {composition: {adapters: {admission: {trustedPublicKeyPem: f.key}}}, approval: f.approval,
+            ownerNonce: f.nonce, supplied: f.supplied, executionName: name,
+            observe: async () => ({inputs: f.observed, observation: observed})
+        } as unknown as Parameters<typeof dispatchProtectedForwardContinuation>[0];
+        const check = () => claims.assertForwardExecutionAuthorized(f.nonce, digest, name);
+        let release!: () => void;
+        const barrier = new Promise<void>(resolve => {release = resolve;});
+        let detached!: Promise<void>;
+        const execute = vi.spyOn(coordinator, "executeForwardCandidate").mockImplementation(async () => {
+            check();
+            expect(() => claims.assertForwardExecutionAuthorized("other", digest, name)).toThrow();
+            expect(() => claims.assertForwardExecutionAuthorized(f.nonce, "other", name)).toThrow();
+            expect(() => claims.assertForwardExecutionAuthorized(f.nonce, digest, "other")).toThrow();
+            expect(() => claims.assertForwardExecutionAuthorized()).toThrow();
+            detached = barrier.then(check);
+            const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(f.approval.payload.expiresAt));
+            try { expect(check).toThrow("FORWARD_EXECUTION_NOT_AUTHORIZED"); } finally { clock.mockRestore(); }
+            return {} as never;
+        });
+        await dispatchProtectedForwardContinuation(input);
+        expect(check).toThrow();
+        release();
+        await expect(detached).rejects.toThrow("FORWARD_EXECUTION_NOT_AUTHORIZED");
+        await expect(dispatchProtectedForwardContinuation({...input, executionName: candidate.latestExecution})).rejects.toThrow();
+        await expect(dispatchProtectedForwardContinuation({...input, ownerNonce: "other"})).rejects.toThrow();
+        await expect(dispatchProtectedForwardContinuation({...input, observe: async () => ({
+            inputs: f.observed, observation: {...observed, executionCount: 0}
+        })})).rejects.toThrow("FORWARD_EXECUTION_OBSERVATION");
+        expect(execute).toHaveBeenCalledOnce();
     });
 
     it("authenticates a fresh observation each time the coordinator asks", async () => {
         const f = fixture();
-        vi.spyOn(claims, "assertForwardExecutionAuthorized").mockImplementation(() => {});
         const execute = vi.spyOn(coordinator, "executeForwardCandidate").mockResolvedValue({} as never);
         const observe = vi.fn(async () => ({inputs: structuredClone(f.observed), observation: claims.expectedForwardObservation(f.observed.deployment)}));
         const input = {composition: {adapters: {admission: {trustedPublicKeyPem: f.key}}}, approval: f.approval,
@@ -119,12 +252,11 @@ describe("protected forward controller boundary", () => {
 
     it("does not call the coordinator when independent observations disagree", async () => {
         const f = fixture();
-        vi.spyOn(claims, "assertForwardExecutionAuthorized").mockImplementation(() => {});
         const execute = vi.spyOn(coordinator, "executeForwardCandidate").mockResolvedValue({} as never);
         f.observed.executionCount++;
         await expect(dispatchProtectedForwardContinuation({
             composition: {adapters: {admission: {trustedPublicKeyPem: f.key}}}, approval: f.approval,
-            ownerNonce: f.nonce, supplied: f.supplied,
+            ownerNonce: f.nonce, supplied: f.supplied, executionName: "pbos-mb03-playbook-codex-fixture",
             observe: async () => ({inputs: f.observed, observation: {}})
         } as unknown as Parameters<typeof dispatchProtectedForwardContinuation>[0])).rejects.toThrow();
         expect(execute).not.toHaveBeenCalled();

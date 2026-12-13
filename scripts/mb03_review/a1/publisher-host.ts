@@ -3,7 +3,7 @@ import { createPrivateKey, createPublicKey, sign, type KeyObject } from "node:cr
 import { readFileSync } from "node:fs";
 import { setTimeout as pause } from "node:timers/promises";
 import { evidenceDigest, evidenceJson, ed25519PublicPemFingerprint } from "../../../pbos/master-builder/remote-attestation";
-import { requireStorageTrust } from "../../../pbos/master-builder/storage-handoff";
+import { requireA1Trust } from "../../../pbos/master-builder/storage-handoff";
 import registry from "../../../pbos/master-builder/mb03-storage-trust.json";
 import type { NeonLeaseSql } from "../../../pbos/production-runtime/neon-fenced-lease-provider";
 import { privateDb, verifyHostDbRole } from "./host-db";
@@ -61,7 +61,7 @@ export function loadPublisherContext(read: (name: string, limit: number) => Buff
 }
 
 export function verifyValidatorKey(key: KeyObject) {
-    requireStorageTrust();
+    requireA1Trust();
     const validator = (registry.keys as {validator?:{publicKey:string}}).validator;
     const publicX = createPublicKey(key).export({format:"jwk"}).x;
     check(key.asymmetricKeyType === "ed25519" && key.type === "private" && publicX &&

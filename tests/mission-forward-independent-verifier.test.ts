@@ -6,7 +6,7 @@ import {
 } from "../pbos/production-runtime/mission-forward-claim";
 
 import { afterEach, describe, expect, it } from "vitest";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { linkSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -338,13 +338,45 @@ describe("forward delivery input and independent review integration", () => {
             .toThrow("FORWARD_EVIDENCE_FILE_BOUNDARY");
     });
 
-    it("rejects a FIFO without waiting for a writer", () => {
+    it("rejects a FIFO without waiting for a writer", async () => {
         const f = files(), fifo = join(f.directory, "receipt.fifo");
         execFileSync("mkfifo", [fifo]);
-        const code = "try { require('./pbos/tools/mb03-verify-terminal-delivery.ts').readForwardDeliveryInputs(process.argv[1], {PBOS_FORWARD_REHEARSAL_FILE:process.argv[2]}); process.exit(1); } catch (error) { if (!String(error).includes('FORWARD_EVIDENCE_FILE_BOUNDARY')) throw error; }";
-        expect(() => execFileSync(process.execPath, ["--import", "tsx", "--eval", code, f.decisionFile, fifo],
-            {cwd: join(__dirname, ".."), timeout: 5000, stdio: "pipe"})).not.toThrow();
-    });
+        // Cold tsx imports can take longer than the read deadline. Start the
+        // five-second watchdog only after the child has loaded the real verifier.
+        const code = `
+            const {readForwardDeliveryInputs} = require("./pbos/tools/mb03-verify-terminal-delivery.ts");
+            process.once("message", () => {
+                try {
+                    readForwardDeliveryInputs(process.argv[1], {PBOS_FORWARD_REHEARSAL_FILE:process.argv[2]});
+                    process.exit(1);
+                } catch (error) {
+                    if (!String(error).includes("FORWARD_EVIDENCE_FILE_BOUNDARY")) throw error;
+                    process.exit(0);
+                }
+            });
+            process.send("ready");`;
+        const child = spawn(process.execPath, ["--import", "tsx", "--eval", code, f.decisionFile, fifo],
+            {cwd: join(__dirname, ".."), stdio: ["ignore","ignore","inherit","ipc"]});
+        let timer: NodeJS.Timeout | undefined;
+        try {
+            await new Promise<void>((resolve, reject) => {
+                timer = setTimeout(() => reject(Error("Verifier failed to start")), 30_000);
+                let ready = false;
+                child.once("error", reject);
+                child.once("exit", code => ready && code === 0 ? resolve() : reject(Error("FIFO rejection failed")));
+                child.once("message", message => {
+                    if (message !== "ready") return reject(Error("Unexpected verifier handshake"));
+                    ready = true;
+                    clearTimeout(timer);
+                    timer = setTimeout(() => reject(Error("FIFO read blocked")), 5000);
+                    child.send("read");
+                });
+            });
+        } finally {
+            clearTimeout(timer);
+            if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        }
+    }, 40_000);
 
     function review(kind: "parity" | "rehearsal") {
         const digest = "a".repeat(64);
