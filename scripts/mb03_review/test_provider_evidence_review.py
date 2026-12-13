@@ -32,9 +32,9 @@ def fixture(body=BODY):
                               reason="GRANTED" if allowed else "PERMISSION_DENIED"))
     for i, (target, match, status, outcome) in enumerate(v.MEDIA):
         media.append(dict(protocol="objects.insert/media", fixture=target, match=match,
-                          ifGenerationMatch=["0", "0", "4", "3", "0"][i],
-                          status=status, result=outcome, before=[None, "4", "4", "4", None][i],
-                          after=["4", "4", "5", "4", None][i], reference=f"media-{i}", time=STAMP))
+                          ifGenerationMatch=["0", "0", "4", "4", "0"][i],
+                          status=status, result=outcome, before=[None, "4", "4", "5", None][i],
+                          after=["4", "4", "5", "5", None][i], reference=f"media-{i}", time=STAMP))
     return dict(scope=v.SCOPE.copy(), context="b"*64, policy="c"*64, evidence=content,
                 state=v.STATE_GENERATION, neighborState=v.NEIGHBOR_STATE_GENERATION,
                 observed=STAMP, expires="2026-12-12T20:15:00Z", decisions=decisions, media=media,
@@ -168,10 +168,23 @@ class Review(unittest.TestCase):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "MISMATCH"):
                 v.validate(p, NOW)
 
+    def test_media_sequence(self):
+        for index, change in [
+            (1, dict(before="8", after="8")),
+            (2, dict(before="8", ifGenerationMatch="8")),
+            (3, dict(before="4", after="4", ifGenerationMatch="3")),
+            (3, dict(ifGenerationMatch="3")),
+            (0, dict(time="2026-12-12T20:00:01Z")),
+        ]:
+            packet = fixture()
+            packet["media"][index].update(change)
+            with self.subTest(index=index, change=change), self.assertRaisesRegex(ValueError, "MEDIA_SEQUENCE"):
+                v.validate(packet, NOW+2)
+
     def test_media(self):
         for i in range(5):
             for field, value in (("protocol", "resumable"), ("status", 499), ("after", [None, "88", "4", "88", "88"][i]),
-                                 ("ifGenerationMatch", "4" if i == 3 else "99")):
+                                 ("ifGenerationMatch", "5" if i == 3 else "99")):
                 p = fixture()
                 p["media"][i][field] = value
                 with self.subTest(i=i, field=field), self.assertRaises(ValueError):
@@ -204,3 +217,17 @@ class Review(unittest.TestCase):
                 self.assertEqual(v.main(), 1)
                 self.assertFalse(json.loads(out.getvalue())["authorizedToExecute"])
                 self.assertNotIn("secret", out.getvalue())
+
+
+class Readiness(unittest.TestCase):
+    def test_collection_plan_is_never_provider_evidence(self):
+        from readiness import worksheet
+        form = worksheet()
+        self.assertFalse(form["authorizedToExecute"])
+        self.assertEqual(form["protectedAdmission"], "BLOCKED")
+        self.assertEqual(len(form["protected"]), 24)
+        self.assertTrue(all(r["providerDecision"] is None for r in form["protected"]))
+        self.assertEqual([r["expected"] for r in form["disposable"]], [200,412,200,412,403])
+        self.assertTrue(all(r["observed"] is None for r in form["disposable"]))
+        with self.assertRaisesRegex(ValueError, "PACKET_FIELDS"):
+            v.validate(form, NOW)

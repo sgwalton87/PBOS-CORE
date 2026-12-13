@@ -184,9 +184,72 @@ class RehearsalGateTest(unittest.TestCase):
             with self.subTest(branch=branch), patch.dict(result["draft"], branch=branch), self.assertRaises(gate.HandoffError):
                 gate.draft_ack_proof(result["execution"], obj, [entry])
 
-    def test_ack_drill_rechecks_provider_record_and_candidate_image(self):
-        result, obj, entry, proof = self.ack_fixture()
+    def a1_ack_fixture(self):
+        result, obj, entry, _ = self.ack_fixture()
+        result["attemptNonce"] = gate.A1_ATTEMPT
+        destination = gate.attempt_destination(gate.A1_ATTEMPT, True)
+        result["draft"].update(baseSha=destination.base_sha, branch=destination.branch)
+        result["draftAckDrill"]["recovered"] = dict(result["draft"])
+        container = obj["spec"]["template"]["spec"]["containers"][0]
+        container["env"] = [e for e in container["env"] if e["name"] not in gate.EPHEMERAL_CREDENTIAL_ENV]
+        next(e for e in container["env"] if e["name"] == "PBOS_REHEARSAL_STORAGE_ID")["value"] = gate.A1_ATTEMPT
+        obj["metadata"]["labels"]["run.googleapis.com/jobGeneration"] = "27"
+        result["a1Custody"] = {"manifestSha256": "a"*64, "packageSha256": "b"*64,
+                               "credentialRefsSha256": "4a3b4f0e9da0c36b646d24ffff63a0aee914283100872745f41c07f62904b7ad"}
+        root = "projects/pbos-genesis-staging/secrets/mb03-rehearsal-"
+        summary = {"schema": "pbos.mb03.a1.retrospective-summary.v1", "manifestSha256": "a"*64, "packageSha256": "b"*64,
+                   "execution": result["execution"], "executionUid": obj["metadata"]["uid"],
+                   "operation": "projects/pbos-genesis-staging/locations/us-west1/operations/fixture",
+                   "writerRef": root+"writer-grant/versions/11", "sandboxRef": root+"vercel-token/versions/12",
+                   "taskSha256": "c"*64, "generation": "27", "image": container["image"],
+                   "correlation": "OBSERVED_SUCCEEDED", "revoked": False, "nonceConsumed": True, "leaseActive": False,
+                   "workerEvidenceSha256": result["workerEvidenceSha256"], "startedAt": "2026-12-02T23:58:55Z",
+                   "originalCollectionAt": "2026-12-02T23:59:30Z", "packageVerified": True}
+        return result, obj, entry, summary
+
+    def test_a1_ack_drill_binds_independent_credential_sources_and_rechecks_retirement(self):
+        result, obj, entry, summary = self.a1_ack_fixture()
+        with patch.object(gate, "read_fixture_draft", return_value=(2, result["draft"]["headSha"])), patch.object(
+                gate, "read_credential_version_metadata", return_value={"state":"DISABLED"}) as metadata:
+            def inspect():
+                return gate.inspect_draft_ack(result["execution"], read=lambda _: obj, logs=lambda *_: [entry], a1_summary=summary)
+            proof = inspect()
+            self.assertEqual([call.args[0] for call in metadata.call_args_list],
+                [gate.staging_secret_version(summary[k]) for k in ("writerRef", "sandboxRef")])
+            metadata.return_value = {"state":"ENABLED"}
+            with self.assertRaisesRegex(gate.HandoffError, "remains available"):
+                inspect()
+        receipt = self.ack_provider_receipt(result, obj, proof)
+        with patch.object(gate, "describe_execution", return_value=obj), patch.object(gate, "drill_stdout", return_value=[entry]):
+            self.assertEqual(gate.verify_ack_drill(receipt), gate.a1_credential_versions(summary))
+            with patch.dict(receipt, verifiedAt="2026-12-02T23:59:20Z"), self.assertRaisesRegex(gate.HandoffError, "collected after"):
+                gate.verify_ack_drill(receipt)
+
+    def test_a1_drill_cannot_substitute_grants_or_use_the_historical_mount_path(self):
+        result, obj, entry, summary = self.a1_ack_fixture()
+        def verify():
+            return gate.draft_ack_proof(result["execution"], obj, [entry], a1_summary=summary)
+        with self.assertRaisesRegex(gate.HandoffError, "retrospective summary"):
+            gate.draft_ack_proof(result["execution"], obj, [entry])
+        for name, value in (("executionUid","unrelated"), ("generation","28"), ("image","other"),
+                ("manifestSha256","e"*64), ("packageSha256","f"*64), ("workerEvidenceSha256","d"*64),
+                ("correlation","INCONCLUSIVE"), ("nonceConsumed",1), ("revoked",True), ("leaseActive",True), ("packageVerified",False),
+                ("startedAt","2026-12-02T23:58:00Z"), ("writerRef",summary["writerRef"]+"3"),
+                ("sandboxRef",summary["sandboxRef"].replace("12","latest")), ("secretPayload","unrecognized")):
+            with self.subTest(name=name), patch.dict(summary, {name:value}), self.assertRaises(gate.HandoffError):
+                verify()
+        with patch.dict(result, a1Custody=None), self.assertRaisesRegex(gate.HandoffError, "runtime credential"):
+            verify()
+        obj["spec"]["template"]["spec"]["containers"][0]["env"].extend(self.ephemeral_env(drill=True))
+        with self.assertRaisesRegex(gate.HandoffError, "mounted"):
+            verify()
+        historical, obj, entry, _ = self.ack_fixture()
+        with self.assertRaisesRegex(gate.HandoffError, "historical"):
+            gate.draft_ack_proof(historical["execution"], obj, [entry], a1_summary=summary)
+
+    def ack_provider_receipt(self, result, obj, proof):
         receipt = copy.deepcopy(self.receipt)
+        receipt.update(lostAcknowledgmentProof=proof, lostAcknowledgmentEvidenceSha256=gate.digest(proof))
         task = obj["spec"]["template"]["spec"]
         container, = task["containers"]
         task["timeoutSeconds"] = "600"
@@ -200,6 +263,13 @@ class RehearsalGateTest(unittest.TestCase):
             for name in ("state", "evidence")]
         receipt["observedContract"].update(controllerImage=proof["controllerImage"], controllerIdentity=task["serviceAccountName"],
             controllerEntrypoint=gate.digest({"command": container["command"], "args": container["args"]}))
+        return receipt
+
+    def test_ack_drill_rechecks_provider_record_and_candidate_image(self):
+        result, obj, entry, proof = self.ack_fixture()
+        receipt = self.ack_provider_receipt(result, obj, proof)
+        task = obj["spec"]["template"]["spec"]
+        container, = task["containers"]
         with patch.object(gate, "describe_execution", return_value=obj), patch.object(gate, "drill_stdout", return_value=[entry]):
             self.assertEqual(gate.verify_ack_drill(receipt), {
                 "PBOS_REHEARSAL_WRITER_GRANT_JSON": "projects/211508256780/secrets/fixture-drill-writer/versions/4",

@@ -14,7 +14,7 @@ import { isDeepStrictEqual } from "node:util";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
-import { disposableStateObject, probeDisposableWriter } from "../genesis-state/gcs-disposable-state";
+import { reserveA1Journal, disposableStateObject, probeDisposableWriter } from "../genesis-state/gcs-disposable-state";
 import type { GenerationObject } from "../genesis-state/generation-state-store";
 import { GenesisStateRepository } from "../genesis-state";
 import { ProductionRuntimeService } from "../production-runtime/production-runtime-service";
@@ -25,6 +25,8 @@ import { CLEAN_REHEARSAL_NEON_DATABASE, HOSTED_NEON_DATABASE, MISSION_NEON_BRANC
     verifyHostedNeonReadiness, verifyHostedNeonRehearsalReadiness } from "../production-runtime/hosted-neon-readiness";
 import { NeonDisposableGenesisState } from "../production-runtime/neon-disposable-genesis-state";
 import { composeHostedNeonExecutor } from "../production-runtime/hosted-neon-executor-composition";
+import { resolveRuntimeCredentials } from "../production-runtime/a1-credentials";
+import { enterMission001 } from "../production-runtime/mission001-a1";
 import type { NeonLeaseSql } from "../production-runtime/neon-fenced-lease-provider";
 import {
     executeHostedPlaybookCodexMission, executeHostedPlaybookCodexRehearsal, recoverHostedPlaybookCodexMission
@@ -37,8 +39,9 @@ import { probeVercelWorkerBoot, rehearsalWorker, VercelPlaybookProvider } from "
 import { PLAYBOOK_REMOTE_REPOSITORY } from "../master-builder/playbook-remote-mission";
 import { GcsRemoteDispatchJournal } from "../master-builder/remote-dispatch-journal";
 import { HttpsModelLeaseIssuer } from "../master-builder/remote-model-credential";
-import { requireStorageTrust, storageAdmission, type StorageAdmission } from "../master-builder/storage-handoff";
+import { requireStorageTrust } from "../master-builder/storage-handoff";
 import { GcsHostedEvidence } from "../master-builder/gcs-hosted-evidence";
+import { oneShotMutations } from "../master-builder/one-shot-fetch.cjs";
 import { rehearsalDraftAckDrill } from "../production-runtime/rehearsal-draft-ack-drill";
 import { GitHubAppPlaybookPrApi } from "../production-runtime/github-app-playbook-pr-api";
 import { executeTerminalSuccessor } from "../production-runtime/hosted-terminal-successor";
@@ -103,7 +106,10 @@ const CONTROLLER_IDENTITY = "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.g
 
 export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOnly = false, rehearsal = false): ProtectedMb03Environment {
     const required = verifyOnly ? (rehearsal ? REHEARSAL_READINESS_REQUIRED : READINESS_REQUIRED) : REQUIRED;
-    const missing = required.filter(name => !env[name]?.trim());
+    const deferred = rehearsal && !verifyOnly && env.PBOS_REHEARSAL_STORAGE_ID === "1de355a4-a25a-44bd-8086-ba546b5613b0";
+    if (deferred && (env.PBOS_REHEARSAL_WRITER_GRANT_JSON !== undefined || env.PBOS_VERCEL_SANDBOX_TOKEN !== undefined))
+        throw Error("A1_EARLY_CREDENTIAL");
+    const missing = required.filter(name => !(deferred && name === "PBOS_VERCEL_SANDBOX_TOKEN") && !env[name]?.trim());
     if (missing.length) throw new Error("MB-03 protected worker configuration missing: " + missing.join(", "));
     const job = rehearsal ? rehearsalJob : verifyOnly ? CANONICAL_READINESS_JOB : CANONICAL_WORKER_JOB;
     if (env.CLOUD_RUN_JOB !== job || env.PBOS_MISSION_EXECUTION_APPROVED !== (verifyOnly || rehearsal ? "false" : "true") ||
@@ -113,7 +119,7 @@ export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOn
         throw new Error("MB-03 requires its distinct, explicitly approved Cloud Run mission job.");
     }
     const config = Object.assign({}, env) as ProtectedMb03Environment;
-    for (const name of required) config[name] = env[name]!.trim();
+    for (const name of required) if (env[name] !== undefined) config[name] = env[name]!.trim();
     for (const key of ["PBOS_EXPECTED_STATE_SET_SHA256", "PBOS_PPS_MANIFEST_SHA256",
         "PBOS_APPROVAL_PUBLIC_KEY_SHA256", "PBOS_PROVIDER_PUBLIC_KEY_SHA256",
         "PBOS_CODEX_BINARY_SHA256"] as const) {
@@ -203,7 +209,7 @@ function requireRehearsalSettings(config: ProtectedMb03Environment, verifyOnly: 
     const neonBranch = config.PBOS_EXPECTED_NEON_BRANCH;
     const neonDatabase = config.PBOS_EXPECTED_NEON_DATABASE ?? HOSTED_NEON_DATABASE;
     const cleanNeonIdentity = neonBranch === undefined ? undefined : { branch: neonBranch, endpoint: neonEndpoint };
-    return { nonce, seedStateSha256, neonDatabase, cleanNeonIdentity,
+    return { nonce, seedStateSha256, neonDatabase, cleanNeonIdentity, executionName: execution,
         neonEvidence: { neonDatabase, neonRole: config.PBOS_EXPECTED_NEON_ROLE,
             ...(cleanNeonIdentity && { neonBranch: cleanNeonIdentity.branch, neonEndpoint: cleanNeonIdentity.endpoint }) },
         execution: `projects/${STAGING_PROJECT}/locations/us-west1/jobs/${rehearsalJob}/executions/${execution}` };
@@ -343,9 +349,9 @@ function sanitizedFailure(error: unknown): string {
         .slice(0, 500);
 }
 
-function hostedEvidence(directory: string | undefined, admission?: StorageAdmission) {
+function hostedEvidence(directory: string | undefined) {
     if (directory !== "/var/lib/pbos-evidence") throw new Error("Unexpected evidence mount.");
-    return new GcsHostedEvidence(directory, googleAccessToken, fetch, admission);
+    return new GcsHostedEvidence(directory, googleAccessToken, fetch);
 }
 
 async function verifyProbeIdentity(env: NodeJS.ProcessEnv, readinessJob = false) {
@@ -555,14 +561,24 @@ export async function runProtectedMb03PlaybookCodex(
     }
     const config = requireProtectedMb03Environment(env, verifyOnly, rehearsalMode);
     const rehearsal = rehearsalMode ? requireRehearsalSettings(config, verifyOnly) : undefined;
-    const rehearsalWriter = mode === "disposable-rehearsal" ? requireRehearsalWriter(config) : undefined;
+    const deferred = mode === "disposable-rehearsal" && rehearsal?.nonce === "1de355a4-a25a-44bd-8086-ba546b5613b0";
+    let rehearsalWriter = mode === "disposable-rehearsal" && !deferred ? requireRehearsalWriter(config) : undefined;
+    const writerBotId = deferred && config.PBOS_REHEARSAL_WRITER_BOT_ID === "365019426" ? 365019426 : rehearsalWriter?.writerBotId;
     const verifyHost = async () => rehearsal ? await metadataMatches("project/project-id", STAGING_PROJECT) &&
         await serviceAccountMatches(config.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT)
         : googleRuntimeIdentity(config.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT, env, verifyOnly);
     if (!await verifyHost()) {
         throw new Error("Protected Cloud Run worker identity is not attested.");
     }
-    const dispatchJournal = new GcsRemoteDispatchJournal(config.PBOS_DISPATCH_JOURNAL_BUCKET, googleAccessToken);
+    let a1: Awaited<ReturnType<typeof enterMission001>> | undefined;
+    let a1Custody: {manifestSha256: string; packageSha256: string; credentialRefsSha256: string} | undefined;
+    const mutationGuard = {
+        proof() { if (!a1) throw Error("A1_MUTATION_GUARD"); return a1.mutationProof(); },
+        stop() { a1?.stop(); }
+    };
+    const dispatchJournal = new GcsRemoteDispatchJournal(config.PBOS_DISPATCH_JOURNAL_BUCKET, googleAccessToken, fetch,
+        mode === "disposable-rehearsal" ? async () => !!a1 && await a1.workerCurrent() : undefined,
+        mode === "disposable-rehearsal" ? data => reserveA1Journal(data, mutationGuard) : undefined);
     await dispatchJournal.verifyProtection(AbortSignal.timeout(5000));
     if (mode === "disposable-rehearsal") requireStorageTrust();
     const operatorPublicKey = readPublicKeyForReadiness(
@@ -575,17 +591,20 @@ export async function runProtectedMb03PlaybookCodex(
         throw new Error("Independently pinned operator and provider public keys are invalid or reused.");
     }
     let mission: ProtectedPlaybookMissionFile | ProtectedRehearsalFile | undefined;
+    let packageSha: string | undefined;
     if (!verifyOnly) {
-        mission = JSON.parse(readProtectedMb03File(config.PBOS_MISSION_INPUT_FILE, 1024 * 1024, "mission-input").toString("utf8"));
+        const packageBytes = readProtectedMb03File(config.PBOS_MISSION_INPUT_FILE, 1024 * 1024, "mission-input");
+        packageSha = createHash("sha256").update(packageBytes).digest("hex");
+        mission = JSON.parse(packageBytes.toString("utf8"));
         if (!mission || typeof mission !== "object" || !mission.target ||
             mission.request?.commit !== config.PBOS_PLAYBOOK_SOURCE_SHA ||
             mission.approval?.payload?.commit !== config.PBOS_PLAYBOOK_SOURCE_SHA) {
             throw new Error("Protected mission envelope is missing or differs from the Playbook image source.");
         }
         if (rehearsal) {
-            if (!rehearsalWriter || !isRehearsalFile(mission)) throw Error("REHEARSAL_SIGNED_SCOPE");
+            if (!writerBotId || !isRehearsalFile(mission)) throw Error("REHEARSAL_SIGNED_SCOPE");
             validateProtectedRehearsalFile(mission, {
-                storageId: rehearsal.nonce, ackDrill: Boolean(ackDrill), writerBotId: rehearsalWriter.writerBotId, publicKeyPem: operatorPublicKey
+                storageId: rehearsal.nonce, ackDrill: Boolean(ackDrill), writerBotId, publicKeyPem: operatorPublicKey
             }, new Date(startedAt));
         } else if (isRehearsalFile(mission)) {
             throw Error("REHEARSAL_AUTHORITY_ON_MISSION_PATH");
@@ -596,7 +615,7 @@ export async function runProtectedMb03PlaybookCodex(
     // entrypoint is allowed to initialize or silently recover Genesis.
     const mountedState = readProtectedMb03File(config.PBOS_DISPOSABLE_STATE_FILE, 32 * 1024 * 1024, "disposable-state");
     const readOnlyState = verifyOnly || mode === "terminal-successor" || mode === "forward-continuation";
-    let routedState = rehearsal || !readOnlyState ? disposableStateObject(config.PBOS_DISPOSABLE_STATE_FILE) : undefined;
+    let routedState = rehearsal || !readOnlyState ? disposableStateObject(config.PBOS_DISPOSABLE_STATE_FILE, mutationGuard) : undefined;
     if (rehearsal) {
         if (!routedState) throw Error("REHEARSAL_STATE_MOUNT_MISMATCH");
         routedState = pinRehearsalStateSeed(rehearsal.seedStateSha256, mountedState, routedState);
@@ -687,6 +706,32 @@ export async function runProtectedMb03PlaybookCodex(
             providerPublicKeySha256: config.PBOS_PROVIDER_PUBLIC_KEY_SHA256
         };
     }
+    if (mode === "disposable-rehearsal") {
+        if (!rehearsal || !packageSha || !mission || !isRehearsalFile(mission) ||
+            !deferred || !ackDrill || writerBotId !== 365019426) throw Error("A1_SCOPE");
+        assertRehearsalQueueAdmission(state, config.PBOS_STATE_NAMESPACE, rehearsal.nonce);
+        const durable = new NeonDisposableGenesisState(readOnlyDb, config.PBOS_STATE_NAMESPACE);
+        if (!await durable.matchesBinding(config.PBOS_EXPECTED_STATE_SET_SHA256, config.PBOS_DISPOSABLE_AUTHORITY_ID))
+            throw Error("REHEARSAL_NEON_STATE_BINDING");
+        // Bound each request separately. A timed-out entry is never retried.
+        const admissionDb: NeonLeaseSql = {
+            async query<T extends Record<string, unknown>>(query: string, params: readonly unknown[]) {
+                const result = await sql.query(query, [...params], {fetchOptions:{signal:AbortSignal.timeout(4000)}});
+                return {rows: result.rows as T[]};
+            }
+        };
+        const manifestSha256 = mission.approval.payload.a1ManifestSha256;
+        if (!manifestSha256) throw Error("A1_SCOPE");
+        a1 = await enterMission001(admissionDb, {
+            attempt: rehearsal.nonce, execution: rehearsal.executionName, packageSha,
+            manifest: manifestSha256,
+            expiresAt: mission.approval.payload.expiresAt
+        });
+        const credentials=await resolveRuntimeCredentials(a1,Date.parse(mission.approval.payload.expiresAt),googleAccessToken);
+        a1Custody = {manifestSha256, packageSha256: packageSha, credentialRefsSha256: credentials.credentialRefsSha256};
+        config.PBOS_VERCEL_SANDBOX_TOKEN=credentials.sandbox;
+        rehearsalWriter={writerGrant:credentials.writerGrant,writerBotId};
+    }
     const providerSigningPem = env.PBOS_PROVIDER_SIGNING_KEY_PEM?.trim() ||
         readProtectedMb03File(config.PBOS_PROVIDER_SIGNING_KEY_FILE, 32_768, "provider-signing-key").toString("utf8");
     const providerSigningKey = createPrivateKey(providerSigningPem);
@@ -728,23 +773,28 @@ export async function runProtectedMb03PlaybookCodex(
         signer: providerSigningKey,
         playbook: mission!.target,
         dispatch: dispatchJournal,
+        ...(a1 && { rehearsalCurrent: a1.workerCurrent }),
         modelLeases: new HttpsModelLeaseIssuer(config.PBOS_MODEL_ADMIN_ORIGIN, config.PBOS_MODEL_ORIGIN,
-            async () => config.PBOS_MODEL_ADMIN_CREDENTIAL)
+            async () => config.PBOS_MODEL_ADMIN_CREDENTIAL, a1 ? oneShotMutations : fetch)
     };
+    const archive = hostedEvidence(config.PBOS_EVIDENCE_DIRECTORY);
+    const admission = a1;
     const trust = {
         authorityId: policy.authorityId,
         providerId: policy.providerId,
         publicKey: createPublicKey(providerPublicKey),
         isolationProfile: new VercelPlaybookProvider(policy).isolationProfile,
-        archive: hostedEvidence(config.PBOS_EVIDENCE_DIRECTORY, rehearsal
-            ? storageAdmission(db, rehearsal.nonce, rehearsal.execution) : undefined),
+        archive: admission ? {
+            preserve: admission.preserve,
+            readBytes: (digest: string) => archive.readBytes(digest, admission.evidenceGeneration(digest))
+        } : archive,
         timeoutMs: 60_000
     };
     const worker = {
         policy,
         adapters: {
             runner: new ProductionMissionRunner(state, runtime),
-            admission: composed.dependencies,
+            admission: a1 ? a1.guard(composed.dependencies) : composed.dependencies,
             trust,
             checkpoints: composed.checkpoints,
             sealCheckpoint: checkpointSealer(config.PBOS_CHECKPOINT_KEY_BASE64)
@@ -752,19 +802,19 @@ export async function runProtectedMb03PlaybookCodex(
     };
     if (!mission) throw Error("Missing protected worker input.");
     if (rehearsal) {
-        if (!rehearsalWriter || !isRehearsalFile(mission)) throw Error("REHEARSAL_SIGNED_SCOPE");
-        const drill = ackDrill ? rehearsalDraftAckDrill(fetch, rehearsalWriter.writerBotId, rehearsal.nonce) : undefined;
+        if (!a1 || !a1Custody || !rehearsalWriter || !isRehearsalFile(mission) || !await a1.current()) throw Error("REHEARSAL_SIGNED_SCOPE");
+        const drill = ackDrill ? rehearsalDraftAckDrill(oneShotMutations, rehearsalWriter.writerBotId, rehearsal.nonce) : undefined;
         const { sequence, draft, workerEvidenceSha256, checkpointSha256, modelBindingSha256 } = await executeHostedPlaybookCodexRehearsal(
             { ...worker, input: mission }, {
                 execution: rehearsal.execution, executionStartedAt: startedAt, ackDrill: Boolean(ackDrill), ...rehearsalWriter,
                 journal: policy.dispatch, modelLeases: policy.modelLeases,
                 readEvidence: digest => trust.archive.readBytes(digest)
-            }, undefined, drill?.transport);
+            }, undefined, drill?.transport ?? oneShotMutations);
         return { schema: "pbos.mb03.disposable-rehearsal-result.v1", status: "REHEARSAL_DRAFT_PUBLISHED",
             execution: rehearsal.execution, executionStartedAt: new Date(startedAt).toISOString(),
             attemptNonce: rehearsal.nonce, seedStateSha256: rehearsal.seedStateSha256,
             ...rehearsal.neonEvidence,
-            writerBotId: rehearsalWriter.writerBotId, draft, workerEvidenceSha256,
+            writerBotId: rehearsalWriter.writerBotId, draft, workerEvidenceSha256, a1Custody,
             ...(drill ? {draftAckDrill: drill.evidence(draft)} : {}),
             checkpointSha256, modelBindingSha256,
             stopReason: sequence.stopReason, missionExecutionAuthorized: false, certificationGranted: false };

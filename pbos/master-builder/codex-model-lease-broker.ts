@@ -1,3 +1,4 @@
+import { oneShotFetch } from "./one-shot-fetch.cjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { FULL_REHEARSAL_MODEL_RESPONSE_LIMIT, MODEL_LEASE_DEADLINE_MARGIN_MS, PLAYBOOK_REHEARSAL_MODEL_RESPONSE_LIMIT } from "./remote-model-credential";
 import { evidenceSha256 } from "./remote-attestation";
@@ -55,9 +56,9 @@ export class CodexModelLeaseBroker {
     readonly #openAiCredential: string;
     readonly #modelOrigin: string;
     readonly #model: string;
-    readonly #upstream: typeof fetch;
+    readonly #upstream?: typeof fetch;
 
-    constructor(options: { adminCredential: string; openAiCredential: string; modelOrigin: string; model: string }, upstream = fetch) {
+    constructor(options: { adminCredential: string; openAiCredential: string; modelOrigin: string; model: string }, upstream?: typeof fetch) {
         if (options.adminCredential.length < 32 || options.openAiCredential.length < 16 || !options.model ||
             !/^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(options.modelOrigin)) throw new Error("Dedicated model broker configuration is missing.");
         this.#adminCredential = options.adminCredential;
@@ -157,7 +158,8 @@ export class CodexModelLeaseBroker {
         }
         const signal = AbortSignal.any([request.signal, lease.abort.signal, AbortSignal.timeout(remaining)]);
         try {
-            const response = await this.#upstream("https://api.openai.com/v1/responses", {
+            const upstream = this.#upstream ?? (lease.rehearsalLimit ? oneShotFetch : fetch);
+            const response = await upstream("https://api.openai.com/v1/responses", {
                 method: "POST", redirect: "error", signal,
                 headers: { authorization: `Bearer ${this.#openAiCredential}`, "content-type": "application/json" },
                 body: JSON.stringify({ ...body, model: this.#model, store: false, background: false,

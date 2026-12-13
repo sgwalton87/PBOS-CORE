@@ -117,6 +117,7 @@ export function verifyForwardContinuationApproval(
 export interface SignedHostedRehearsalApproval {
   readonly payload: Omit<SignedHostedMissionApproval["payload"], "schema"> & {
     readonly schema: "pbos.hosted-disposable-rehearsal.v1";
+    readonly a1ManifestSha256?: string;
   };
   readonly signatureBase64: string;
 }
@@ -147,8 +148,15 @@ export function verifyTerminalSuccessorApproval(approval: SignedTerminalSuccesso
 }
 
 export function hostedApprovalSigningBytes(p: HostedApproval["payload"]): Buffer {
-  return Buffer.from(JSON.stringify([p.schema, p.missionId, p.repository, p.commit,
-    p.operatorId, p.scopeDigest, p.issuedAt, p.expiresAt, p.nonce]), "utf8");
+  const fields = [p.schema, p.missionId, p.repository, p.commit,
+    p.operatorId, p.scopeDigest, p.issuedAt, p.expiresAt, p.nonce];
+  if ("a1ManifestSha256" in p) {
+    if (p.schema !== "pbos.hosted-disposable-rehearsal.v1" || p.nonce !== "1de355a4-a25a-44bd-8086-ba546b5613b0" ||
+        typeof p.a1ManifestSha256 !== "string" || !/^(?!0{64})[a-f0-9]{64}$/.test(p.a1ManifestSha256))
+      throw Error("Invalid A1 rehearsal manifest binding.");
+    fields.push("pbos.mb03.a1.manifest.v1", p.a1ManifestSha256);
+  }
+  return Buffer.from(JSON.stringify(fields), "utf8");
 }
 
 export function approvalWindowIsOpen(payload: { issuedAt: string; expiresAt: string }, now: Date): boolean {

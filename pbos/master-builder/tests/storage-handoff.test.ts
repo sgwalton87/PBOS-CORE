@@ -1,3 +1,4 @@
+import { prepareHostedEvidence } from "../prepared-evidence";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,9 +9,12 @@ import { evidenceDigest, evidenceJson } from "../remote-attestation";
 import { claimEvidence, storageAdmission, type StorageBinding } from "../storage-handoff";
 import trust from "../mb03-storage-trust.json";
 
-const sample = JSON.parse(execFileSync("python3", ["-B", "-c", `
+function offlineReview(body?: string) {
+    return JSON.parse(execFileSync("python3", ["-B", "-c", `
 from test_provider_evidence_review import *
-p = fixture()
+import sys
+BODY = sys.stdin.buffer.read() or BODY
+p = fixture(BODY)
 key = v.digest(p)
 a = dict(packet=key, time=STAMP, verdict="AUTHENTICATED_ALL_24_AND_5")
 vk, a["signature"] = sign("validator", a)
@@ -21,8 +25,9 @@ v.TRUSTED_KEYS.update(validator=vk, reviewer=rk)
 receipts=dict(validator=a, reviewer=d)
 assert v.review(p,SOURCE,NOW,BODY,receipts)["status"]=="STORAGE_REVIEW_ONLY"
 print(json.dumps(dict(keys=v.TRUSTED_KEYS, candidate=v.handoff(p,receipts,BODY), scope=v.SCOPE, now=NOW*1000)))
-`], {cwd:join(__dirname,"../../../scripts/mb03_review"), encoding:"utf8", timeout:15000}));
-const {candidate,scope,keys,now} = sample;
+`], {input:body ?? "",cwd:join(__dirname,"../../../scripts/mb03_review"), encoding:"utf8", timeout:15000}));
+}
+const {candidate,scope,keys,now} = offlineReview();
 const value = {fixture:true};
 function fixture() {
     let used = false;
@@ -111,4 +116,30 @@ it("requires a matching database binding and a fresh affirmative decision",async
     await expect(claim.beforePost()).rejects.toThrow(/WITHDRAWN/);
     expect(query.mock.calls.slice(1).map(c=>c[1])).toEqual([
         ["test",candidate.bindingSha256,true],["test",candidate.bindingSha256,false]]);
+});
+
+it("freezes a late result before independent review and resumes once on the original bytes", async () => {
+    // Synthetic private handoff only. No worker start, network, database or operational keys.
+    const result = {manifest:[{path:"fixture", digest:evidenceDigest("late output")}],
+        disposal:{receipt:"synthetic"}, receipt:{result:"returned"}};
+    const prepared = prepareHostedEvidence(result);
+    const host = fixture();
+    host.load.mockRejectedValueOnce(Error("no reviewed slot"));
+    await expect(claimEvidence(result,host)).rejects.toThrow("no reviewed slot");
+    expect(host.claim).not.toHaveBeenCalled();
+
+    const reviewed = offlineReview(prepared.body);
+    trust.keys = reviewed.keys;
+    const grant = reviewed.candidate;
+    expect(grant.binding.evidence).toBe(prepared.digest);
+    const clock = vi.spyOn(Date,"now").mockReturnValue(now + 10_000);
+    expect(prepareHostedEvidence(result).digest).not.toBe(prepared.digest);
+    host.load.mockResolvedValue({body:grant.body,proof:grant.proof});
+    host.claim.mockImplementationOnce(async b => evidenceDigest(evidenceJson(b)) === grant.bindingSha256);
+    const delivery = await claimEvidence(result,host);
+    expect(delivery.body).toBe(prepared.body);
+    await delivery.beforePost();
+    clock.mockReturnValue(now + 900_000);
+    await expect(delivery.beforePost()).rejects.toThrow();
+    expect(host.claim).toHaveBeenCalledTimes(1);
 });

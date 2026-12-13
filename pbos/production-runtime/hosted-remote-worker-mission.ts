@@ -395,6 +395,11 @@ function remoteExecutor(input: WorkerInput, adapters: HostedRemoteWorkerAdapters
                     recoveryNonce: authority.payload.nonce, recoveryApprovalDigest: binding.approvalDigest } : {})
             }), "utf8");
             const sealed = await adapters.sealCheckpoint(plaintext);
+            if (rehearsal) {
+                if (!await adapters.admission.assertFencedLease(lease) || Date.now() >= deadlineMs)
+                    throw Error("Rehearsal authorization lost before checkpoint.");
+                controller.signal.throwIfAborted();
+            }
             const version = await adapters.checkpoints.commit(
                 lease, checkpointMissionId, input.mission.repository, 0n, sealed
             );

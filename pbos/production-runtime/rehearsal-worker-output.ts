@@ -1,3 +1,4 @@
+import routes from "../genesis-state/mb03-storage-routes.json";
 import reviewed from "../../infra/mb03/mission-001-continuation-review.json";
 import { evidenceDigest, evidenceJson, evidenceSha256 } from "../master-builder/remote-attestation";
 import { verifyProvision, verifyRemoteDisposal, verifyRemoteReturn } from "../master-builder/trusted-remote-worker";
@@ -24,6 +25,18 @@ export function verifyRehearsalWorkerOutput(context: RehearsalPublicationContext
   if (output.schema !== "pbos.mb03.hosted-remote-output.v1" || output.remoteEvidenceDigest !== workerEvidenceSha256)
     throw Error("Disposable checkpoint does not reference this worker archive");
   const archive = JSON.parse(archiveBytes.toString("utf8"));
+  // Older receipts use the two-field archive. A retained worker envelope
+  // must bind to the actual publication execution, even during reconciliation.
+  if (archive.schema !== undefined || archive.execution !== undefined || archive.job !== undefined) {
+    if (archive.schema !== "mb03.retained.v1" || archive.job !== "pbos-mb03-playbook-rehearsal" ||
+        archive.execution !== context.execution.split("/").at(-1) ||
+        archive.evidencePrefix !== "rehearsals/" + context.executionAttemptNonce + "/evidence" ||
+        archive.bucket !== routes.rehearsalBucket ||
+        !Number.isSafeInteger(archive.preparedAt) || archive.preparedAt < context.executionStartedAt ||
+        archive.preparedAt > Date.now() ||
+        Date.parse(archive.retainUntil) !== archive.preparedAt + 900_000 + 90 * 86_400_000)
+      throw Error("Disposable archive execution binding mismatch");
+  }
   const evidence = archive.value;
   const { binding, trust } = context;
   const mission = binding.mission;

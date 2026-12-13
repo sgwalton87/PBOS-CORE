@@ -35,6 +35,7 @@ ATTEMPT_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 MAX_WORKER_ARCHIVE = 8 * 1024 * 1024
 SECRET_VERSION_RETIREMENT = "pbos.mb03.rehearsal-secret-version-retirement.v1"
 EPHEMERAL_CREDENTIAL_ENV = ("PBOS_REHEARSAL_WRITER_GRANT_JSON", "PBOS_VERCEL_SANDBOX_TOKEN")
+A1_ATTEMPT = "1de355a4-a25a-44bd-8086-ba546b5613b0"
 SECRET_NAME = r"[a-zA-Z0-9_-]{1,255}"
 SECRET_VERSION = r"[1-9][0-9]{0,18}"
 STAGING_PROJECT_NUMBER = "211508256780"
@@ -1390,7 +1391,55 @@ def drill_stdout(execution, obj, *, timeout=25):
         raise HandoffError("Cannot read the staging draft acknowledgment drill stdout") from None
 
 
-def draft_ack_proof(resource, obj, logs):
+def a1_credential_versions(summary):
+    resources = []
+    for key, secret in (("writerRef", "mb03-rehearsal-writer-grant"), ("sandboxRef", "mb03-rehearsal-vercel-token")):
+        ref = summary.get(key)
+        require(isinstance(ref, str) and re.fullmatch(rf"projects/{PROJECT}/secrets/{secret}/versions/{SECRET_VERSION}", ref),
+                "A1 requires the exact numbered rehearsal credential references")
+        resources.append(staging_secret_version(ref))
+    return dict(zip(EPHEMERAL_CREDENTIAL_ENV, resources))
+
+
+def check_a1_retrospective(summary, result, obj, started, completed):
+    """Bind the independent reader's summary to first-party controller output.
+
+    A summary supplied to inspection cannot authorize a run. The reviewer must
+    acquire it independently and bind the entire drill record in the reviewed hash.
+    """
+    container, = obj["spec"]["template"]["spec"]["containers"]
+    require(not container.get("envFrom") and not any(e["name"] in EPHEMERAL_CREDENTIAL_ENV for e in container["env"]),
+            "A1 cannot use mounted rehearsal credentials")
+    require(result["draft"].get("baseSha") == attempt_destination(A1_ATTEMPT, True).base_sha,
+            "A1 requires the attempt-scoped draft destination")
+    fields = {"schema", "manifestSha256", "packageSha256", "execution", "executionUid", "operation",
+              "writerRef", "sandboxRef", "taskSha256", "generation", "image", "correlation", "revoked",
+              "nonceConsumed", "leaseActive", "workerEvidenceSha256", "startedAt", "originalCollectionAt", "packageVerified"}
+    require(isinstance(summary, dict) and set(summary) == fields
+            and summary["schema"] == "pbos.mb03.a1.retrospective-summary.v1",
+            "Missing or invalid independent A1 retrospective summary")
+    require(summary["correlation"] == "OBSERVED_SUCCEEDED" and summary["revoked"] is False
+            and summary["packageVerified"] is True and summary["nonceConsumed"] is True and summary["leaseActive"] is False,
+            "A1 admission, completion or lease retirement is unconfirmed")
+    require(summary["execution"] == result["execution"] and summary["executionUid"] == obj["metadata"]["uid"]
+            and summary["workerEvidenceSha256"] == result["workerEvidenceSha256"]
+            and summary["image"] == container["image"] and valid_generation(summary["generation"])
+            and summary["generation"] == obj["metadata"]["labels"].get("run.googleapis.com/jobGeneration")
+            and isinstance(summary["operation"], str) and re.fullmatch(
+                rf"projects/(?:{PROJECT}|{STAGING_PROJECT_NUMBER})/locations/{REGION}/operations/[A-Za-z0-9_-]+", summary["operation"])
+            and evidence_time(started) <= evidence_time(summary["startedAt"]) <= evidence_time(completed)
+            <= evidence_time(summary["originalCollectionAt"]),
+            "A1 retrospective differs from the original Cloud Run execution")
+    a1_credential_versions(summary)
+    require(all(isinstance(summary[k], str) and re.fullmatch(HASH, summary[k]) and summary[k] != "0" * 64
+                for k in ("manifestSha256", "packageSha256", "taskSha256"))
+            and result.get("a1Custody") == {"manifestSha256": summary["manifestSha256"],
+                                           "packageSha256": summary["packageSha256"],
+                                           "credentialRefsSha256": digest([summary["writerRef"], summary["sandboxRef"]])},
+            "A1 manifest, signed package or runtime credential source differs from controller output")
+
+
+def draft_ack_proof(resource, obj, logs, *, a1_summary=None):
     """Derive the public drill record from the executed job and its stdout."""
     started, completed = completed_rehearsal_execution(resource, obj)
     name = resource.rsplit("/", 1)[-1]
@@ -1418,15 +1467,24 @@ def draft_ack_proof(resource, obj, logs):
             and re.fullmatch(r"[A-Za-z0-9:-]{1,128}", original["requestId"])
             and isinstance(result.get("workerEvidenceSha256"), str) and re.fullmatch(HASH, result["workerEvidenceSha256"]),
             "Withheld GitHub create response differs from the recovered draft")
+    if result["attemptNonce"] == A1_ATTEMPT:
+        check_a1_retrospective(a1_summary, result, obj, started, completed)
+        publication["a1Retrospective"] = a1_summary
+    else:
+        require(a1_summary is None and "a1Custody" not in result, "A1 evidence cannot substitute for historical credentials")
     return {**publication, "execution": resource, "executionUid": obj["metadata"]["uid"], "attemptNonce": result["attemptNonce"],
             "controllerImage": container["image"], "workerEvidenceSha256": result["workerEvidenceSha256"],
             "createRequestId": original["requestId"], "logInsertId": entry["insertId"], "executionCompletedAt": completed}
 
 
-def inspect_draft_ack(resource, *, read=describe_execution, logs=drill_stdout, api=gh_json):
+def inspect_draft_ack(resource, *, read=describe_execution, logs=drill_stdout, api=gh_json, a1_summary=None):
     resource = canonical_rehearsal_execution(resource)
     obj = read(resource.rsplit("/", 1)[-1])
-    proof = draft_ack_proof(resource, obj, logs(resource, obj))
+    proof = draft_ack_proof(resource, obj, logs(resource, obj), a1_summary=a1_summary)
+    if "a1Retrospective" in proof:
+        for ref in a1_credential_versions(proof["a1Retrospective"]).values():
+            require(read_credential_version_metadata(ref)["state"] in ("DISABLED", "DESTROYED"),
+                    "A1 credential version remains available")
     destination = recorded_destination(proof.get("fixtureBaseSha", FIXTURE_BASE), proof["attemptNonce"], ack_drill=True)
     number, head = read_fixture_draft(resource, proof["workerEvidenceSha256"], proof["writerBotId"], api, destination)
     require((number, head) == (proof["draftNumber"], proof["draftHead"]),
@@ -1440,7 +1498,7 @@ def verify_ack_drill(receipt):
     # GitHub inventory was captured during independent review. A historical drill's
     # draft may subsequently close. Re-read the immutable execution and original stdout.
     obj = describe_execution(resource.rsplit("/", 1)[-1])
-    actual = draft_ack_proof(resource, obj, drill_stdout(resource, obj))
+    actual = draft_ack_proof(resource, obj, drill_stdout(resource, obj), a1_summary=saved.get("a1Retrospective"))
     require(digest(actual) == receipt["lostAcknowledgmentEvidenceSha256"]
             and evidence_time(actual["executionCompletedAt"]) <= evidence_time(receipt["verifiedAt"]),
             "Reviewed acknowledgment drill differs from Cloud Run evidence")
@@ -1455,6 +1513,11 @@ def verify_ack_drill(receipt):
     verify_write_routes(REHEARSAL_JOB, task, storage_bindings(task))
     require_separate_ack_drill(actual, receipt)
     check_controller_image(container, contract["controllerImage"], receipt.get("controllerIndexBase64"))
+    if "a1Retrospective" in actual:
+        summary = actual["a1Retrospective"]
+        require(evidence_time(summary["originalCollectionAt"]) <= evidence_time(receipt["verifiedAt"]),
+                "A1 retrospective collected after independent verification")
+        return a1_credential_versions(summary)
     return execution_credential_versions(obj, container)
 
 
@@ -1665,6 +1728,7 @@ def main(argv=None):
     inspect.add_argument("--writer-bot-id", required=True, type=int)
     ack = commands.add_parser("inspect-draft-ack", help="Read an existing disposable loss drill from Cloud Run and GitHub")
     ack.add_argument("--execution", required=True)
+    ack.add_argument("--a1-summary", type=Path, help="Independent A1 reader summary only, required for the A1 drill")
     storage = commands.add_parser("inspect-storage", help="Compare deployed GCS mounts and journal before running a rehearsal")
     storage.add_argument("--job", required=True)
     controls = commands.add_parser("inspect-broker-credentials", help="Check the deployed staging broker credential version states without reading payloads")
@@ -1705,7 +1769,7 @@ def main(argv=None):
                               **derive_forward_publication_policies(args.core_commit, args.attempt),
                               "missionExecutionAuthorized": False, "certificationGranted": False}))
         elif args.operation == "inspect-draft-ack":
-            proof = inspect_draft_ack(args.execution)
+            proof = inspect_draft_ack(args.execution, a1_summary=read_review_export(args.a1_summary) if args.a1_summary else None)
             print(json.dumps({"lostAcknowledgmentProof": proof, "lostAcknowledgmentEvidenceSha256": digest(proof),
                               "independentReviewRequired": True}))
         elif args.operation == "inspect-storage":

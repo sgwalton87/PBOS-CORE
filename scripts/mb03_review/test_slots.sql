@@ -25,3 +25,46 @@ BEGIN
 END
 $$;
 ROLLBACK;
+
+-- Disposable database only. Exercise grants as the actual restricted caller.
+BEGIN;
+CREATE ROLE fixture_owner NOLOGIN;
+CREATE ROLE fixture_runtime NOLOGIN;
+CREATE ROLE fixture_outsider NOLOGIN;
+ALTER SCHEMA mb03_storage OWNER TO fixture_owner;
+ALTER TABLE mb03_storage.slots OWNER TO fixture_owner;
+ALTER FUNCTION mb03_storage.load_slot(uuid,text,text) OWNER TO fixture_owner;
+ALTER FUNCTION mb03_storage.check_slot(uuid,text,boolean) OWNER TO fixture_owner;
+GRANT USAGE ON SCHEMA mb03_storage TO fixture_runtime;
+GRANT EXECUTE ON FUNCTION mb03_storage.load_slot(uuid,text,text),
+    mb03_storage.check_slot(uuid,text,boolean) TO fixture_runtime;
+DO $$
+BEGIN
+    IF has_schema_privilege('fixture_outsider','mb03_storage','USAGE')
+       OR has_function_privilege('fixture_outsider','mb03_storage.load_slot(uuid,text,text)','EXECUTE')
+       OR has_function_privilege('fixture_outsider','mb03_storage.check_slot(uuid,text,boolean)','EXECUTE')
+       OR has_schema_privilege('fixture_runtime','mb03_storage','CREATE')
+       OR pg_has_role('fixture_runtime','fixture_owner','MEMBER')
+       OR has_table_privilege('fixture_runtime','mb03_storage.slots','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+    THEN RAISE EXCEPTION 'excess privilege'; END IF;
+END $$;
+SET LOCAL ROLE fixture_owner;
+INSERT INTO mb03_storage.slots(slot,attempt,execution,value_sha,binding_sha,body,proof,
+    approval_reference,valid_from,expires)
+VALUES('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002',
+    'fixture',repeat('a',64),repeat('b',64),'{}','{}','offline',now(),now()+interval '5 minutes');
+SET LOCAL ROLE fixture_runtime;
+DO $$
+DECLARE id uuid;
+BEGIN
+    SELECT slot INTO STRICT id FROM mb03_storage.load_slot(
+        '00000000-0000-4000-8000-000000000002','fixture',repeat('a',64));
+    IF NOT mb03_storage.check_slot(id,repeat('b',64),true) THEN RAISE EXCEPTION 'restricted claim'; END IF;
+    IF mb03_storage.check_slot(id,repeat('b',64),true) THEN RAISE EXCEPTION 'restricted replay'; END IF;
+    BEGIN
+        UPDATE mb03_storage.slots SET consumed=NULL;
+        RAISE EXCEPTION 'runtime reset allowed';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+END $$;
+ROLLBACK;

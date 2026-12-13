@@ -1,0 +1,1 @@
+{"name":"mb03-a1-postgres-fixture","private":true,"dependencies":{"pg":"8.23.1"}}

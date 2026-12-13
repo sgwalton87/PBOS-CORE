@@ -127,15 +127,17 @@ export async function claimEvidence(value: unknown, host: StorageAdmission) {
 
 
 /** Narrow database capability. No interface for provisioning, extending or rearming slots. */
-export function storageAdmission(db: NeonLeaseSql, attempt: string, execution: string): StorageAdmission {
+export function storageAdmission(db: NeonLeaseSql, attempt: string, execution: string,
+    entryCurrent?: () => Promise<boolean>): StorageAdmission {
     const slots = new Map<string,string>();
     async function checkSlot(binding: StorageBinding, consume: boolean) {
         const slot = slots.get(binding.evidence);
         if (!slot || binding.attempt !== attempt || binding.execution !== execution) return false;
+        if (consume && entryCurrent && !await entryCurrent()) return false;
         const { rows } = await db.query(
             "SELECT mb03_storage.check_slot($1::uuid,$2::text,$3::boolean) AS ok",
             [slot, hash(binding), consume]);
-        return rows.length === 1 && rows[0].ok === true;
+        return rows.length === 1 && rows[0].ok === true && (!entryCurrent || await entryCurrent());
     }
     return {
         async load(value) {
@@ -150,4 +152,19 @@ export function storageAdmission(db: NeonLeaseSql, attempt: string, execution: s
         claim: binding => checkSlot(binding, true),
         current: binding => checkSlot(binding, false)
     };
+}
+
+/** A1 uses separate signing domains. An old media packet or review cannot
+ * authorize an A1 operation. Trust roots still come only from the release. */
+export function verifyA1Signature(role: Role, payload: RecordData, signature: unknown, at: number) {
+    requireStorageTrust();
+    const now = Date.now();
+    const key = root(role, at, now);
+    const publicKey = createPublicKey({format:"jwk",key:{kty:"OKP",crv:"Ed25519",
+        x:Buffer.from(key.publicKey,"hex").toString("base64url")}});
+    check(typeof signature === "string" && /^[a-f0-9]{128}$/.test(signature) &&
+        verify(null, a1SigningBytes(role,payload),publicKey,Buffer.from(signature,"hex")), "A1_SIGNATURE");
+}
+export function a1SigningBytes(role: Role, payload: RecordData) {
+    return Buffer.from("mb03.storage.a1/" + role + "/" + hash(payload));
 }

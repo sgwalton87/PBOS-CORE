@@ -2,7 +2,17 @@ name: MB03 offline storage evidence review
 on:
   pull_request:
     paths:
+      - Dockerfile.mb03-a1-hosts
+      - pbos/master-builder/one-shot-fetch.*
+      - pbos/genesis-state/a1-mutation-client.cjs
+      - pbos/genesis-state/gcs-disposable-state.ts
+      - pbos/genesis-state/gcs-state-request.cjs
+      - pbos/master-builder/remote-dispatch-journal.ts
       - scripts/mb03_review/**
+      - scripts/mb03_loopback/run.py
+      - pbos/production-runtime/neon-fenced-lease-provider.ts
+      - pbos/production-runtime/mission001-*.ts
+      - pbos/tools/mb03-protected-playbook-codex.ts
       - pbos/master-builder/storage-handoff.ts
       - pbos/master-builder/mb03-storage-trust.json
       - pbos/master-builder/tests/storage-handoff.test.ts
@@ -18,12 +28,26 @@ permissions:
 jobs:
   synthetic-evidence:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - run: python3 -B -m unittest discover -s scripts/mb03_review -v
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm ci --prefix scripts/mb03_review/a1/fixture --ignore-scripts --no-audit --no-fund
+      - name: Verify one on-wire TLS request per mutation
+        run: node scripts/mb03_review/a1/one-shot-fetch-check.cjs
+      - name: Fetch and verify pinned emulator
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 2 https://github.com/fsouza/fake-gcs-server/releases/download/v1.56.1/fake-gcs-server_1.56.1_Linux_amd64.tar.gz -o emulator.tgz
+          echo '0f2f9f6884417acd5cc27126a9aa237ccc627372a4aa5008b399641de6db9469  emulator.tgz' | sha256sum -c -
+          tar -xzf emulator.tgz fake-gcs-server
       - name: Exercise one-use claims on disposable PostgreSQL
         shell: bash
         run: |
@@ -35,3 +59,34 @@ jobs:
           pg_ctl -w start -o "-k $PGHOST -c listen_addresses=''"
           trap 'pg_ctl -w stop' EXIT
           psql -X -v ON_ERROR_STOP=1 -f scripts/mb03_review/storage-slots.sql -f scripts/mb03_review/test_slots.sql
+          export NODE_PATH="$PWD/scripts/mb03_review/a1/fixture/node_modules"
+          for scenario in success lost-response revoke-during-token stale-fence wrong-digest expired-token provider-denied publisher-host withdraw-after-post connected-hosts; do
+            node --import tsx scripts/mb03_review/a1/integration.cjs "$scenario"
+          done
+          for scenario in bound lost revoked-after-post stale-observer unready-publisher wrong-state-relay terminal-lro predates-send disabled-version; do
+            node --import tsx scripts/mb03_review/a1/host-integration.cjs "$scenario"
+          done
+          node --import tsx scripts/mb03_review/a1/issuer-integration.cjs
+          node --import tsx scripts/mb03_review/a1/mutation-integration.cjs
+          node --import tsx scripts/mb03_review/a1/retrospective-integration.cjs
+          python3 -B scripts/mb03_loopback/run.py "$RUNNER_TEMP/fake-gcs-server" --a1
+
+  private-host-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build without publishing and load every role with networking disabled
+        run: |
+          set -eu
+          docker build -f Dockerfile.mb03-a1-hosts -t mb03-a1-hosts:test .
+          test "$(docker run --rm --network=none mb03-a1-hosts:test)" = A1_HOSTS_INERT
+          docker run --rm --network=none mb03-a1-hosts:test -e '
+            if (process.getuid() === 0) process.exit(1);
+            for (const role of ["issuer","cloud-run-host","publisher-host","mutation-service","retrospective"]) {
+              require("./scripts/mb03_review/a1/"+role+".ts");
+            }
+          '

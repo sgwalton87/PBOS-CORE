@@ -1,0 +1,14 @@
+# Private launcher, observer, issuer, state relay and independent publisher.
+# Buildable inert artifact; choose exactly one role in a separately reviewed release.
+FROM node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY packages ./packages
+RUN npm ci --ignore-scripts --no-audit --no-fund && npm cache clean --force
+COPY pbos ./pbos
+COPY tsconfig.json ./
+COPY infra/mb03 ./infra/mb03
+COPY scripts/mb03_review/a1/*.ts ./scripts/mb03_review/a1/
+USER node
+ENTRYPOINT ["node","--import","tsx"]
+CMD ["-e","console.log('A1_HOSTS_INERT')"]
