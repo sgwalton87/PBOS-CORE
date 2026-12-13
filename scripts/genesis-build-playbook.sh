@@ -8,6 +8,7 @@ repo=https://github.com/sgwalton87/playbook-platform.git
 revision=$(git ls-remote --exit-code "$repo" refs/heads/main | cut -f1)
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
 core=$(git rev-parse HEAD)
+coreRoot=$PWD
 echo "Genesis $core / Playbook $revision"
 node_modules/.bin/tsx pbos/tools/genesis-cloud-bootstrap.ts "$root/plan" "$revision" > "$root/plan.log"
 node_modules/.bin/tsx pbos/tools/genesis-feature.ts "$root/plan"
@@ -20,6 +21,7 @@ clean=(env -i PATH="$PATH" HOME="$root/home" CI=true NEXT_TELEMETRY_DISABLED=1)
 "${clean[@]}" npm ci --ignore-scripts --no-audit --no-fund
 "${clean[@]}" node scripts/pbos/patch-next-eslint-glob.mjs
 "${clean[@]}" npm test -- tests/unit/academic/scholarship-check.test.tsx tests/unit/academic/scholarships.test.ts
+"${clean[@]}" node "$coreRoot/scripts/genesis-check-scholarship.cjs"
 "${clean[@]}" npm run build
 # Next.js refreshes its generated route declarations during compilation.
 git diff --quiet HEAD -- . ':(exclude)next-env.d.ts'

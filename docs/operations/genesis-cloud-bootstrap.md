@@ -59,3 +59,9 @@ A mismatch stops the build. The patch is an expected result, never a generator i
 The script runs the Scholarship Finder interaction and catalog checks on that branch
 before building. The local branch is discarded with the runner. This mode creates
 no Playbook PR, uses no model or mission credentials, and does not certify SCH-05.
+
+The [phone](genesis-proposals/sch-05-mobile.png) and [desktop](genesis-proposals/sch-05-desktop.png)
+images show the isolated component with sample data and system fonts.
+The browser check uses the actual generated React component, blocks network
+access and checks selections, reset and horizontal bounds. It does not verify
+the authenticated shell, a real sponsor listing or final scholarship eligibility.
