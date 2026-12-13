@@ -46,14 +46,18 @@ function fixture(){
         PBOS_FORWARD_DECISION_FILE:"/var/lib/pbos-missions/forward-decision.json",
         PBOS_FORWARD_REHEARSAL_FILE:"/var/lib/pbos-missions/forward-rehearsal.json"
     })) env.set(name,{name,value});
-    for(const [name,secret] of Object.entries({PBOS_DATABASE_URL:"fixture-mission",
-        PBOS_A1_HOST_DATABASE_URL:"fixture-controller",PBOS_FORWARD_GITHUB_READ_TOKEN:"fixture-read"}))
+    for(const [name,secret] of Object.entries({PBOS_DATABASE_URL:"mb03-execution-neon",
+        PBOS_A1_HOST_DATABASE_URL:"mb03-a1-controller-neon",PBOS_FORWARD_GITHUB_READ_TOKEN:"mb03-forward-github-read-token"}))
         env.set(name,{name,valueSource:{secretKeyRef:{secret,version:"1"}}});
     c.env=[...env.values()];
     for(const v of t.volumes) if(["state","evidence"].includes(v.name)){
         v.gcs.bucket=routes.missionBucket;
         v.gcs.mountOptions=["only-dir=synthetic"+(v.name==="state"?"":"/evidence")];
     }
+    for(const v of t.volumes) if(v.secret) v.secret.secret=({
+        "fixture-operator":"mb03-operator-public-key", "fixture-provider-public":"mb03-provider-public-key",
+        "fixture-provider":"mb03-provider-signing-key", "fixture-observation":"mb03-observation-seal-key"
+    } as Record<string,string>)[v.name];
     const job={name:forwardResource,uid:"573e3868-7259-4621-bae3-329ebbb44079",generation:"53",observedGeneration:"53",
         executionCount:34,etag:"fixture-inert",terminalCondition:{type:"Ready",state:"CONDITION_SUCCEEDED"},
         template:{taskCount:1,parallelism:1,template:t}};
@@ -137,6 +141,34 @@ describe("actual Playbook contract with synthetic provider records",()=>{
         for(const name of ["PBOS_VERCEL_SANDBOX_TOKEN","PBOS_GITHUB_APP_WRITER_GRANT_JSON"])
             expect(()=>requireProtectedMb03Environment({...env,[name]:"fixture"},false,false,true)).toThrow();
     });
+    it.each(["swapped", "controller", "reader", "execution", "version", "checkpoint", "retired", "mounts"])(
+        "rejects %s secret drift in the projection and armed job even with recomputed hashes", change=>{
+            const {job,armed,nonce,doc}=fixture();
+            const {cfg}=readManifest(bytes(doc),missionCustody);
+            for(const {template:{template:task}} of [job,armed]){
+                const entry=(name:string)=>task.containers[0].env.find((e:any)=>e.name===name);
+                const ref=(name:string)=>entry(name).valueSource.secretKeyRef;
+                const db=ref("PBOS_A1_HOST_DATABASE_URL"), reader=ref("PBOS_FORWARD_GITHUB_READ_TOKEN");
+                switch(change){
+                    case "swapped": [db.secret,reader.secret]=[reader.secret,db.secret]; break;
+                    case "controller": db.secret="mb03-rehearsal-neon"; break;
+                    case "reader": reader.secret="mb03-mission-001-recovery-approval"; break;
+                    case "execution": ref("PBOS_DATABASE_URL").secret="mb03-rehearsal-neon"; break;
+                    case "version": ref("PBOS_DATABASE_URL").version="2"; break;
+                    case "checkpoint": ref("PBOS_CHECKPOINT_KEY_BASE64").secret="other"; break;
+                    case "retired": entry("PBOS_FORWARD_APPROVAL_REF").value=
+                        "projects/pbos-genesis-staging/secrets/mb03-mission-001-recovery-approval/versions/5"; break;
+                    case "mounts": {
+                        const [a,b]=task.volumes.filter((v:any)=>v.secret);
+                        [a.secret.secret,b.secret.secret]=[b.secret.secret,a.secret.secret];
+                        break;
+                    }
+                }
+            }
+            expect(()=>projectActivation(job,nonce)).toThrow("A1_ACTIVATION_PROJECTION");
+            expect(()=>verifyJob(armed,{...cfg,jobTemplateSha:hash(evidenceJson(armed.template)),
+                taskSha:hash(evidenceJson(armed.template.template))},"launch")).toThrow("A1_ARMED_JOB_CONTRACT");
+        });
     it("rejects shared, substitute and mismatched controller identities even with matching task hashes",()=>{
         const {job,armed,nonce,doc}=fixture();
         const {cfg}=readManifest(bytes(doc),missionCustody);
