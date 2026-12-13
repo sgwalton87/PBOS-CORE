@@ -64,6 +64,24 @@ Files:\n${inbox.files.join("\n")}`,
     if(cut<0) throw Error("No component boundary");
     const start=source.indexOf("import ");
     if(start<0 || start>=cut) throw Error("Missing imports");
+    if (feedback.repair) {
+      const priorSource=read("source-"+Number(feedback.repair)+".json").result.source;
+      const repair=await ask("repair-"+retry,
+        `Correct the following JSX in a TypeScript React component. Only return small text replacements. Each search must occur exactly once verbatim in this source. Keep all other text unchanged. Do not add imports, styles, API calls or dependencies.
+${priorSource}
+${feedback.errors}
+Use short exact search strings without surrounding indentation. Include the original substring in replacement where appropriate.`,
+        {title:text,edits:{type:"array",minItems:1,maxItems:4,items:{type:"object",properties:{search:text,replacement:text}}},verify:text},600,43+Number(retry));
+      let fixed=priorSource;
+      for(const {search,replacement} of repair.edits){
+        if(!search.trim()||fixed.split(search).length!==2) throw Error("Invalid repair anchor");
+        fixed=fixed.replace(search,()=>replacement);
+      }
+      const record=read("repair-"+retry+".json");
+      save("source-"+retry+".json",{...record,derivedFrom:feedback.repair,result:{title:repair.title,source:fixed,verify:repair.verify}});
+      save("change-"+retry+".json",{...record,result:{title:repair.title,edits:[{search:source.slice(start,cut),replacement:fixed}],verify:repair.verify}});
+      return;
+    }
     const response=await ask("source-"+retry,
       `Fix and enhance this Next.js TypeScript component to implement a useful slice of ${mission.title}.
 Previous errors and requirements: ${JSON.stringify(feedback)}
