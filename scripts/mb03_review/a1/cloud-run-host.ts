@@ -9,10 +9,10 @@ import { evidenceDigest, evidenceJson } from "../../../pbos/master-builder/remot
 import type { NeonLeaseSql } from "../../../pbos/production-runtime/neon-fenced-lease-provider";
 import { boundedJson, googleWorkloadToken, stagingPrincipal, timeLeft } from "./google-identity";
 import { privateDb, verifyHostDbRole } from "./host-db";
-import { verifyArmedTask } from "./job-contract";
+import { verifyForwardTask, verifyArmedTask } from "./job-contract";
 import { verifyVersionMetadata } from "../../../pbos/production-runtime/a1-credentials";
 import { checkMutationRelay } from "./mutation-readiness";
-import { attempt, resource, operationName, executionName, uuid4, pinsFor, reserveAndStart, observeAndBind,
+import { forwardResource, forwardExecutionName, attempt, resource, operationName, executionName, uuid4, pinsFor, reserveAndStart, observeAndBind,
     type Pins, type Execution, type Operation } from "./observer";
 
 type Actor = "launch" | "observe";
@@ -35,9 +35,14 @@ const hash = /^(?!0{64})[a-f0-9]{64}$/;
 // Gate A can evaluate stable job and identity pins before credentials or clocks exist.
 export function staticRuntimePins(doc: Record<string, any>, deployed=true) {
     const rt = doc?.runtime;
-    check(doc?.attempt === attempt && doc?.missionId === "MB03-MISSION-001" &&
-        rt?.schema === "pbos.mb03.a1.cloud-run.v1" && rt.job === resource, "MANIFEST_SCOPE");
+    const forward=rt?.job===forwardResource;
+    if (forward) check(uuid4.test(doc.attempt) && doc.attempt!==attempt &&
+        rt.launcherDbRole==="mb03_a1_launcher" && rt.observerDbRole==="mb03_a1_observer" &&
+        rt.jobUid==="573e3868-7259-4621-bae3-329ebbb44079" && rt.executionCount===34, "FORWARD_TARGET");
+    check((forward || doc?.attempt === attempt) && doc?.missionId === "MB03-MISSION-001" &&
+        rt?.schema === "pbos.mb03.a1.cloud-run.v1" && rt.job === (forward?forwardResource:resource), "MANIFEST_SCOPE");
     const cfg = {
+        ...(forward?{forwardNonce:doc.attempt as string}:{}),
         image: rt.image, generation: rt.generation, etag: rt.etag, creator: rt.launcher, observer: rt.observer,
         jobUid: rt.jobUid, taskSha: rt.taskSha, jobTemplateSha: rt.jobTemplateSha, executionCount: rt.executionCount,
         stateRevision: doc.mutationPolicy?.serviceRevision, launcherDbRole: rt.launcherDbRole, observerDbRole: rt.observerDbRole
@@ -67,7 +72,11 @@ export function readRuntime(bytes: Buffer, observedAt=Date.now()): Runtime {
     const cfg = Object.freeze({...stable, manifest:evidenceDigest(bytes), validFrom:doc.runtime.validFrom, expires:doc.runtime.expires,
         writerRef:doc.credentials?.writer,sandboxRef:doc.credentials?.sandbox,seedSha:doc.mutationPolicy?.seedSha256,
         custodianKeySha:doc.release?.custodianKeySha256});
-    check(/^projects\/pbos-genesis-staging\/secrets\/mb03-rehearsal-writer-grant\/versions\/[1-9][0-9]*$/.test(cfg.writerRef) &&
+    if (cfg.forwardNonce) {
+        check(/^projects\/pbos-genesis-staging\/secrets\/mb03-staging-writer-grant\/versions\/[1-9][0-9]*$/.test(cfg.writerRef) &&
+            /^projects\/pbos-genesis-staging\/secrets\/mb03-vercel-sandbox-token\/versions\/[1-9][0-9]*$/.test(cfg.sandboxRef) &&
+            hash.test(cfg.seedSha) && hash.test(cfg.custodianKeySha),"FORWARD_CREDENTIALS");
+    } else check(/^projects\/pbos-genesis-staging\/secrets\/mb03-rehearsal-writer-grant\/versions\/[1-9][0-9]*$/.test(cfg.writerRef) &&
         /^projects\/pbos-genesis-staging\/secrets\/mb03-rehearsal-vercel-token\/versions\/[1-9][0-9]*$/.test(cfg.sandboxRef) &&
         hash.test(cfg.seedSha) && hash.test(cfg.custodianKeySha),"MANIFEST_RELEASE_INPUTS");
     pinsFor(cfg,observedAt);
@@ -82,7 +91,7 @@ type Job = {
 };
 
 export function verifyJob(job: Job, cfg: Runtime, actor: Actor) {
-    check([resource, numericResource].includes(job.name) && job.uid === cfg.jobUid &&
+    check((cfg.forwardNonce?[forwardResource,forwardResource.replace("pbos-genesis-staging","211508256780")]:[resource,numericResource]).includes(job.name) && job.uid === cfg.jobUid &&
         job.deleteTime === undefined && (job.reconciling === undefined || job.reconciling === false) &&
         job.generation === cfg.generation && job.observedGeneration === cfg.generation &&
         job.terminalCondition?.type === "Ready" && job.terminalCondition.state === "CONDITION_SUCCEEDED", "JOB_DRIFT");
@@ -96,10 +105,12 @@ export function verifyJob(job: Job, cfg: Runtime, actor: Actor) {
         t.template.serviceAccount === worker && t.template.containers.length === 1 &&
         t.template.containers[0].image === cfg.image && evidenceDigest(evidenceJson(t)) === cfg.jobTemplateSha &&
         evidenceDigest(evidenceJson(t.template)) === cfg.taskSha, "JOB_TEMPLATE");
-    verifyArmedTask(t.template,cfg);
+    if (cfg.forwardNonce) verifyForwardTask(t.template,cfg.forwardNonce);
+    else verifyArmedTask(t.template,cfg);
 }
 
 export function runClient(actor: Actor, cfg: Runtime, request: typeof fetch = oneShotMutations) {
+    const target = cfg.forwardNonce?forwardResource:resource;
     const principal = actor === "launch" ? cfg.creator : cfg.observer;
     let token: Awaited<ReturnType<typeof googleWorkloadToken>>;
     async function call(path: string, init: RequestInit = {}) {
@@ -116,21 +127,21 @@ export function runClient(actor: Actor, cfg: Runtime, request: typeof fetch = on
     return {
         async verify() {
             token = await googleWorkloadToken(principal, cfg.expires, request);
-            verifyJob(await call(resource) as Job, cfg, actor);
+            verifyJob(await call(target) as Job, cfg, actor);
             if (actor === "launch") await Promise.all([cfg.writerRef,cfg.sandboxRef].map(ref=>
-                verifyVersionMetadata(ref,token.value,Math.min(cfg.expires,token.expires),request)));
+                verifyVersionMetadata(ref,token.value,Math.min(cfg.expires,token.expires),request,!!cfg.forwardNonce)));
         },
         async start(name: string, body: {etag: string}) {
-            check(actor === "launch" && name === resource && body.etag === cfg.etag, "RUN_SCOPE");
+            check(actor === "launch" && name === target && body.etag === cfg.etag, "RUN_SCOPE");
             // No CLI, polling POST, redirects, overrides or transport retry. Any error spends the send.
-            return await call(resource + ":run", {method: "POST", body: JSON.stringify({etag: cfg.etag})}) as {name:string};
+            return await call(target + ":run", {method: "POST", body: JSON.stringify({etag: cfg.etag})}) as {name:string};
         },
         async operation(name: string) {
             check(actor === "observe" && operationName.test(name), "OPERATION_SCOPE");
             return await call(name) as Operation;
         },
         async execution(name: string) {
-            check(actor === "observe" && executionName.test(name), "EXECUTION_SCOPE");
+            check(actor === "observe" && (cfg.forwardNonce?forwardExecutionName:executionName).test(name), "EXECUTION_SCOPE");
             return await call(name) as Execution;
         }
     };
@@ -151,7 +162,7 @@ export async function runHost(actor: Actor, cfg: Runtime, db: NeonLeaseSql, requ
             check(revision === cfg.stateRevision, "STATE_RELAY_REVISION");
         }
         const result = await db.query("SELECT mb03_a1.host_current($1::uuid,$2,$3,$4::bigint,$5::timestamptz,$6::timestamptz) AS ok",
-            [attempt, cfg.manifest, cfg.image.split("@")[1], cfg.generation, new Date(cfg.validFrom).toISOString(), new Date(cfg.expires).toISOString()]);
+            [cfg.forwardNonce??attempt, cfg.manifest, cfg.image.split("@")[1], cfg.generation, new Date(cfg.validFrom).toISOString(), new Date(cfg.expires).toISOString()]);
         check(result.rows.length === 1 && result.rows[0].ok === true, "ADMISSION_INACTIVE");
         return cfg;
     };
@@ -164,7 +175,7 @@ export async function runHost(actor: Actor, cfg: Runtime, db: NeonLeaseSql, requ
     // A restarted observer reads only the original stored operation. Never starts a job.
     for (;;) {
         await approved();
-        const r = await db.query("SELECT * FROM mb03_a1.observation_target($1::uuid,$2)", [attempt, cfg.manifest]);
+        const r = await db.query("SELECT * FROM mb03_a1.observation_target($1::uuid,$2)", [cfg.forwardNonce??attempt, cfg.manifest]);
         check(r.rows.length === 1, "NO_OBSERVATION_TARGET");
         const ref = r.rows[0];
         if (ref.operation === null) {
@@ -174,7 +185,7 @@ export async function runHost(actor: Actor, cfg: Runtime, db: NeonLeaseSql, requ
             check(typeof ref.reservation === "string" && typeof ref.operation === "string" &&
                 uuid4.test(ref.reservation) && operationName.test(ref.operation), "OBSERVATION_TARGET");
             if (ref.bound_name !== null || ref.bound_uid !== null) {
-                check(typeof ref.bound_name === "string" && executionName.test(resource + "/executions/" + ref.bound_name) &&
+                check(typeof ref.bound_name === "string" && (cfg.forwardNonce?forwardExecutionName:executionName).test((cfg.forwardNonce?forwardResource:resource) + "/executions/" + ref.bound_name) &&
                     typeof ref.bound_uid === "string" && uuid4.test(ref.bound_uid), "BOUND_RECORD");
                 return "binding-already-recorded";
             }

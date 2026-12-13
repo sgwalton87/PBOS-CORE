@@ -80,7 +80,7 @@ def run(mode, run_id, core, digest, reviewed_sha, index, *, image_source=None, i
     approval = reviewed_sha if apply else None
     source = image_source or core
     disabled = image_publication_run_id is not None
-    generation, schema = (50, transition.DISABLED_SCHEMAS[50]) if disabled else {
+    generation, schema = (51, transition.DISABLED_SCHEMAS[51]) if disabled else {
         transition.DRILL_PUBLICATION_CORE: (42, transition.DRILL_REFRESH_SCHEMA),
         transition.WORKER_FIX_SOURCE: (43, transition.WORKER_FIX_SCHEMA),
         transition.COLLECTOR_FIX_SOURCE: (44, transition.COLLECTOR_FIX_SCHEMA),
@@ -129,7 +129,7 @@ def main():
     parser.add_argument("--mode", choices=("plan", "apply"), required=True)
     parser.add_argument("--core", required=True)
     parser.add_argument("--image-source", help="Exact source commit of the published controller")
-    parser.add_argument("--image-publication-run-id", help="Authenticated publication for a generation-50 rollout with execution disabled")
+    parser.add_argument("--image-publication-run-id", help="Authenticated publication for a generation-51 rollout with execution disabled")
     parser.add_argument("--candidate-digest", default="")
     parser.add_argument("--controller-index", type=Path)
     parser.add_argument("--reviewed-plan-sha", default="")

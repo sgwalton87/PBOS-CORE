@@ -7,14 +7,14 @@ import type {NeonLeaseSql} from "../../../pbos/production-runtime/neon-fenced-le
 import {boundedText} from "../../../pbos/production-runtime/a1-response";
 import {googleWorkloadToken,timeLeft} from "./google-identity";
 import {privateDb,verifyHostDbRole} from "./host-db";
-import {attempt,resource,executionName,operationName,uuid4} from "./observer";
+import {attempt,resource as rehearsalResource,executionName as rehearsalExecutionName,forwardResource,forwardExecutionName,operationName,uuid4} from "./observer";
 import {readArchivedPackage} from "./issuer";
 import {readRuntime} from "./cloud-run-host";
-import {verifyArmedTask} from "./job-contract";
+import {verifyArmedTask,verifyForwardTask} from "./job-contract";
 
 const principal="pbos-mb03-a1-reader@pbos-genesis-staging.iam.gserviceaccount.com";
 const readerRole="mb03_a1_reader";
-const fullJobName=resource.replace("pbos-genesis-staging","211508256780");
+
 const executionType="type.googleapis.com/google.cloud.run.v2.Execution";
 const zeroCounters=["runningCount","failedCount","cancelledCount","retriedCount"];
 const sha=/^(?!0{64})[a-f0-9]{64}$/;
@@ -24,7 +24,7 @@ function check(value:unknown): asserts value {if(!value) throw Error("A1_RETROSP
 
 // Obtain the partial or complete ledger at one database statement snapshot.
 // No bearer, ticket, reservation or entry capability is selected.
-export async function snapshot(db:NeonLeaseSql, manifest:string):Promise<Snapshot> {
+export async function snapshot(db:NeonLeaseSql, manifest:string,nonce:string=attempt):Promise<Snapshot> {
     check(sha.test(manifest));
     await verifyHostDbRole(db,["review_admission","review_evidence","review_mutation_responses"]);
     const {rows}=await db.query<Snapshot>(`SELECT to_jsonb(a) AS admission,
@@ -33,7 +33,7 @@ export async function snapshot(db:NeonLeaseSql, manifest:string):Promise<Snapsho
             FROM mb03_a1.review_mutation_responses(a.manifest,a.execution) m),'[]'::jsonb) AS mutations
         FROM mb03_a1.review_admission($1::text) a`,[manifest]);
     check(rows.length===1 && rows[0].admission?.manifest===manifest &&
-        rows[0].admission.attempt===attempt && Array.isArray(rows[0].mutations));
+        rows[0].admission.attempt===nonce && Array.isArray(rows[0].mutations));
     return rows[0];
 }
 
@@ -48,11 +48,17 @@ function decode(record:ProviderRead|null) {
 
 export async function collect(db:NeonLeaseSql, bytes:Buffer, deadline:number, http:typeof fetch=fetch) {
     const manifest=evidenceDigest(bytes);
-    const data=await snapshot(db,manifest);
+    const doc=JSON.parse(bytes.toString("utf8"));
+    const nonce=doc.runtime?.job===forwardResource?doc.attempt:attempt;
+    check(uuid4.test(nonce));
+    const data=await snapshot(db,manifest,nonce);
     const a=data.admission;
     // Historical parsing uses the DB's original admission clock. The new private
     // read deadline grants no runtime extension, even for a historical success.
     const cfg=readRuntime(bytes,Date.parse(iso(a.valid_from)));
+    const resource=cfg.forwardNonce?forwardResource:rehearsalResource;
+    const executionName=cfg.forwardNonce?forwardExecutionName:rehearsalExecutionName;
+    const fullJobName=resource.replace("pbos-genesis-staging","211508256780");
     check(a.job_generation===cfg.generation && a.release_digest===cfg.image.split("@")[1] &&
         a.writer_ref===cfg.writerRef && a.sandbox_ref===cfg.sandboxRef && sha.test(a.package_sha) &&
         a.policy_sha===JSON.parse(bytes.toString("utf8")).policySha && cfg.expires===Date.parse(iso(a.expires)) &&
@@ -101,7 +107,8 @@ export async function collect(db:NeonLeaseSql, bytes:Buffer, deadline:number, ht
             actual.template.containers.length===1 && actual.template.containers[0].image===cfg.image &&
             actual.template.serviceAccount==="pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com" &&
             evidenceDigest(evidenceJson(actual.template))===cfg.taskSha);
-        verifyArmedTask(actual.template,cfg);
+        if(cfg.forwardNonce) verifyForwardTask(actual.template,cfg.forwardNonce);
+        else verifyArmedTask(actual.template,cfg);
         const conditions=actual.conditions?.filter((c:{type:string})=>c.type==="Completed");
         check(op.done===true && conditions?.length===1 && !actual.deleteTime && !actual.reconciling &&
             Date.parse(iso(actual.completionTime))>=Date.parse(actual.createTime) && Date.parse(actual.completionTime)<=Date.now());

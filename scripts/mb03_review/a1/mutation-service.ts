@@ -12,6 +12,9 @@ import {archiveMutationSql, privateDb, verifyHostDbRole} from "./host-db";
 import {assertProductionTransition} from "../../../pbos/production-runtime/status-machine";
 import {verifyDisposableEvidence} from "../../../pbos/genesis-state/genesis-state-repository";
 import type {ProductionStatus, DisposableEvidenceRecord} from "../../../pbos/production-runtime/contracts";
+import {expectedForwardClaim} from "../../../pbos/production-runtime/mission-forward-claim";
+import prior from "../../../infra/mb03/mission-001-continuation-review.json";
+import {forwardResource} from "./observer";
 import routes from "../../../pbos/genesis-state/mb03-storage-routes.json";
 import {rehearsalWorker} from "../../../pbos/master-builder/vercel-remote-provider";
 
@@ -36,19 +39,22 @@ function digits(v: unknown) { return typeof v==="string" && generation.test(v); 
 export function mutationPolicy(raw: Buffer, packageBytes: Buffer) {
     const file = JSON.parse(raw.toString("utf8"));
     const policy = file.mutationPolicy;
-    check(file.attempt===attempt && record(policy) && digits(policy.seedGeneration) &&
+    const forward=file.runtime?.job===forwardResource;
+    check((forward?uuid.test(file.attempt) && file.attempt!==attempt:file.attempt===attempt) && record(policy) && digits(policy.seedGeneration) &&
         typeof policy.seedSha256==="string" && sha.test(policy.seedSha256) &&
-        Number.isSafeInteger(policy.maxReplacements) && Number(policy.maxReplacements)>0 &&
+        Number.isSafeInteger(policy.maxReplacements) && (forward?policy.maxReplacements===0:Number(policy.maxReplacements)>0) &&
         Number(policy.maxReplacements)<=2147483647 && policy.sourceSha===rehearsalWorker.source &&
         typeof policy.serviceRevision==="string" && /^pbos-mb03-a1-state-[a-z0-9-]+$/.test(policy.serviceRevision) &&
         policy.serviceRevision.length<=63 && Number.isSafeInteger(policy.deadline) && policy.deadline===file.runtime.expires, "A1_MUTATION_POLICY");
     check(packageBytes.length>0 && packageBytes.length<=1048576,"A1_MUTATION_PACKAGE");
-    const signed=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(packageBytes))?.approval;
-    check(record(signed) && record(signed.payload) && signed.payload.nonce===attempt &&
+    const parsed=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(packageBytes));
+    const signed=forward?parsed:parsed?.approval;
+    check(record(signed) && record(signed.payload) && signed.payload.nonce===file.attempt &&
         signed.payload.a1ManifestSha256===hash(raw) && typeof signed.payload.scopeDigest==="string" &&
         sha.test(signed.payload.scopeDigest) && typeof signed.signatureBase64==="string" &&
         /^[A-Za-z0-9+/]{86}==$/.test(signed.signatureBase64),"A1_MUTATION_PACKAGE");
-    return {manifest:hash(raw),seed:String(policy.seedGeneration),seedSha:policy.seedSha256,
+    const forwardBody=forward?JSON.stringify(expectedForwardClaim(file.attempt,signed.payload.scopeDigest)):undefined;
+    return {forwardBody,manifest:hash(raw),seed:String(policy.seedGeneration),seedSha:policy.seedSha256,
         packageSha:hash(packageBytes),scope:signed.payload.scopeDigest,approval:hash(signed.signatureBase64),
         limit:Number(policy.maxReplacements),deadline:Number(policy.deadline),revision:policy.serviceRevision};
 }
@@ -119,10 +125,12 @@ export async function applyMutation(input: unknown, policy: Policy, db: NeonLeas
         Buffer.byteLength(body)>0 && Buffer.byteLength(body)<maxWire && proof.manifest===policy.manifest &&
         typeof proof.entry==="string" && uuid.test(proof.entry) && typeof proof.owner==="string" && uuid.test(proof.owner) &&
         digits(proof.fence) && typeof proof.execution==="string" && proof.execution.length<=63 &&
-        /^pbos-mb03-playbook-rehearsal-[a-z0-9]+$/.test(proof.execution) && Number.isSafeInteger(proof.expires),"A1_MUTATION_REQUEST");
+        (policy.forwardBody?/^pbos-mb03-playbook-codex-[a-z0-9]+$/:/^pbos-mb03-playbook-rehearsal-[a-z0-9]+$/).test(proof.execution) && Number.isSafeInteger(proof.expires),"A1_MUTATION_REQUEST");
     const deadline = Math.min(Number(proof.expires),policy.deadline);
     timeLeft(deadline);
-    if (kind==="journal") {
+    if (policy.forwardBody) {
+        check(kind==="journal" && expected==="0" && body===policy.forwardBody,"A1_FORWARD_JOURNAL_SCOPE");
+    } else if (kind==="journal") {
         const detail = JSON.parse(body);
         check(record(detail) && Object.keys(detail).sort().join(",")==="bindingDigest,sourceSha" &&
             typeof detail.bindingDigest==="string" && sha.test(detail.bindingDigest) &&
@@ -147,7 +155,7 @@ export async function applyMutation(input: unknown, policy: Policy, db: NeonLeas
         check(r.length===1 && r[0].ok===true,"A1_MUTATION_WITHDRAWN");
         timeLeft(expires);
     }
-    const bucket=kind==="state"?routes.rehearsalBucket:routes.rehearsalJournalBucket;
+    const bucket=policy.forwardBody?routes.missionJournalBucket:kind==="state"?routes.rehearsalBucket:routes.rehearsalJournalBucket;
     const media=(name:string)=>new URL("https://storage.googleapis.com/storage/v1/b/"+bucket+"/o/"+encodeURIComponent(name));
     async function retain(phase:string,name:string,match:string,response:Response) {
         // Preserve the provider's bytes before parsing. Only approved response
@@ -202,7 +210,10 @@ export async function applyMutation(input: unknown, policy: Policy, db: NeonLeas
             retention.iamConfiguration?.publicAccessPrevention==="enforced" && retention.iamConfiguration.uniformBucketLevelAccess?.enabled===true &&
             !retention.lifecycle?.rule?.length,"A1_JOURNAL_RETENTION");
         await advance("journal-sent");
-        stored=await put("journal-sent",journalName,"0",body);
+        const name=policy.forwardBody ? prior.decision.reservation.slice(("gs://"+bucket+"/").length)+".successor-3":journalName;
+        if(policy.forwardBody) check(prior.decision.reservation+".successor-3"==="gs://"+bucket+"/"+name &&
+            /^pbos-dispatch\/[a-f0-9]{64}\.successor-3$/.test(name),"A1_FORWARD_JOURNAL_PATH");
+        stored=await put("journal-sent",name,"0",body);
         await advance("done",stored);
     } else {
         const source=media(stateName);

@@ -179,17 +179,16 @@ export class GcsRemoteDispatchJournal {
     ): Promise<string> {
         assertForwardExecutionAuthorized(nonce, decisionSha256);
         if (this.bucket !== "pbos-genesis-staging-mb03-dispatch-journal") throw Error("SUCCESSOR_JOURNAL_BUCKET");
-        const name = this.reservationName("sgwalton87/playbook-platform", "MB03-MISSION-001") + ".successor-3";
-        const response = await this.createOnly(
-            name,
-            expectedForwardClaim(nonce, decisionSha256),
-            signal
-        );
-        if (response.status !== 200) {
-            await response.body?.cancel();
-            throw Error(response.status === 412 ? "SUCCESSOR_ALREADY_RESERVED" : "SUCCESSOR_CLAIM_UNCONFIRMED");
-        }
-        return this.confirmedGeneration(await response.json(), name, "SUCCESSOR_CLAIM_UNCONFIRMED");
+        // The protected controller must send this claim through the private relay.
+        // A lost response never falls back to a direct write.
+        if (!this.a1Journal || !this.rehearsalCurrent || !await this.rehearsalCurrent())
+            throw Error("A1_FORWARD_JOURNAL_AUTHORITY");
+        signal.throwIfAborted();
+        const generation = await this.a1Journal(expectedForwardClaim(nonce, decisionSha256));
+        signal.throwIfAborted();
+        if (!/^[1-9][0-9]{0,19}$/.test(generation) || !await this.rehearsalCurrent())
+            throw Error("A1_FORWARD_JOURNAL_UNCONFIRMED");
+        return generation;
     }
 
     private confirmedGeneration(value: unknown, name: string, diagnostic: string): string {

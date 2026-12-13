@@ -2,10 +2,12 @@
 // executable contract must match before the launcher can reserve a dispatch.
 import { isDeepStrictEqual } from "node:util";
 import { rehearsalWorker } from "../../../pbos/master-builder/vercel-remote-provider";
+import {expectedForwardClaim} from "../../../pbos/production-runtime/mission-forward-claim";
 import { attempt, uuid4 } from "./observer";
 
 const service = "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com";
-const routes = require("../../../pbos/genesis-state/mb03-storage-routes.cjs").storageRoutes({
+import candidate from "../../../infra/mb03/mission-001-forward-candidate.json";
+const rehearsalRoutes = require("../../../pbos/genesis-state/mb03-storage-routes.cjs").storageRoutes({
     CLOUD_RUN_JOB:"pbos-mb03-playbook-rehearsal",PBOS_REHEARSAL_STORAGE_ID:attempt
 });
 type Obj = Record<string,any>;
@@ -19,10 +21,20 @@ function keyed(list:unknown,key:string):Map<string,Obj> {
     }
     return result;
 }
+export function verifyForwardTask(task:Obj,nonce:string) {
+    expectedForwardClaim(nonce);
+    need(uuid4.test(nonce) && nonce!==attempt && nonce!==candidate.spentNonce);
+    checkTask(task,{seedSha:"",custodianKeySha:"44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a"},nonce);
+}
 export function verifyArmedTask(task:Obj, cfg:{seedSha:string;custodianKeySha:string}) {
+    checkTask(task,cfg);
+}
+function checkTask(task:Obj,cfg:{seedSha:string;custodianKeySha:string},forward?:string) {
+    const routes=forward ? require("../../../pbos/genesis-state/mb03-storage-routes.cjs").storageRoutes({
+        CLOUD_RUN_JOB:"pbos-mb03-playbook-codex"}) : rehearsalRoutes;
     const [c]=task.containers;
     need(c && !c.envFrom && isDeepStrictEqual(c.command,["/usr/local/bin/mb03-stage-secrets"]) &&
-        isDeepStrictEqual(c.args,["./node_modules/.bin/tsx","pbos/tools/mb03-protected-playbook-codex.ts","--disposable-rehearsal"]));
+        isDeepStrictEqual(c.args,["./node_modules/.bin/tsx","pbos/tools/mb03-protected-playbook-codex.ts",forward?"--forward-continuation":"--disposable-rehearsal"]));
     const env=keyed(c.env,"name");
     const allowedNames=new Set<string>();
     const literal=(name:string,pattern:RegExp)=>{
@@ -38,7 +50,7 @@ export function verifyArmedTask(task:Obj, cfg:{seedSha:string;custodianKeySha:st
     literal("PBOS_DISPOSABLE_AUTHORITY_ID",uuid4);
     literal("PBOS_PROVIDER_AUTHORITY_ID",/^[A-Za-z0-9._-]+$/);
     literal("PBOS_PROVIDER_ID",/^[A-Za-z0-9._-]+$/);
-    const expected={
+    const expected:Record<string,string>={
         PBOS_REHEARSAL_EXECUTION_APPROVED:"true", PBOS_MISSION_EXECUTION_APPROVED:"false",
         PBOS_REHEARSAL_DRAFT_ACK_DRILL:"withhold-one-create-response", PBOS_REHEARSAL_WRITER_BOT_ID:"365019426",
         PBOS_REHEARSAL_STORAGE_ID:attempt, PBOS_STATE_NAMESPACE:"mb03-rehearsal-"+attempt,
@@ -58,14 +70,31 @@ export function verifyArmedTask(task:Obj, cfg:{seedSha:string;custodianKeySha:st
         PBOS_PROVIDER_PUBLIC_KEY_FILE:"/var/lib/pbos-private/provider-public.pem",
         PBOS_PROVIDER_SIGNING_KEY_FILE:"/var/lib/pbos-private/provider-private.pem"
     };
+    if(forward) {
+        for (const name of Object.keys(expected)) if(name.startsWith("PBOS_REHEARSAL_") ||
+            ["PBOS_EXPECTED_NEON_DATABASE","PBOS_EXPECTED_NEON_BRANCH"].includes(name)) delete expected[name];
+        const d=candidate.deployment;
+        Object.assign(expected,{
+            PBOS_STATE_NAMESPACE:"mb03-stage4-synthetic-20261125", PBOS_EXPECTED_NEON_ROLE:"pbos_mb03_staging_executor",
+            PBOS_MISSION_EXECUTION_APPROVED:"true",PBOS_SUCCESSOR_OWNER_NONCE:forward,
+            PBOS_PLAYBOOK_SOURCE_SHA:d.playbookSource,PBOS_PLAYBOOK_IMAGE:d.workerImage,
+            PBOS_CODEX_BINARY_SHA256:d.codexBinary,PBOS_WORKER_MODEL:d.model,
+            PBOS_PROVIDER_PUBLIC_KEY_SHA256:d.providerPublicKeySha256,PBOS_PROVIDER_ID:d.providerId,
+            PBOS_PROVIDER_AUTHORITY_ID:d.providerAuthorityId,
+            PBOS_FORWARD_DECISION_FILE:"/var/lib/pbos-missions/forward-decision.json",
+            PBOS_FORWARD_REHEARSAL_FILE:"/var/lib/pbos-missions/forward-rehearsal.json"
+        });
+        literal("PBOS_FORWARD_APPROVAL_REF",/^projects\/pbos-genesis-staging\/secrets\/mb03-mission-001-recovery-approval\/versions\/[1-9][0-9]{0,18}$/);
+        literal("PBOS_FORWARD_IMAGE_BUILD_RUN_ID",/^[1-9][0-9]*$/);
+    }
     for(const [name,value] of Object.entries(expected)) {
         allowedNames.add(name);
         need(isDeepStrictEqual(env.get(name),{name,value}));
     }
-    literal("PBOS_EXPECTED_NEON_HOST",/^ep-crimson-hall-arwa9ba2(?:-pooler)?\.(?:[a-z0-9-]+\.)*neon\.tech$/);
+    literal("PBOS_EXPECTED_NEON_HOST",forward?/^ep-silent-lab-ar43qcr3(?:-pooler)?\.(?:[a-z0-9-]+\.)*neon\.tech$/:/^ep-crimson-hall-arwa9ba2(?:-pooler)?\.(?:[a-z0-9-]+\.)*neon\.tech$/);
     for(const name of ["PBOS_REHEARSAL_WRITER_GRANT_JSON","PBOS_VERCEL_SANDBOX_TOKEN","PBOS_RECOVERY_APPROVAL_JSON",
         "PBOS_SUCCESSOR_OWNER_NONCE","PBOS_GITHUB_APP_WRITER_GRANT_JSON","PBOS_GITHUB_APP_INSTALLATION_TOKEN",
-        "PBOS_PROVIDER_SIGNING_KEY_PEM","PBOS_PROVIDER_PUBLIC_KEY_PEM","PBOS_APPROVAL_PUBLIC_KEY_PEM"]) need(!env.has(name));
+        "PBOS_PROVIDER_SIGNING_KEY_PEM","PBOS_PROVIDER_PUBLIC_KEY_PEM","PBOS_APPROVAL_PUBLIC_KEY_PEM"]) if(!forward || name!=="PBOS_SUCCESSOR_OWNER_NONCE") need(!env.has(name));
     // The A1 grant pair is resolved only after the authorized execution is bound.
     const seen=new Set<string>();
     function numberedSecret(secret:unknown,version:unknown) {
@@ -73,12 +102,14 @@ export function verifyArmedTask(task:Obj, cfg:{seedSha:string;custodianKeySha:st
             /^(?:projects\/(?:211508256780|pbos-genesis-staging)\/secrets\/)?[A-Za-z0-9_-]+$/.test(secret) &&
             typeof version==="string" && /^[1-9][0-9]*$/.test(version));
         const id=secret.split("/").pop()!;
-        need(!seen.has(id) && !["mb03-rehearsal-writer-grant","mb03-rehearsal-vercel-token"].includes(id));
+        need(!seen.has(id) && !["mb03-rehearsal-writer-grant","mb03-rehearsal-vercel-token","mb03-staging-writer-grant","mb03-vercel-sandbox-token"].includes(id));
         seen.add(id);
         return id;
     }
     for(const [name,allowed] of [["PBOS_MODEL_ADMIN_CREDENTIAL","mb03-model-broker-admin-credential"],
-        ["PBOS_DATABASE_URL",undefined],["PBOS_CHECKPOINT_KEY_BASE64",undefined]] as const) {
+        ...(forward?[
+            ["PBOS_A1_HOST_DATABASE_URL",undefined],["PBOS_FORWARD_GITHUB_READ_TOKEN",undefined]
+        ] as const:[]),["PBOS_DATABASE_URL",undefined],["PBOS_CHECKPOINT_KEY_BASE64",undefined]] as const) {
         allowedNames.add(name);
         const entry=env.get(name), ref=entry?.valueSource?.secretKeyRef;
         need(entry && entry.value===undefined && ref);

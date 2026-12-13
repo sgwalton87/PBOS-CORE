@@ -1,5 +1,6 @@
 import { oneShotFetch } from "../../../pbos/master-builder/one-shot-fetch.cjs";
 import { boundedJson, googleWorkloadToken, timeLeft } from "./google-identity";
+import routes from "../../../pbos/genesis-state/mb03-storage-routes.json";
 import { bucket, evidencePrefix } from "./publisher";
 
 // Deployment must assign separate identities and prevent the worker/controller
@@ -14,7 +15,7 @@ function bearer(value: unknown): value is string {
 }
 
 export async function objectCredential(digest: string, deadline: number, signal: AbortSignal,
-    active: () => Promise<boolean>, request?: typeof fetch) {
+    active: () => Promise<boolean>, request?: typeof fetch,forward=false) {
     if (!/^(?!0{64})[a-f0-9]{64}$/.test(digest)) throw Error("A1_OBJECT_DIGEST");
     const identity = await googleWorkloadToken(publisherPrincipal, deadline, request);
     async function post(url: string, body: object, source?: string) {
@@ -43,9 +44,9 @@ export async function objectCredential(digest: string, deadline: number, signal:
     const expires = typeof parent.expireTime === "string" ? Date.parse(parent.expireTime) : NaN;
     if (!bearer(parent.accessToken) || !Number.isSafeInteger(expires) || expires > deadline || expires > Date.now() + ttl * 1000 ||
         expires <= Date.now()) throw Error("A1_WRITER_CREDENTIAL");
-    const path = "projects/_/buckets/" + bucket;
+    const path = "projects/_/buckets/" + (forward?routes.missionBucket:bucket);
     const rule = {availableResource: "//storage.googleapis.com/" + path, availablePermissions: [creatorRole],
-        availabilityCondition: {expression: "resource.name == '" + path + "/objects/" + evidencePrefix + "/" + digest + "'"}};
+        availabilityCondition: {expression: "resource.name == '" + path + "/objects/" + (forward?"synthetic/evidence":evidencePrefix) + "/" + digest + "'"}};
     const before = Date.now();
     const child = await post("https://sts.googleapis.com/v1/token", new URLSearchParams({
         grant_type: "urn:ietf:params:oauth:grant-type:token-exchange", requested_token_type: accessType,

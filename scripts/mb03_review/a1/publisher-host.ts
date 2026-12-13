@@ -7,7 +7,7 @@ import { requireA1Trust } from "../../../pbos/master-builder/storage-handoff";
 import type { NeonLeaseSql } from "../../../pbos/production-runtime/neon-fenced-lease-provider";
 import { privateDb, verifyHostDbRole } from "./host-db";
 import { googleWorkloadToken, timeLeft } from "./google-identity";
-import { attempt, publishOne, verifyPublisherInputs, type Publisher } from "./publisher";
+import { publicationScope, publishOne, verifyPublisherInputs, type Publisher } from "./publisher";
 import { objectCredential, publisherPrincipal, writerPrincipal } from "./publisher-credential";
 
 const role = "mb03_a1_publisher";
@@ -38,6 +38,8 @@ export function loadPublisherContext(read: (name: string, limit: number) => Buff
     const {manifest, rule, policy} = JSON.parse(read("approval.json",16_384).toString("utf8"));
     const operatorPublicPem = read("operator-public.pem",2048).toString("utf8");
     const providerPem = read("provider-public.pem",2048).toString("utf8");
+    const packageBytes=read("package.json",1_048_576);
+    const {attempt}=publicationScope(packageBytes);
     const expected = {schema:"mb03.a1.publisher-policy.v1",attempt,publisherPrincipal,writerPrincipal,
         databaseRole:role,operatorKeySha256:ed25519PublicPemFingerprint(operatorPublicPem),
         providerKeySha256:ed25519PublicPemFingerprint(providerPem),authorityId:policy.authorityId,
@@ -46,7 +48,7 @@ export function loadPublisherContext(read: (name: string, limit: number) => Buff
         typeof policy.authorityId === "string" && /^[\w.:-]{1,128}$/.test(policy.authorityId) &&
         typeof policy.providerId === "string" && /^[\w.:-]{1,128}$/.test(policy.providerId) &&
         /^[a-f0-9]{64}$/.test(policy.isolationProfile), "POLICY");
-    const inputs = {manifest,rule,operatorPublicPem,packageBytes:read("package.json",1_048_576),
+    const inputs = {manifest,rule,operatorPublicPem,packageBytes,
         trust:{authorityId:policy.authorityId,providerId:policy.providerId,
             publicKey:createPublicKey(providerPem),isolationProfile:policy.isolationProfile}};
     const {fileExpiry} = verifyPublisherInputs(inputs);
@@ -79,7 +81,7 @@ async function readContext(db: NeonLeaseSql, inputs: Inputs, expectedPackage: st
     };
     const cutoff = millis(cutoff_ms), startedMs = started_ms === null ? null : millis(started_ms);
     check((execution === null || typeof execution === "string" && execution.length <= 63 &&
-        /^pbos-mb03-playbook-rehearsal-[a-z0-9]+$/.test(execution)) && typeof sent === "boolean" &&
+        (publicationScope(inputs.packageBytes).forward?/^pbos-mb03-playbook-codex-[a-z0-9]+$/:/^pbos-mb03-playbook-rehearsal-[a-z0-9]+$/).test(execution)) && typeof sent === "boolean" &&
         typeof candidate === "boolean" && typeof claimed === "boolean" && Date.now() < cutoff, "CONTEXT");
     return {execution,startedMs,cutoff,sent,candidate,claimed} satisfies Context;
 }
@@ -118,7 +120,7 @@ export async function runPublisher(mount: Mounted, db: NeonLeaseSql, request?: t
     const digest = await publishOne({...inputs,db,execution,upload:request,executionStartedAt:startedMs,
         authorize: async (manifest, pkg, run, policy) => manifest === inputs.manifest && pkg === packageSha &&
             run === execution && policy === inputs.rule.policySha && await active(),
-        token: (value, end, signal) => objectCredential(value,Math.min(end,cutoff),signal,active,request),
+        token: (value, end, signal) => objectCredential(value,Math.min(end,cutoff),signal,active,request,publicationScope(inputs.packageBytes).forward),
         retain: async (record,ticket,value) => {
             const saved = await db.query("SELECT mb03_a1.archive_response($1::uuid,$2::text,$3::text) AS ref",
                 [ticket,value,record]);

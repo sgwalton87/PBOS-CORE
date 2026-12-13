@@ -10,12 +10,18 @@ import { buildProtectedRehearsalFile, previewProtectedRehearsalApproval } from "
 import { boundedJson, timeLeft, googleWorkloadToken } from "./google-identity";
 import { readRuntime, staticRuntimePins, verifyJob, type Runtime } from "./cloud-run-host";
 import { privateDb } from "./host-db";
-import { attempt, resource } from "./observer";
+import {validateForwardDecisionDocument} from "../../../pbos/production-runtime/mission-forward-decision";
+import {forwardTarget,missionCustody,forwardPackage} from "./forward-package";
+import prior from "../../../infra/mb03/mission-001-continuation-review.json";
+import {expectedForwardClaim} from "../../../pbos/production-runtime/mission-forward-claim";
+import { attempt, resource,forwardResource } from "./observer";
 import { assertActivation } from "./activation-projection";
 import { a1GateText, a1ExecutiveText, readDecision, owner, reviewer } from "../../../pbos/production-runtime/mission001-a1-decisions";
 const credentialNames = ["mb03-rehearsal-writer-grant", "mb03-rehearsal-vercel-token"]
     .map(name => "projects/pbos-genesis-staging/secrets/" + name);
 
+const missionCredentials=["mb03-staging-writer-grant","mb03-vercel-sandbox-token"]
+    .map(name=>"projects/pbos-genesis-staging/secrets/"+name);
 export { readDecision };
 const mission = "MB03-MISSION-001";
 const writer = 365019426;
@@ -52,14 +58,20 @@ const mutationFields = ["seedGeneration","seedSha256","maxReplacements","sourceS
 export function reviewBoundary(doc: Record<string,any>, registeredFingerprint: string) {
     fields(doc,["schema","attempt","missionId","runtime","mutationPolicy","policySha","custodian","budget",
         "release","target","operations","credentialNames","maxDurationMs","activationProjection"]);
-    check(doc.schema === "pbos.mb03.a1.gate-boundary.v1" && doc.attempt === attempt && doc.missionId === mission &&
+    const forward=doc.runtime?.job===forwardResource;
+    if(forward){
+        expectedForwardClaim(doc.attempt,doc.policySha);
+        check(doc.attempt!==attempt && registeredFingerprint===missionCustody,"MISSION_SCOPE");
+    }
+    check(doc.schema === "pbos.mb03.a1.gate-boundary.v1" && (forward || doc.attempt === attempt) && doc.missionId === mission &&
         doc.custodian === "viveca-walton" && sha(registeredFingerprint) && sha(doc.policySha) && doc.maxDurationMs === 900000 &&
-        isDeepStrictEqual(doc.target,deployment) && isDeepStrictEqual(doc.operations,operations) &&
-        isDeepStrictEqual(doc.credentialNames,credentialNames), "SCOPE");
+        isDeepStrictEqual(doc.target,forward?forwardTarget:deployment) && isDeepStrictEqual(doc.operations,forward?
+            ["dispatch-once","worker-edit-one-file","journal-create-only","evidence-create-only","publish-one-draft"]:operations) &&
+        isDeepStrictEqual(doc.credentialNames,forward?missionCredentials:credentialNames), "SCOPE");
     fields(doc.runtime,runtimeFields.filter(k=>k!=="etag"));
     fields(doc.mutationPolicy,mutationFields);
     staticRuntimePins(doc,false);
-    assertActivation(doc.activationProjection,doc.runtime,false);
+    assertActivation(doc.activationProjection,doc.runtime,false,forward);
     fields(doc.release,["coreCommit","custodianKeySha256","containmentReceiptSha256","killSwitch","revocationReceiptSha256"]);
     check(typeof doc.release.coreCommit === "string" && /^(?!0{40})[a-f0-9]{40}$/.test(doc.release.coreCommit) &&
         doc.release.custodianKeySha256 === registeredFingerprint && sha(doc.release.containmentReceiptSha256) &&
@@ -69,8 +81,10 @@ export function reviewBoundary(doc: Record<string,any>, registeredFingerprint: s
         sha(doc.budget.enforcementSha256), "FUNDING");
     const m=doc.mutationPolicy;
     check(typeof m.seedGeneration === "string" && /^[1-9][0-9]{0,19}$/.test(m.seedGeneration) &&
-        sha(m.seedSha256) && positive(m.maxReplacements) && m.maxReplacements <= 2147483647 &&
-        m.sourceSha === rehearsalWorker.source, "MUTATION_SCOPE");
+        sha(m.seedSha256) && (forward ?
+            m.maxReplacements===0 && m.seedGeneration===prior.decision.stateGeneration &&
+            m.seedSha256===prior.decision.stateSha256 && m.sourceSha===prior.decision.originalSource :
+            positive(m.maxReplacements) && m.maxReplacements <= 2147483647 && m.sourceSha === rehearsalWorker.source), "MUTATION_SCOPE");
     return evidenceDigest(evidenceJson(doc));
 }
 
@@ -78,37 +92,46 @@ export function readManifest(bytes: Buffer, registeredFingerprint: string, obser
     const text = decode(bytes,262144), doc = JSON.parse(text);
     check(text === evidenceJson(doc), "CANONICAL");
     fields(doc,["schema","missionId","attempt","runtime","policySha","mutationPolicy","release","credentials",
-        "gateAComment","custodian","target","operations","budget","activationProjection","credentialWindow"]);
+        "gateAComment","custodian","target","operations","budget","activationProjection","credentialWindow",
+        ...(doc.runtime?.job===forwardResource?["forwardDecision"]:[])]);
     check(doc.schema === "pbos.mb03.a1.manifest.v1" && positive(doc.gateAComment), "SCOPE");
     const cfg = readRuntime(bytes, observedAt);
+    if(cfg.forwardNonce){
+        const {decision:d}=validateForwardDecisionDocument(doc.forwardDecision);
+        check(d.nonce===cfg.forwardNonce && d.coreCommit===doc.release?.coreCommit &&
+            d.deployment.jobGeneration===cfg.generation && d.deployment.controllerImage===cfg.image &&
+            d.executionCount===cfg.executionCount,"FORWARD_DECISION");
+    }
     fields(doc.runtime,[...runtimeFields,"validFrom","expires"]);
     fields(doc.mutationPolicy,[...mutationFields,"deadline"]);
     fields(doc.credentials,["writer","sandbox"]);
+    const names=cfg.forwardNonce?missionCredentials:credentialNames;
     const refs=[doc.credentials.writer,doc.credentials.sandbox];
     check(refs.every((ref,index) => typeof ref === "string" &&
-        ref.startsWith(credentialNames[index]+"/versions/") &&
-        /^[1-9][0-9]*$/.test(ref.slice(credentialNames[index].length+10))), "CREDENTIAL_REFERENCE");
+        ref.startsWith(names[index]+"/versions/") &&
+        /^[1-9][0-9]*$/.test(ref.slice(names[index].length+10))), "CREDENTIAL_REFERENCE");
     const w=doc.credentialWindow;
     fields(w,["deadlineUtc","githubExpiresAt","attempt","credentialVersion"]);
-    check(w.attempt===attempt && positive(w.credentialVersion) &&
+    check(w.attempt===doc.attempt && positive(w.credentialVersion) &&
         refs.every(ref=>ref.endsWith("/versions/"+w.credentialVersion)) &&
         typeof w.deadlineUtc==="string" && typeof w.githubExpiresAt==="string" &&
         /(?:Z|[+]00:00)$/.test(w.deadlineUtc) && /(?:Z|[+]00:00)$/.test(w.githubExpiresAt) &&
         cfg.expires <= Date.parse(w.deadlineUtc) && Date.parse(w.deadlineUtc) <= Date.parse(w.githubExpiresAt)-120000,
         "CREDENTIAL_WINDOW");
-    assertActivation(doc.activationProjection,doc.runtime,true);
+    assertActivation(doc.activationProjection,doc.runtime,true,!!cfg.forwardNonce);
     const {validFrom,expires,etag,...runtime} = doc.runtime;
     const {deadline,...mutationPolicy} = doc.mutationPolicy;
     check(deadline === cfg.expires,"MUTATION_SCOPE");
     const scope={schema:"pbos.mb03.a1.gate-boundary.v1",attempt:doc.attempt,missionId:doc.missionId,
         runtime,mutationPolicy,policySha:doc.policySha,custodian:doc.custodian,budget:doc.budget,
-        release:doc.release,target:doc.target,operations:doc.operations,credentialNames,maxDurationMs:900000,
+        release:doc.release,target:doc.target,operations:doc.operations,credentialNames:names,maxDurationMs:900000,
         activationProjection:doc.activationProjection};
     return {doc,cfg,boundary:reviewBoundary(scope,registeredFingerprint),scope};
 }
 export function readCustodyManifest(bytes: Buffer, publicPem: string) {
-    check(ed25519PublicPemFingerprint(publicPem) === custody, "CUSTODIAN");
-    return readManifest(bytes,custody);
+    const expected=JSON.parse(decode(bytes,262144)).runtime?.job===forwardResource?missionCustody:custody;
+    check(ed25519PublicPemFingerprint(publicPem) === expected, "CUSTODIAN");
+    return readManifest(bytes,expected);
 }
 export const gateText = (sha: string) => a1GateText(attempt, sha);
 export const executiveText = (manifest: string, signature: string) =>
@@ -128,7 +151,7 @@ export async function readIssuerProvider(cfg:Runtime,request:typeof fetch=fetch)
         return boundedJson(result,1048576);
     }
     const [job,...versions]=await Promise.all([
-        get("https://run.googleapis.com/v2/"+resource),
+        get("https://run.googleapis.com/v2/"+(cfg.forwardNonce?forwardResource:resource)),
         ...[cfg.writerRef,cfg.sandboxRef].map(ref=>get("https://secretmanager.googleapis.com/v1/"+ref))]);
     verifyJob(job as Parameters<typeof verifyJob>[0],cfg,"launch");
     for(const [index,version] of versions.entries()){
@@ -169,9 +192,9 @@ export async function verifyIssuerRole(db: NeonLeaseSql) {
     check(res.rows.length === 1 && res.rows[0].ok === true, "DB_PRIVILEGES");
 }
 
-async function requireAvailable(db:NeonLeaseSql) {
+async function requireAvailable(db:NeonLeaseSql,nonce:string=attempt) {
     await verifyIssuerRole(db);
-    const availability=await db.query("SELECT mb03_a1.issuer_available($1::uuid) AS ok",[attempt]);
+    const availability=await db.query("SELECT mb03_a1.issuer_available($1::uuid) AS ok",[nonce]);
     check(availability.rows.length===1 && availability.rows[0].ok===true,"ALREADY_USED_WITHDRAWN_OR_LEASED");
 }
 
@@ -179,6 +202,14 @@ function verifiedPackage(bytes: Buffer, packageBytes: Buffer, publicPem: string,
     const {doc,cfg,boundary} = readManifest(bytes,registeredFingerprint,observedAt);
     const packageText = decode(packageBytes,1048576), file = JSON.parse(packageText);
     check(packageText === JSON.stringify(file) || packageText === evidenceJson(file),"PACKAGE_ENCODING");
+    if(cfg.forwardNonce){
+        const {approval,decisions}=forwardPackage(packageBytes,publicPem,cfg.manifest,observedAt);
+        const p=approval.payload;
+        check(p.nonce===cfg.forwardNonce && p.scopeDigest===doc.forwardDecision.decisionSha256 && p.a1BoundarySha256===boundary &&
+            decisions.gateAComment===doc.gateAComment && Date.parse(p.issuedAt)===cfg.validFrom &&
+            Date.parse(p.expiresAt)===cfg.expires,"MISSION_AUTHORITY");
+        return {doc,cfg,boundary,ownerBody:decisions.executive,expectedOwner:decisions.ownerComment};
+    }
     const payload = file.approval?.payload;
     check(ed25519PublicPemFingerprint(publicPem) === registeredFingerprint && payload?.operatorId === doc.custodian &&
         payload.a1ManifestSha256 === cfg.manifest && Date.parse(payload.issuedAt) === cfg.validFrom &&
@@ -198,7 +229,7 @@ function verifiedPackage(bytes: Buffer, packageBytes: Buffer, publicPem: string,
 // Historical validation uses the server-recorded entry time. It creates no current authority.
 export function readArchivedPackage(bytes:Buffer, packageBytes:Buffer, pem:string, startedAt:number) {
     check(Number.isSafeInteger(startedAt) && startedAt<=Date.now(),"ARCHIVE_TIME");
-    return verifiedPackage(bytes,packageBytes,pem,custody,startedAt);
+    return verifiedPackage(bytes,packageBytes,pem,JSON.parse(decode(bytes,262144)).runtime?.job===forwardResource?missionCustody:custody,startedAt);
 }
 
 /** No retry, including the indeterminate response to the INSERT. Both comments are
@@ -206,21 +237,22 @@ export function readArchivedPackage(bytes:Buffer, packageBytes:Buffer, pem:strin
 export async function issue(db: NeonLeaseSql, bytes: Buffer, packageBytes: Buffer, publicPem: string,
     registeredFingerprint: string, ownerComment: number, token: string, request: typeof fetch = fetch,
     verifyProvider: (cfg: Runtime)=>Promise<void> = readIssuerProvider) {
-    const {doc,cfg,boundary,ownerBody} = verifiedPackage(bytes,packageBytes,publicPem,registeredFingerprint);
-    await Promise.all([requireAvailable(db),verifyProvider(cfg)]);
+    const {doc,cfg,boundary,ownerBody,expectedOwner} = verifiedPackage(bytes,packageBytes,publicPem,registeredFingerprint);
+    if(cfg.forwardNonce) check(ownerComment===expectedOwner,"OWNER_ID");
+    await Promise.all([requireAvailable(db,cfg.forwardNonce),verifyProvider(cfg)]);
     const [gateAt,executiveAt] = await Promise.all([
-        readDecision(doc.gateAComment,95,reviewer,gateText(boundary),cfg.expires,token,request),
+        readDecision(doc.gateAComment,95,reviewer,a1GateText(doc.attempt,boundary),cfg.expires,token,request),
         readDecision(ownerComment,324,owner,ownerBody,
             cfg.expires,token,request)
     ]);
-    check(gateAt <= cfg.validFrom && executiveAt >= Math.floor(cfg.validFrom/1000)*1000 &&
+    check(gateAt <= cfg.validFrom && gateAt<=executiveAt && executiveAt >= Math.floor(cfg.validFrom/1000)*1000 &&
         Date.now() >= cfg.validFrom && Date.now() < cfg.expires, "DECISION_WINDOW");
     // The global unused-nonce check belongs in atomic reserve and worker admission.
     const result = await db.query(`INSERT INTO mb03_a1.admission
         (attempt,manifest,package_sha,policy_sha,release_digest,job_generation,valid_from,expires,writer_ref,sandbox_ref)
         SELECT $1::uuid,$2,$3,$4,$5,$6::bigint,$7::timestamptz,$8::timestamptz,$9::text,$10::text
         WHERE clock_timestamp() >= $7::timestamptz AND clock_timestamp() < $8::timestamptz RETURNING 1 AS issued`,
-        [attempt,cfg.manifest,evidenceDigest(packageBytes),doc.policySha,cfg.image.split("@")[1],cfg.generation,
+        [doc.attempt,cfg.manifest,evidenceDigest(packageBytes),doc.policySha,cfg.image.split("@")[1],cfg.generation,
             new Date(cfg.validFrom).toISOString(),new Date(cfg.expires).toISOString(),cfg.writerRef,cfg.sandboxRef]);
     check(result.rows.length === 1 && result.rows[0].issued === 1, "INSERT_UNCONFIRMED");
 }
@@ -252,8 +284,8 @@ async function main() {
         check(!publicFile && !packageFile && !comment,"ARGUMENTS");
         const text=decode(bytes,262144), scope=JSON.parse(text);
         check(text===evidenceJson(scope),"CANONICAL");
-        const digest=reviewBoundary(scope,custody);
-        console.log(JSON.stringify({boundarySha256:digest,reviewText:gateText(digest)}));
+        const digest=reviewBoundary(scope,scope.runtime?.job===forwardResource?missionCustody:custody);
+        console.log(JSON.stringify({boundarySha256:digest,reviewText:a1GateText(scope.attempt,digest)}));
         return;
     }
     check(publicFile,"ARGUMENTS");
@@ -262,23 +294,27 @@ async function main() {
     const token = process.env.PBOS_A1_GITHUB_READ_TOKEN ?? "";
     if (mode === "owner-text") {
         check(packageFile && !comment,"ARGUMENTS");
-        const {ownerBody}=verifiedPackage(bytes,readFileSync(packageFile),pem,custody);
+        const {ownerBody}=verifiedPackage(bytes,readFileSync(packageFile),pem,cfg.custodianKeySha);
         console.log(ownerBody);
         return;
     }
     if (mode === "preview") {
         check(!packageFile && !comment, "ARGUMENTS");
         const db=await privateDb(process.env.PBOS_A1_HOST_DATABASE_URL ?? "",role,cfg.expires);
-        await Promise.all([requireAvailable(db),readIssuerProvider(cfg)]);
-        const gateAt = await readDecision(doc.gateAComment,95,reviewer,gateText(boundary),cfg.expires,token);
+        await Promise.all([requireAvailable(db,cfg.forwardNonce),readIssuerProvider(cfg)]);
+        const gateAt = await readDecision(doc.gateAComment,95,reviewer,a1GateText(doc.attempt,boundary),cfg.expires,token);
         check(gateAt <= cfg.validFrom, "GATE_WINDOW");
+        if(cfg.forwardNonce){
+            console.log(JSON.stringify({attempt:cfg.forwardNonce,boundary,manifest:cfg.manifest,admissionIssued:false}));
+            return;
+        }
         console.log(JSON.stringify(previewProtectedRehearsalApproval(doc.custodian,{storageId:attempt,writerBotId:writer,
             publicKeyPem:pem,ackDrill:true,a1ManifestSha256:cfg.manifest},new Date(cfg.validFrom))));
         return;
     }
     check(packageFile && comment && /^[1-9]\d*$/.test(comment), "ARGUMENTS");
     const db = await privateDb(process.env.PBOS_A1_HOST_DATABASE_URL ?? "",role,cfg.expires);
-    await issue(db,bytes,readFileSync(packageFile),pem,custody,Number(comment),token);
+    await issue(db,bytes,readFileSync(packageFile),pem,cfg.custodianKeySha,Number(comment),token);
     console.log("Admission recorded for the independently approved manifest.");
 }
 if (require.main === module) main().catch(error => {

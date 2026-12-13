@@ -16,7 +16,7 @@ if [ "$#" -ge 3 ] && [ "$1" = "./node_modules/.bin/tsx" ] &&
      [ "$(readlink -f "$public")" != /run/secrets/mb03/operator/public.pem ] ||
      [ "$(wc -c < "$public")" -gt 16384 ] ||
      ! gosu node ./node_modules/.bin/tsx --eval \
-      'require("./pbos/tools/mb03-protected-playbook-codex.ts").preflightProtectedForward(process.env, () => require("node:fs").readFileSync(0,"utf8"))' \
+      'process.exitCode=2; require("./pbos/tools/mb03-protected-playbook-codex.ts").preflightForwardReference(process.env, () => require("node:fs").readFileSync(0,"utf8")).then(()=>{process.exitCode=0},()=>{})' \
       < "$public" >/dev/null 2>&1; then
     echo 'MB03_SECRET_STAGE:forward-execution-not-authorized' >&2
     exit 2

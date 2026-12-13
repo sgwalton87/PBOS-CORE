@@ -8,6 +8,7 @@ import { a1SigningBytes, verifyA1Signature } from "../../../pbos/master-builder/
 import { evidenceDigest, evidenceJson, remoteKeyFingerprint } from "../../../pbos/master-builder/remote-attestation";
 import { verifyProvision, verifyRemoteReturn, verifyRemoteDisposal,
     type RemoteWorkerTrust } from "../../../pbos/master-builder/trusted-remote-worker";
+import {forwardPackage} from "./forward-package";
 import routes from "../../../pbos/genesis-state/mb03-storage-routes.json";
 
 export const attempt = "1de355a4-a25a-44bd-8086-ba546b5613b0";
@@ -39,15 +40,23 @@ function check(ok: unknown): asserts ok {
 }
 
 /** Verify only values available before dispatch. An unassigned execution is never signed. */
+export function publicationScope(bytes:Buffer) {
+    const raw=JSON.parse(bytes.toString("utf8"));
+    return raw.payload?.schema==="pbos.hosted-forward-continuation.v1" ?
+        {forward:true,attempt:raw.payload.nonce,bucket:routes.missionBucket,evidencePrefix:"synthetic/evidence",job:"pbos-mb03-playbook-codex"} :
+        {forward:false,attempt,bucket,evidencePrefix,job:routes.rehearsalJob};
+}
 export function verifyPublisherInputs(host: Pick<Publisher,"trust"|"rule"|"packageBytes"|"operatorPublicPem"|"manifest">) {
     const {trust, manifest, rule: {policySha, issued, expires, signature}} = host;
     check(sha.test(manifest) && sha.test(policySha) && Buffer.isBuffer(host.packageBytes) &&
         host.packageBytes.length > 0 && host.packageBytes.length <= 1_048_576);
-    const file: ProtectedRehearsalFile = JSON.parse(host.packageBytes.toString("utf8"));
+    const scope=publicationScope(host.packageBytes);
+    const file=scope.forward?forwardPackage(host.packageBytes,host.operatorPublicPem,manifest,Date.now()):
+        JSON.parse(host.packageBytes.toString("utf8")) as ProtectedRehearsalFile;
     check(file.approval.payload.a1ManifestSha256 === manifest);
     const fileExpiry = Date.parse(file.approval.payload.expiresAt);
-    const rule = {schema:"mb03.a1.rule.v1",attempt,policySha,issued,expires,bucket,evidencePrefix,
-        job:routes.rehearsalJob,authority:trust.authorityId,provider:trust.providerId,
+    const rule = {schema:"mb03.a1.rule.v1",attempt:scope.attempt,policySha,issued,expires,bucket:scope.bucket,evidencePrefix:scope.evidencePrefix,
+        job:scope.job,authority:trust.authorityId,provider:trust.providerId,
         providerKey:remoteKeyFingerprint(trust.publicKey),isolationProfile:trust.isolationProfile,
         operation:"objects.insert/media",ifGenerationMatch:"0",limit:1};
     function verifyRule() {
@@ -57,9 +66,9 @@ export function verifyPublisherInputs(host: Pick<Publisher,"trust"|"rule"|"packa
         verifyA1Signature("reviewer",rule,signature,issued);
     }
     verifyRule();
-    validateProtectedRehearsalFile(file,{storageId:attempt,writerBotId:365019426,
+    if(!scope.forward) validateProtectedRehearsalFile(file as ProtectedRehearsalFile,{storageId:attempt,writerBotId:365019426,
         publicKeyPem:host.operatorPublicPem,ackDrill:true,a1ManifestSha256:manifest});
-    return {file, fileExpiry, verifyRule};
+    return {file, fileExpiry, verifyRule,scope};
 }
 
 /** A null result means no eligible candidate. Once claimed, never post a second time. */
@@ -67,10 +76,11 @@ export async function publishOne(host: Publisher) {
     const {db, manifest, execution, trust, executionStartedAt} = host;
     const {policySha, issued, expires} = host.rule;
     const packageSha = evidenceDigest(host.packageBytes);
-    const {file, fileExpiry, verifyRule} = verifyPublisherInputs(host);
+    const {file, fileExpiry, verifyRule,scope} = verifyPublisherInputs(host);
+    const {bucket,evidencePrefix,job}=scope;
     check(Number.isSafeInteger(executionStartedAt) && issued <= executionStartedAt &&
         executionStartedAt <= Date.now() && executionStartedAt >= Date.parse(file.approval.payload.issuedAt) &&
-        execution.length <= 63 && /^pbos-mb03-playbook-rehearsal-[a-z0-9]+$/.test(execution));
+        execution.length <= 63 && (scope.forward?/^pbos-mb03-playbook-codex-[a-z0-9]+$/:/^pbos-mb03-playbook-rehearsal-[a-z0-9]+$/).test(execution));
     check(await host.authorize(manifest,packageSha,execution,policySha) === true);
     const {rows} = await db.query("SELECT * FROM mb03_a1.claim_bytes($1::text,$2::text,$3::text)",
         [manifest,packageSha,execution]);
@@ -87,7 +97,7 @@ export async function publishOne(host: Publisher) {
     const exact = {schema:"pbos.mb03.hosted-remote-worker.v1",binding:expected,provision,receipt,disposal,manifest:outputs};
     check(Number.isSafeInteger(preparedAt) && executionStartedAt <= preparedAt && preparedAt <= Date.now() &&
         deadline <= fileExpiry && Date.now() < deadline &&
-        body === evidenceJson({schema:"mb03.retained.v1",bucket,evidencePrefix,job:routes.rehearsalJob,
+        body === evidenceJson({schema:"mb03.retained.v1",bucket,evidencePrefix,job,
             execution,preparedAt,retainUntil:new Date(preparedAt+900_000+90*86_400_000).toISOString(),value:exact}));
     for (const envelope of [provision,receipt,disposal])
         check(Object.keys(envelope).sort().join(",") === "payload,signature");

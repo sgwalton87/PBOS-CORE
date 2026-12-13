@@ -254,7 +254,7 @@ export function deriveForwardPredecessorHistory(job: Json, listing: Json, curren
     assert.equal(task.serviceAccountName, job.spec.template.spec.template.spec.serviceAccountName, "FORWARD_EXECUTION_SERVICE_ACCOUNT");
     for (const name of Object.values(ENV_PINS)) assert.equal(literal(actual, name), literal(expected, name), "FORWARD_EXECUTION_ENV");
     assert.equal(literal(actual, "PBOS_SUCCESSOR_OWNER_NONCE"), ownerNonce, "FORWARD_EXECUTION_NONCE");
-    const ephemeral = new Set(["PBOS_RECOVERY_APPROVAL_JSON", "PBOS_SUCCESSOR_OWNER_NONCE", "PBOS_GITHUB_APP_WRITER_GRANT_JSON"]);
+    const ephemeral = new Set(["PBOS_RECOVERY_APPROVAL_JSON", "PBOS_SUCCESSOR_OWNER_NONCE"]);
     const projectTask = (value: Json, planned = false) => {
         const projected = structuredClone(value);
         const primary = one<Json>(projected.containers, "FORWARD_EXECUTION_CONTAINER");

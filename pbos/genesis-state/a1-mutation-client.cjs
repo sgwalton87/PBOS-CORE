@@ -15,9 +15,13 @@ async function identityToken(http, signal) {
 }
 async function sendMutation(command, http = oneShotMutations) {
     const {kind,expected,body,proof} = command;
+    const forward = process.env.CLOUD_RUN_JOB==="pbos-mb03-playbook-codex" &&
+        process.env.PBOS_REHEARSAL_STORAGE_ID===undefined && kind==="journal" && expected==="0" &&
+        process.env.PBOS_MISSION_EXECUTION_APPROVED==="true" &&
+        /^pbos-mb03-playbook-codex-[a-z0-9]+$/.test(proof?.execution);
     if (!proof || proof.execution !== process.env.CLOUD_RUN_EXECUTION ||
-        process.env.CLOUD_RUN_JOB !== "pbos-mb03-playbook-rehearsal" ||
-        process.env.PBOS_REHEARSAL_STORAGE_ID !== attempt ||
+        (!forward && (process.env.CLOUD_RUN_JOB !== "pbos-mb03-playbook-rehearsal" ||
+        process.env.PBOS_REHEARSAL_STORAGE_ID !== attempt)) ||
         !["state","journal"].includes(kind) || typeof body !== "string" ||
         !Number.isSafeInteger(proof.expires) || proof.expires<=Date.now()) throw Error("A1_MUTATION_SCOPE");
     const signal = AbortSignal.timeout(Math.min(20000, proof.expires-Date.now()));

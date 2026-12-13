@@ -1,0 +1,160 @@
+import {randomUUID} from "node:crypto";
+import {describe,expect,it,vi} from "vitest";
+import {rehearsalWorker} from "../../../pbos/master-builder/vercel-remote-provider";
+import {evidenceDigest,evidenceJson} from "../../../pbos/master-builder/remote-attestation";
+import {requireProtectedMb03Environment} from "../../../pbos/tools/mb03-protected-playbook-codex";
+import {constructForwardDeploymentDecision} from "../../../pbos/production-runtime/mission-forward-decision";
+import {forwardFence,forwardResource as leaseResource} from "../../../pbos/production-runtime/mission001-forward-fence";
+import type {HostedExecutionDependencies} from "../../../pbos/production-runtime/hosted-approved-mission";
+import type {NeonLeaseSql} from "../../../pbos/production-runtime/neon-fenced-lease-provider";
+import {readForwardApproval} from "../../../pbos/production-runtime/a1-credentials";
+import {validateForwardDbTarget} from "../../../pbos/production-runtime/mission001-forward-db";
+import {expectedForwardClaim} from "../../../pbos/production-runtime/mission-forward-claim";
+import candidate from "../../../infra/mb03/mission-001-forward-candidate.json";
+import prior from "../../../infra/mb03/mission-001-continuation-review.json";
+import routes from "../../../pbos/genesis-state/mb03-storage-routes.json";
+import {attempt,forwardResource} from "./observer";
+import {projectActivation} from "./activation-projection";
+import {readManifest} from "./issuer";
+import {verifyJob} from "./cloud-run-host";
+import {forwardTarget,missionCustody} from "./forward-package";
+import {applyMutation,mutationPolicy} from "./mutation-service";
+import {publicationScope} from "./publisher";
+
+const hash=evidenceDigest;
+const {makeArmedFixtureTask}=require("./runtime-fixture.cjs");
+function fixture(){
+    const now=Date.now(),nonce=randomUUID(),d=candidate.deployment;
+    const image=d.controllerImage.split("@")[0]+"@sha256:"+hash("controller");
+    const t=makeArmedFixtureTask(image,"a".repeat(64),missionCustody,{rehearsalWorker,attempt});
+    const c=t.containers[0];
+    c.args[2]="--recover-plan-ready";
+    const env=new Map<string,any>(c.env.map((e:any)=>[e.name,e]));
+    for(const n of env.keys()) if(n.startsWith("PBOS_REHEARSAL_") ||
+        ["PBOS_EXPECTED_NEON_BRANCH","PBOS_EXPECTED_NEON_DATABASE"].includes(n)) env.delete(n);
+    for(const [name,value] of Object.entries({
+        PBOS_EXPECTED_NEON_ROLE:"pbos_mb03_staging_executor",PBOS_EXPECTED_NEON_HOST:"ep-silent-lab-ar43qcr3.test.neon.tech",
+        PBOS_PLAYBOOK_SOURCE_SHA:d.playbookSource,PBOS_PLAYBOOK_IMAGE:d.workerImage,PBOS_CODEX_BINARY_SHA256:d.codexBinary,
+        PBOS_STATE_NAMESPACE:"mb03-stage4-synthetic-20261125",PBOS_DISPATCH_JOURNAL_BUCKET:routes.missionJournalBucket,
+        PBOS_PROVIDER_PUBLIC_KEY_SHA256:d.providerPublicKeySha256,PBOS_PROVIDER_AUTHORITY_ID:d.providerAuthorityId,
+        PBOS_PROVIDER_ID:d.providerId,PBOS_SUCCESSOR_OWNER_NONCE:nonce,PBOS_FORWARD_IMAGE_BUILD_RUN_ID:"10001",
+        PBOS_FORWARD_APPROVAL_REF:"projects/pbos-genesis-staging/secrets/mb03-mission-001-recovery-approval/versions/9",
+        PBOS_FORWARD_DECISION_FILE:"/var/lib/pbos-missions/forward-decision.json",
+        PBOS_FORWARD_REHEARSAL_FILE:"/var/lib/pbos-missions/forward-rehearsal.json"
+    })) env.set(name,{name,value});
+    for(const [name,secret] of Object.entries({PBOS_DATABASE_URL:"fixture-mission",
+        PBOS_A1_HOST_DATABASE_URL:"fixture-controller",PBOS_FORWARD_GITHUB_READ_TOKEN:"fixture-read"}))
+        env.set(name,{name,valueSource:{secretKeyRef:{secret,version:"1"}}});
+    c.env=[...env.values()];
+    for(const v of t.volumes) if(["state","evidence"].includes(v.name)){
+        v.gcs.bucket=routes.missionBucket;
+        v.gcs.mountOptions=["only-dir=synthetic"+(v.name==="state"?"":"/evidence")];
+    }
+    const job={name:forwardResource,uid:"573e3868-7259-4621-bae3-329ebbb44079",generation:"52",observedGeneration:"52",
+        executionCount:34,etag:"fixture-inert",terminalCondition:{type:"Ready",state:"CONDITION_SUCCEEDED"},
+        template:{taskCount:1,parallelism:1,template:t}};
+    const projection=projectActivation(job,nonce);
+    const armed=structuredClone(job);
+    armed.observedGeneration=armed.generation="53";
+    armed.etag="fixture-armed";
+    const container=armed.template.template.containers[0];
+    container.args[2]="--forward-continuation";
+    container.env.find((e:any)=>e.name==="PBOS_MISSION_EXECUTION_APPROVED").value="true";
+    const runtime={schema:"pbos.mb03.a1.cloud-run.v1",job:job.name,jobUid:job.uid,generation:armed.generation,etag:armed.etag,
+        image,taskSha:projection.armedTaskSha,jobTemplateSha:projection.armedJobTemplateSha,
+        executionCount:34,validFrom:now,expires:now+600000,launcherDbRole:"mb03_a1_launcher",observerDbRole:"mb03_a1_observer",
+        launcher:"fixture-launcher@pbos-genesis-staging.iam.gserviceaccount.com",
+        observer:"fixture-observer@pbos-genesis-staging.iam.gserviceaccount.com"};
+    const deployment={...d,controllerImage:image,jobGeneration:armed.generation,jobSpecSha256:hash("fixture-spec")};
+    const coreCommit="c".repeat(40);
+    const forwardDecision=constructForwardDeploymentDecision({nonce,coreCommit,deployment,observedDeployment:deployment,
+        executionCount:34,latestExecution:candidate.latestExecution,rehearsalReceiptSha256:hash("fixture"),rehearsalReviewComment:123});
+    const doc={schema:"pbos.mb03.a1.manifest.v1",missionId:candidate.missionId,attempt:nonce,runtime,forwardDecision,
+        policySha:hash("fixture-policy"),gateAComment:10,custodian:"viveca-walton",activationProjection:projection,
+        release:{coreCommit,custodianKeySha256:missionCustody,containmentReceiptSha256:hash("containment"),
+            revocationReceiptSha256:hash("fixture-stop"),killSwitch:"mb03_a1.revoke_attempt"},
+        operations:["dispatch-once","worker-edit-one-file","journal-create-only","evidence-create-only","publish-one-draft"],
+        budget:{maxUsdMicros:1,enforcementSha256:hash("fixture-budget")},target:{...forwardTarget},
+        mutationPolicy:{seedGeneration:prior.decision.stateGeneration,seedSha256:prior.decision.stateSha256,maxReplacements:0,
+            sourceSha:candidate.originalSource,deadline:runtime.expires,serviceRevision:"pbos-mb03-a1-state-fixture"},
+        credentialWindow:{attempt:nonce,credentialVersion:1,deadlineUtc:new Date(now+800000).toISOString(),
+            githubExpiresAt:new Date(now+990000).toISOString()},
+        credentials:{writer:"projects/pbos-genesis-staging/secrets/mb03-staging-writer-grant/versions/1",
+            sandbox:"projects/pbos-genesis-staging/secrets/mb03-vercel-sandbox-token/versions/1"}};
+    return {job,armed,doc,nonce,container};
+}
+const bytes=(v:unknown)=>Buffer.from(evidenceJson(v));
+describe("actual Playbook contract with synthetic provider records",()=>{
+    it("matches disabled projection, issuer, observer and real controller parser",()=>{
+        const {job,armed,doc,nonce,container}=fixture();
+        const {cfg}=readManifest(bytes(doc),missionCustody);
+        expect(cfg.forwardNonce).toBe(nonce);
+        verifyJob(armed,cfg,"launch");
+        expect(()=>verifyJob(job,cfg,"launch")).toThrow();
+        const env=Object.fromEntries(container.env.map((e:any)=>[e.name,e.value??"fixture-only"]));
+        env.CLOUD_RUN_JOB="pbos-mb03-playbook-codex";
+        env.PBOS_DATABASE_URL="postgresql://pbos_mb03_staging_executor@ep-silent-lab-ar43qcr3.test.neon.tech/pbos_runner";
+        expect(requireProtectedMb03Environment(env,false,false,true).PBOS_SUCCESSOR_OWNER_NONCE).toBe(nonce);
+        for(const name of ["PBOS_VERCEL_SANDBOX_TOKEN","PBOS_GITHUB_APP_WRITER_GRANT_JSON"])
+            expect(()=>requireProtectedMb03Environment({...env,[name]:"fixture"},false,false,true)).toThrow();
+    });
+    it("rejects historical attempts, retargeted receipts, state writes, drift and replay",()=>{
+        const {job,doc}=fixture();
+        for(const change of [{attempt:candidate.spentNonce},{attempt},{target:{...doc.target,repository:"other"}},
+            {mutationPolicy:{...doc.mutationPolicy,maxReplacements:1}},
+            {runtime:{...doc.runtime,executionCount:35}},{runtime:{...doc.runtime,generation:"54"}},
+            {activationProjection:{...doc.activationProjection,armedTaskSha:hash("wrong")}}])
+            expect(()=>readManifest(bytes({...doc,...change}),missionCustody)).toThrow();
+        expect(()=>projectActivation(job,attempt)).toThrow();
+        expect(()=>validateForwardDbTarget("postgresql://mb03_a1_controller@ep-silent-lab-ar43qcr3.neon.tech/pbos_runner")).toThrow();
+    });
+    it.each(["primary","isolated"])("stops after an ambiguous %s nonce commit without retry",async fault=>{
+        const ownerId=randomUUID(),nonce=randomUUID(),expiresAt=new Date(Date.now()+90000).toISOString();
+        const release=vi.fn(),consume=vi.fn(async()=>{if(fault==="primary") throw Error("lost response");return true;});
+        const lease={ownerId,resource:leaseResource,fencingToken:21n};
+        const base={acquireFencedLease:async()=>lease,assertFencedLease:async()=>true,
+            recordApprovalNonce:consume,releaseFencedLease:release} as unknown as HostedExecutionDependencies;
+        let stopped=false;
+        const actions:string[]=[];
+        const query=async (_:string,[,action]:string[])=>{
+            actions.push(action);
+            if(action==="consume") throw Error("lost response");
+            return {rows:[{token:"2"}]};
+        };
+        const guard=forwardFence(base,{query} as unknown as NeonLeaseSql,randomUUID(),nonce,expiresAt,
+            async()=>!stopped,()=>{stopped=true;},()=>{});
+        const gate=guard.dependencies;
+        expect(await gate.acquireFencedLease(leaseResource,ownerId)).toEqual(lease);
+        const record=()=>gate.recordApprovalNonce(nonce,candidate.missionId,candidate.repository,expiresAt);
+        await expect(record()).rejects.toThrow("lost response");
+        expect(stopped).toBe(true);
+        expect(await guard.active()).toBe(false);
+        expect(await record()).toBe(false);
+        expect(consume).toHaveBeenCalledTimes(1);
+        expect(actions.filter(a=>a==="consume")).toHaveLength(fault==="primary"?0:1);
+        await gate.releaseFencedLease(lease);
+        expect(release).toHaveBeenCalledTimes(1);
+    });
+    it("rejects other secret references before requesting an identity",async()=>{
+        const token=vi.fn();
+        for(const ref of ["mb03-staging-writer-grant/versions/1","mb03-mission-001-recovery-approval/versions/latest"])
+            await expect(readForwardApproval("projects/pbos-genesis-staging/secrets/"+ref,token)).rejects.toThrow("A1_FORWARD_APPROVAL_REF");
+        expect(token).not.toHaveBeenCalled();
+    });
+    it("rejects arbitrary journal bodies and state mutation before SQL or HTTP",async()=>{
+        const {doc,nonce}=fixture();
+        const manifest=hash(bytes(doc)),scopeDigest=doc.forwardDecision.decisionSha256;
+        const envelope=bytes({payload:{nonce,scopeDigest,a1ManifestSha256:manifest,schema:"pbos.hosted-forward-continuation.v1"},
+            signatureBase64:"A".repeat(86)+"=="});
+        const policy=mutationPolicy(bytes(doc),envelope);
+        expect(JSON.parse(policy.forwardBody!)).toEqual(expectedForwardClaim(nonce,scopeDigest));
+        expect(publicationScope(envelope)).toMatchObject({bucket:routes.missionBucket,evidencePrefix:"synthetic/evidence"});
+        const proof={entry:randomUUID(),owner:randomUUID(),fence:"1",manifest,expires:doc.runtime.expires,
+            execution:"pbos-mb03-playbook-codex-fixture"};
+        const query=vi.fn(),credential=vi.fn();
+        for(const [kind,expected] of [["state","1"],["journal","0"]])
+            await expect(applyMutation({proof,kind,expected,body:"{}"},policy,{query},credential)).rejects.toThrow("A1_FORWARD_JOURNAL_SCOPE");
+        expect(query).not.toHaveBeenCalled();
+        expect(credential).not.toHaveBeenCalled();
+    });
+});
