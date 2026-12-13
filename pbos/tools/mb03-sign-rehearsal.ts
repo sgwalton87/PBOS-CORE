@@ -52,7 +52,7 @@ async function main(): Promise<void> {
   const ackDrill = args.at(-1) === "--ack-drill";
   if (ackDrill) args.pop();
   let manifestBytes: Buffer | undefined;
-  if (args.length === 6 && args[4] === "--a1-manifest" && ackDrill) {
+  if (args.length === 6 && args[4] === "--a1-manifest") {
     manifestBytes = readProtected(args[5],262144);
     args.splice(4);
   }

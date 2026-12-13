@@ -28,7 +28,7 @@ function createConnectedFixture({custodianKeys,policySha,start,expires,template,
         etag:job.etag,executionCount:job.executionCount,taskSha:hash(json(template)),jobTemplateSha:hash(json(job.template)),
         image:template.containers[0].image,validFrom:start,expires,
         launcher:"a1-launcher@pbos-genesis-staging.iam.gserviceaccount.com",observer:"a1-observer@pbos-genesis-staging.iam.gserviceaccount.com",
-        launcherDbRole:dbName+"_launch",observerDbRole:dbName+"_observe"};
+        launcherDbRole:"mb03_a1_rehearsal_launcher",observerDbRole:"mb03_a1_rehearsal_observer"};
     const statePolicy={seedGeneration:"7",seedSha256:hash(seed),maxReplacements:3,sourceSha:rehearsalWorker.source,
         deadline:expires,serviceRevision:"pbos-mb03-a1-state-00001-tst"};
     const {projectActivation}=require("./activation-projection.ts");
@@ -56,14 +56,14 @@ function createConnectedFixture({custodianKeys,policySha,start,expires,template,
             return client;
         }
         await db.query(require("node:fs").readFileSync("scripts/mb03_review/a1/mutations.sql","utf8"));
-        const issuer=await actor("mb03_a1_issuer",
+        const issuer=await actor("mb03_a1_rehearsal_issuer",
             "GRANT INSERT(attempt,manifest,package_sha,policy_sha,release_digest,job_generation,valid_from,expires,writer_ref,sandbox_ref) ON mb03_a1.admission");
         const fn = names=>"GRANT EXECUTE ON FUNCTION "+names.split(" ").map(name=>"mb03_a1."+name).join(",");
         const base="host_current(uuid,text,text,bigint,timestamptz,timestamptz) ";
         launcher=await actor(cfg.launcherDbRole,fn(base+"reserve(uuid,text,text,bigint) begin_launch(uuid) attach_operation(uuid,text)"));
         observer=await actor(cfg.observerDbRole,fn(base+"observer_ready(text) observation_target(uuid,text) bind_execution(uuid,text,text,text,text,bigint,uuid,timestamptz)"));
         relay=await actor("pbos_mb03_a1_state",fn("reserve_mutation(uuid,text,text,uuid,bigint,text,text,text,text,integer,text) advance_mutation(uuid,text,text,text) retain_mutation_response(uuid,text,text,text)"));
-        await db.query("GRANT EXECUTE ON FUNCTION mb03_a1.issuer_available(uuid) TO mb03_a1_issuer");
+        await db.query("GRANT EXECUTE ON FUNCTION mb03_a1.issuer_available(uuid) TO mb03_a1_rehearsal_issuer");
         await issue(issuer,fixture.bytes,fixture.packageBytes,fixture.pem,fixture.fp,12,"fixture",fixture.request,
             config=>readIssuerProvider(config,issuerReadbackFixture(job)));
     }

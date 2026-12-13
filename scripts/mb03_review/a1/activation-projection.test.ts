@@ -1,3 +1,4 @@
+import ids from "../../../pbos/genesis-state/a1-rehearsals.json";
 import {rehearsalWorker} from "../../../pbos/master-builder/vercel-remote-provider";
 import {randomUUID} from "node:crypto";
 import {expect,it} from "vitest";
@@ -16,12 +17,12 @@ function job() {
     return {name:resource,uid:randomUUID(),generation:"26",etag:"inert",observedGeneration:"26",executionCount:24,
         terminalCondition:{type:"Ready",state:"CONDITION_SUCCEEDED"},template:{taskCount:1,parallelism:1,labels:{source:"reviewed"},template:task}};
 }
-it("projects only the command, rehearsal flag and lost-ack mode without changing the input",()=>{
+it("projects only the command, rehearsal flag and applicable mode without changing the input",()=>{
     const base=job(),original=structuredClone(base),p=projectActivation(base);
     expect(base).toEqual(original);
     const template=structuredClone(base.template),c=template.template.containers[0];
     c.args[2]="--disposable-rehearsal"; c.env.find((v:any)=>v.name==="PBOS_REHEARSAL_EXECUTION_APPROVED").value="true";
-    c.env.push({name:"PBOS_REHEARSAL_DRAFT_ACK_DRILL",value:"withhold-one-create-response"});
+    if (attempt===ids.ack) c.env.push({name:"PBOS_REHEARSAL_DRAFT_ACK_DRILL",value:"withhold-one-create-response"});
     const planned={job:resource,jobUid:base.uid,generation:"27",executionCount:24,jobTemplateSha:sha(template),taskSha:sha(template.template)};
     expect(p.inertJobTemplateSha).toBe(sha(base.template));
     expect(()=>assertActivation(p,planned,false)).not.toThrow();

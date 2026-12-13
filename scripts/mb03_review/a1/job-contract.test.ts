@@ -1,3 +1,4 @@
+import ids from "../../../pbos/genesis-state/a1-rehearsals.json";
 import { describe, expect, it } from "vitest";
 import { rehearsalWorker } from "../../../pbos/master-builder/vercel-remote-provider";
 import { requireProtectedMb03Environment } from "../../../pbos/tools/mb03-protected-playbook-codex";
@@ -44,4 +45,11 @@ describe("A1 armed task and controller input parity",()=>{
             if(fault==="floating secret") volume("fixture-observation").secret.items[0].version="latest";
             expect(()=>verifyArmedTask(task,cfg)).toThrow("A1_ARMED_JOB_CONTRACT");
         });
+});
+
+it("rejects the opposite acknowledgment policy even for a valid pinned task",()=>{
+    const task=taskFixture(), c=task.containers[0];
+    if (attempt===ids.full) c.env.push({name:"PBOS_REHEARSAL_DRAFT_ACK_DRILL",value:"withhold-one-create-response"});
+    else c.env=c.env.filter((e:any)=>e.name!=="PBOS_REHEARSAL_DRAFT_ACK_DRILL");
+    expect(()=>verifyArmedTask(task,cfg)).toThrow("A1_ARMED_JOB_CONTRACT");
 });

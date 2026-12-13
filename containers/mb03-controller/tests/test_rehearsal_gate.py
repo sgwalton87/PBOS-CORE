@@ -207,6 +207,50 @@ class RehearsalGateTest(unittest.TestCase):
                    "originalCollectionAt": "2026-12-02T23:59:30Z", "packageVerified": True}
         return result, obj, entry, summary
 
+    def test_a1_full_requires_own_execution_and_deferred_credentials(self):
+        result, obj, entry, summary = self.a1_ack_fixture()
+        result.pop("draftAckDrill")
+        result["attemptNonce"] = gate.A1_FULL
+        result["draft"]["branch"] = gate.attempt_destination(gate.A1_FULL, False).branch
+        container = obj["spec"]["template"]["spec"]["containers"][0]
+        next(e for e in container["env"] if e["name"] == "PBOS_REHEARSAL_STORAGE_ID")["value"] = gate.A1_FULL
+        with self.assertRaisesRegex(gate.HandoffError, "execution mode"):
+            gate.require_rehearsal_execution_mode(container, gate.A1_FULL)
+        container["env"] = [e for e in container["env"] if e["name"] != "PBOS_REHEARSAL_DRAFT_ACK_DRILL"]
+        started, completed = gate.completed_rehearsal_execution(result["execution"], obj)
+        broker = {"publication": gate.controller_publication(result, container),
+                  "executionStartedAt": result["executionStartedAt"], "controllerResultSha256": gate.digest(result),
+                  "workerEvidenceSha256": result["workerEvidenceSha256"]}
+        receipt = dict(execution=result["execution"], attemptNonce=gate.A1_FULL, a1Retrospective=summary,
+                       verifiedAt=summary["originalCollectionAt"], brokerStreamProof=broker)
+        with patch.object(gate, "drill_stdout", return_value=[entry]):
+            def versions():
+                return gate.full_credential_versions(receipt, obj, container, started, completed)
+            self.assertEqual(versions(), gate.a1_credential_versions(summary))
+            for change in ({"executionUid":"wrong"}, {"leaseActive":True}, {"writerRef":summary["sandboxRef"]}):
+                with patch.dict(summary, change), self.assertRaises(gate.HandoffError):
+                    versions()
+            with patch.dict(broker, controllerResultSha256="0"*64), self.assertRaises(gate.HandoffError):
+                versions()
+            with patch.dict(receipt, a1Retrospective=None), self.assertRaises(gate.HandoffError):
+                versions()
+        exports = [dict(name=summary[key], state="DISABLED") for key in ("writerRef", "sandboxRef")]
+        def prepare():
+            return gate.prepare_secret_version_retirement(result["execution"], gate.A1_FULL, obj, exports,
+                                                          a1_summary=summary, controller_result=result)
+        self.assertEqual(len(prepare()["versions"]), 2)
+        with patch.dict(exports[0], state="ENABLED"), self.assertRaises(gate.HandoffError):
+            prepare()
+
+    def test_a1_ids_match_controller_and_cannot_swap(self):
+        ids = json.loads((Path(__file__).resolve().parents[3] / "pbos/genesis-state/a1-rehearsals.json").read_text())
+        self.assertEqual(ids, {"ack":gate.A1_ATTEMPT, "full":gate.A1_FULL})
+        ack, full = dict(self.receipt["lostAcknowledgmentProof"]), dict(self.receipt)
+        full["attemptNonce"], ack["attemptNonce"] = ids["full"], ids["ack"]
+        gate.require_separate_ack_drill(ack, full)
+        with self.assertRaises(gate.HandoffError):
+            gate.require_separate_ack_drill(full, ack)
+
     def test_a1_ack_drill_binds_independent_credential_sources_and_rechecks_retirement(self):
         result, obj, entry, summary = self.a1_ack_fixture()
         with patch.object(gate, "read_fixture_draft", return_value=(2, result["draft"]["headSha"])), patch.object(
@@ -220,6 +264,7 @@ class RehearsalGateTest(unittest.TestCase):
             with self.assertRaisesRegex(gate.HandoffError, "remains available"):
                 inspect()
         receipt = self.ack_provider_receipt(result, obj, proof)
+        receipt["attemptNonce"] = gate.A1_FULL
         with patch.object(gate, "describe_execution", return_value=obj), patch.object(gate, "drill_stdout", return_value=[entry]):
             self.assertEqual(gate.verify_ack_drill(receipt), gate.a1_credential_versions(summary))
             with patch.dict(receipt, verifiedAt="2026-12-02T23:59:20Z"), self.assertRaisesRegex(gate.HandoffError, "collected after"):

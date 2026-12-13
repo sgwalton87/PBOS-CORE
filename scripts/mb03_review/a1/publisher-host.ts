@@ -10,7 +10,7 @@ import { googleWorkloadToken, timeLeft } from "./google-identity";
 import { publicationScope, publishOne, verifyPublisherInputs, type Publisher } from "./publisher";
 import { objectCredential, publisherPrincipal, writerPrincipal } from "./publisher-credential";
 
-const role = "mb03_a1_publisher";
+const publisherRole = (forward:boolean) => forward ? "mb03_a1_publisher" : "mb03_a1_rehearsal_publisher";
 const functions = ["publisher_ready", "publisher_context", "claim_bytes",
     "begin_upload", "archive_response", "complete_bytes"];
 
@@ -39,9 +39,9 @@ export function loadPublisherContext(read: (name: string, limit: number) => Buff
     const operatorPublicPem = read("operator-public.pem",2048).toString("utf8");
     const providerPem = read("provider-public.pem",2048).toString("utf8");
     const packageBytes=read("package.json",1_048_576);
-    const {attempt}=publicationScope(packageBytes);
+    const {attempt, forward}=publicationScope(packageBytes);
     const expected = {schema:"mb03.a1.publisher-policy.v1",attempt,publisherPrincipal,writerPrincipal,
-        databaseRole:role,operatorKeySha256:ed25519PublicPemFingerprint(operatorPublicPem),
+        databaseRole:publisherRole(forward),operatorKeySha256:ed25519PublicPemFingerprint(operatorPublicPem),
         providerKeySha256:ed25519PublicPemFingerprint(providerPem),authorityId:policy.authorityId,
         providerId:policy.providerId,isolationProfile:policy.isolationProfile};
     check(evidenceJson(policy) === evidenceJson(expected) && evidenceDigest(evidenceJson(expected)) === rule.policySha &&
@@ -139,7 +139,8 @@ export async function runPublisher(mount: Mounted, db: NeonLeaseSql, request?: t
 if (require.main === module) {
     (async () => {
         const ctx = loadPublisherContext();
-        const db = await privateDb(mounted("database-url",8192).toString("utf8").trim(),role,ctx.deadline);
+        const {forward}=publicationScope(ctx.inputs.packageBytes);
+        const db = await privateDb(mounted("database-url",8192).toString("utf8").trim(),publisherRole(forward),ctx.deadline,forward);
         await runPublisher(ctx,db);
         console.log("A1_PUBLISHER_RECEIPT_STORED");
     })().catch(error => {

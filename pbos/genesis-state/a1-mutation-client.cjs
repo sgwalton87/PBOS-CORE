@@ -3,7 +3,8 @@ const {readFileSync} = require("node:fs");
 const {createHash} = require("node:crypto");
 const {oneShotMutations} = require("../master-builder/one-shot-fetch.cjs");
 const route = "https://pbos-mb03-a1-state-211508256780.us-west1.run.app";
-const attempt = "1de355a4-a25a-44bd-8086-ba546b5613b0";
+const ids = require("./a1-rehearsals.json");
+const isA1Attempt = id => id === ids.ack || id === ids.full;
 async function identityToken(http, signal) {
     const authUrl = new URL("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity");
     authUrl.search = new URLSearchParams({audience:route}).toString();
@@ -21,7 +22,7 @@ async function sendMutation(command, http = oneShotMutations) {
         /^pbos-mb03-playbook-codex-[a-z0-9]+$/.test(proof?.execution);
     if (!proof || proof.execution !== process.env.CLOUD_RUN_EXECUTION ||
         (!forward && (process.env.CLOUD_RUN_JOB !== "pbos-mb03-playbook-rehearsal" ||
-        process.env.PBOS_REHEARSAL_STORAGE_ID !== attempt)) ||
+        !isA1Attempt(process.env.PBOS_REHEARSAL_STORAGE_ID))) ||
         !["state","journal"].includes(kind) || typeof body !== "string" ||
         !Number.isSafeInteger(proof.expires) || proof.expires<=Date.now()) throw Error("A1_MUTATION_SCOPE");
     const signal = AbortSignal.timeout(Math.min(20000, proof.expires-Date.now()));
@@ -40,7 +41,7 @@ async function sendMutation(command, http = oneShotMutations) {
         !/^[1-9][0-9]{0,19}$/.test(receipt.generation)) throw Error("A1_MUTATION_RECEIPT");
     return receipt.generation;
 }
-module.exports={sendMutation,attempt,identityToken,route};
+module.exports={sendMutation,isA1Attempt,identityToken,route};
 if (require.main===module) {
     Promise.resolve().then(()=>sendMutation(JSON.parse(readFileSync(0,"utf8")))).then(
         generation=>process.stdout.write(generation),

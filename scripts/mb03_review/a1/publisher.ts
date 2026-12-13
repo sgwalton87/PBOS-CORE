@@ -1,4 +1,5 @@
 /** Called only by the independent publisher host. All provider effects are single-shot. */
+import {attempt, ackDrill} from "./rehearsal-target";
 import { oneShotFetch } from "../../../pbos/master-builder/one-shot-fetch.cjs";
 import { createHash } from "node:crypto";
 import type { NeonLeaseSql } from "../../../pbos/production-runtime/neon-fenced-lease-provider";
@@ -11,7 +12,7 @@ import { verifyProvision, verifyRemoteReturn, verifyRemoteDisposal,
 import {forwardPackage} from "./forward-package";
 import routes from "../../../pbos/genesis-state/mb03-storage-routes.json";
 
-export const attempt = "1de355a4-a25a-44bd-8086-ba546b5613b0";
+export {attempt};
 export const bucket = routes.rehearsalBucket;
 export const evidencePrefix = "rehearsals/" + attempt + "/evidence";
 const sha = /^(?!0{64})[0-9a-f]{64}$/;
@@ -67,7 +68,7 @@ export function verifyPublisherInputs(host: Pick<Publisher,"trust"|"rule"|"packa
     }
     verifyRule();
     if(!scope.forward) validateProtectedRehearsalFile(file as ProtectedRehearsalFile,{storageId:attempt,writerBotId:365019426,
-        publicKeyPem:host.operatorPublicPem,ackDrill:true,a1ManifestSha256:manifest});
+        publicKeyPem:host.operatorPublicPem,ackDrill,a1ManifestSha256:manifest});
     return {file, fileExpiry, verifyRule,scope};
 }
 

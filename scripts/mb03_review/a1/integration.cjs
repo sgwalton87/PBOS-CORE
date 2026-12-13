@@ -32,7 +32,7 @@ assert.deepEqual(roots.keys,{});
 roots.a1Keys={reviewer:root(reviewer,'github:359396399'),validator:root(validator,'github:368415379')};
 Object.assign(process.env,{CLOUD_RUN_JOB:job,CLOUD_RUN_EXECUTION:execution,PBOS_REHEARSAL_STORAGE_ID:attempt});
 const operatorPublicPem=operator.publicKey.export({type:'spki',format:'pem'});
-const policy={schema:'mb03.a1.publisher-policy.v1',attempt,publisherPrincipal,writerPrincipal,databaseRole:'mb03_a1_publisher',
+const policy={schema:'mb03.a1.publisher-policy.v1',attempt,publisherPrincipal,writerPrincipal,databaseRole:'mb03_a1_rehearsal_publisher',
  operatorKeySha256:remoteKeyFingerprint(operator.publicKey),providerKeySha256:remoteKeyFingerprint(provider.publicKey),
  authorityId:'fixture',providerId:'fixture',isolationProfile:hash('isolation')};
 const policySha=hash(json(policy));

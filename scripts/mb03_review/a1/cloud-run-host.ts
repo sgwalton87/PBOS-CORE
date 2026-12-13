@@ -2,6 +2,7 @@
  * Separate private processes: launch only in the launcher identity and observe only in
  * the observer identity. Importing this module has no effects. No ambient user ADC.
  */
+import { a1Mode } from "../../../pbos/production-runtime/a1-rehearsals";
 import { readFile } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import { oneShotMutations } from "../../../pbos/master-builder/one-shot-fetch.cjs";
@@ -36,7 +37,7 @@ const hash = /^(?!0{64})[a-f0-9]{64}$/;
 export function staticRuntimePins(doc: Record<string, any>, deployed=true) {
     const rt = doc?.runtime;
     const forward=rt?.job===forwardResource;
-    if (forward) check(uuid4.test(doc.attempt) && doc.attempt!==attempt &&
+    if (forward) check(uuid4.test(doc.attempt) && !a1Mode(doc.attempt) &&
         rt.launcherDbRole==="mb03_a1_launcher" && rt.observerDbRole==="mb03_a1_observer" &&
         rt.jobUid==="573e3868-7259-4621-bae3-329ebbb44079" && rt.executionCount===34, "FORWARD_TARGET");
     check((forward || doc?.attempt === attempt) && doc?.missionId === "MB03-MISSION-001" &&
@@ -200,8 +201,10 @@ async function main() {
     const [actor, manifestFile, ...extra] = process.argv.slice(2);
     check((actor === "launch" || actor === "observe") && manifestFile && extra.length === 0, "HOST_ARGUMENTS");
     const cfg = readRuntime(await readFile(manifestFile));
+    if (!cfg.forwardNonce) check(cfg.launcherDbRole==="mb03_a1_rehearsal_launcher" &&
+        cfg.observerDbRole==="mb03_a1_rehearsal_observer", "REHEARSAL_TARGET");
     const db = await privateDb(process.env.PBOS_A1_HOST_DATABASE_URL ?? "",
-        actor === "launch" ? cfg.launcherDbRole : cfg.observerDbRole, cfg.expires);
+        actor === "launch" ? cfg.launcherDbRole : cfg.observerDbRole, cfg.expires, !!cfg.forwardNonce);
     console.log(await runHost(actor, cfg, db));
 }
 

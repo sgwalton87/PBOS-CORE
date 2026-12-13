@@ -1,6 +1,7 @@
 // Private A1 relay. The remote caller cannot select a bucket, path, verb, DB,
 // storage credential or generation for lock release. The service reads its own
 // release-pinned manifest. Only the independently admitted digest can reserve.
+import {attempt} from "./rehearsal-target";
 import {createHash} from "node:crypto";
 import {oneShotMutations} from "../../../pbos/master-builder/one-shot-fetch.cjs";
 import {createServer} from "node:http";
@@ -18,7 +19,7 @@ import {forwardResource} from "./observer";
 import routes from "../../../pbos/genesis-state/mb03-storage-routes.json";
 import {rehearsalWorker} from "../../../pbos/master-builder/vercel-remote-provider";
 
-const attempt = "1de355a4-a25a-44bd-8086-ba546b5613b0";
+
 const stateName = "rehearsals/"+attempt+"/state/genesis-state.json";
 const journalName = "pbos-dispatch/rehearsals/"+attempt;
 const principal = "pbos-mb03-a1-state@pbos-genesis-staging.iam.gserviceaccount.com";
@@ -254,7 +255,8 @@ if (require.main===module) {
             check(process.env.K_REVISION===policy.revision,"A1_STATE_REVISION");
             const abort=new AbortController();
             res.once("close",()=>{ if (!res.writableEnded) abort.abort(); });
-            const db=await privateDb(process.env.PBOS_A1_HOST_DATABASE_URL ?? "","pbos_mb03_a1_state",policy.deadline);
+            const db=await privateDb(process.env.PBOS_A1_HOST_DATABASE_URL ?? "",
+                policy.forwardBody ? "pbos_mb03_a1_state" : "mb03_a1_rehearsal_state",policy.deadline,!!policy.forwardBody);
             await verifyHostDbRole(db,["reserve_mutation","advance_mutation","retain_mutation_response"]);
             if (req.method==="GET" && req.url==="/v1/ready") {
                 await googleWorkloadToken(principal,policy.deadline);

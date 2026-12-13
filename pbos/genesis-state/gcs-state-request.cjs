@@ -22,7 +22,7 @@ async function googleAccessToken(signal) {
 }
 
 function rejectDirectA1Write(op) {
-    if (process.env.PBOS_REHEARSAL_STORAGE_ID === require("./a1-mutation-client.cjs").attempt && op !== "read")
+    if (require("./a1-mutation-client.cjs").isA1Attempt(process.env.PBOS_REHEARSAL_STORAGE_ID) && op !== "read")
         throw Error("STATE_A1_RELAY_REQUIRED");
 }
 

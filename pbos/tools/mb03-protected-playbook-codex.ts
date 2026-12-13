@@ -8,6 +8,7 @@
  *
  * Never initializes state, signs approvals, creates cloud resources, or deploys.
  */
+import { a1Mode, matchesA1Mode, rehearsalSql } from "../production-runtime/a1-rehearsals";
 import { signedControllerJob as CANONICAL_WORKER_JOB } from "../production-runtime/disposable-lease-host";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -110,7 +111,7 @@ const CONTROLLER_IDENTITY = "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.g
 
 export function requireProtectedMb03Environment(env: NodeJS.ProcessEnv, verifyOnly = false, rehearsal = false, forward = false): ProtectedMb03Environment {
     const required = verifyOnly ? (rehearsal ? REHEARSAL_READINESS_REQUIRED : READINESS_REQUIRED) : REQUIRED;
-    const deferred = rehearsal && !verifyOnly && env.PBOS_REHEARSAL_STORAGE_ID === "1de355a4-a25a-44bd-8086-ba546b5613b0";
+    const deferred = rehearsal && !verifyOnly && a1Mode(env.PBOS_REHEARSAL_STORAGE_ID) !== undefined;
     if (deferred && (env.PBOS_REHEARSAL_WRITER_GRANT_JSON !== undefined || env.PBOS_VERCEL_SANDBOX_TOKEN !== undefined))
         throw Error("A1_EARLY_CREDENTIAL");
     if (forward && (rehearsal || verifyOnly || env.PBOS_GITHUB_APP_WRITER_GRANT_JSON!==undefined ||
@@ -571,7 +572,7 @@ export async function runProtectedMb03PlaybookCodex(
     }
     const config = requireProtectedMb03Environment(env, verifyOnly, rehearsalMode, !!checkedForward);
     const rehearsal = rehearsalMode ? requireRehearsalSettings(config, verifyOnly) : undefined;
-    const deferred = mode === "disposable-rehearsal" && rehearsal?.nonce === "1de355a4-a25a-44bd-8086-ba546b5613b0";
+    const deferred = mode === "disposable-rehearsal" && a1Mode(rehearsal?.nonce) !== undefined;
     let rehearsalWriter = mode === "disposable-rehearsal" && !deferred ? requireRehearsalWriter(config) : undefined;
     const writerBotId = deferred && config.PBOS_REHEARSAL_WRITER_BOT_ID === "365019426" ? 365019426 : rehearsalWriter?.writerBotId;
     const verifyHost = async () => rehearsal ? await metadataMatches("project/project-id", STAGING_PROJECT) &&
@@ -718,7 +719,7 @@ export async function runProtectedMb03PlaybookCodex(
     }
     if (mode === "disposable-rehearsal") {
         if (!rehearsal || !packageSha || !mission || !isRehearsalFile(mission) ||
-            !deferred || !ackDrill || writerBotId !== 365019426) throw Error("A1_SCOPE");
+            !deferred || !matchesA1Mode(rehearsal.nonce, Boolean(ackDrill)) || writerBotId !== 365019426) throw Error("A1_SCOPE");
         assertRehearsalQueueAdmission(state, config.PBOS_STATE_NAMESPACE, rehearsal.nonce);
         const durable = new NeonDisposableGenesisState(readOnlyDb, config.PBOS_STATE_NAMESPACE);
         if (!await durable.matchesBinding(config.PBOS_EXPECTED_STATE_SET_SHA256, config.PBOS_DISPOSABLE_AUTHORITY_ID))
@@ -726,7 +727,7 @@ export async function runProtectedMb03PlaybookCodex(
         // Bound each request separately. A timed-out entry is never retried.
         const admissionDb: NeonLeaseSql = {
             async query<T extends Record<string, unknown>>(query: string, params: readonly unknown[]) {
-                const result = await sql.query(query, [...params], {fetchOptions:{signal:AbortSignal.timeout(4000)}});
+                const result = await sql.query(rehearsalSql(query), [...params], {fetchOptions:{signal:AbortSignal.timeout(4000)}});
                 return {rows: result.rows as T[]};
             }
         };

@@ -1,3 +1,4 @@
+import { a1Mode } from "../production-runtime/a1-rehearsals";
 import { evidenceDigest, evidenceJson } from "./remote-attestation";
 import type { RemoteWorkerBinding } from "./trusted-remote-worker";
 import { isPlaybookRehearsalScope } from "./playbook-remote-mission";
@@ -103,7 +104,7 @@ export class GcsRemoteDispatchJournal {
     private async reserveObject(name: string, binding: RemoteWorkerBinding, signal: AbortSignal): Promise<void> {
         const { mission } = binding;
         const data = {bindingDigest: evidenceDigest(evidenceJson(binding)), sourceSha: mission.sourceSha};
-        if (name === "pbos-dispatch/rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0") {
+        if (name.startsWith("pbos-dispatch/rehearsals/") && a1Mode(name.slice("pbos-dispatch/rehearsals/".length))) {
             if (!this.a1Journal || !this.rehearsalCurrent || !await this.rehearsalCurrent())
                 throw Error("A1_JOURNAL_AUTHORITY");
             signal.throwIfAborted();
