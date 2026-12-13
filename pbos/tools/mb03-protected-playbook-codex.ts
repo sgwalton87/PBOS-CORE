@@ -525,6 +525,7 @@ export function preflightProtectedForward(env: NodeJS.ProcessEnv, readOperator: 
     const {decision} = forward.supplied;
     if (decision.deployment.jobGeneration !== a1Controller.armedGeneration ||
         decision.deployment.controllerIdentity !== env.PBOS_EXPECTED_RUNTIME_SERVICE_ACCOUNT ||
+        !isDeepStrictEqual(packet.receipt.plannedDeployment, decision.deployment) ||
         env.CLOUD_RUN_EXECUTION === decision.latestExecution ||
         receiptSha256 !== decision.rehearsalReceiptSha256 || packet.reviewComment !== decision.rehearsalReviewComment)
         throw Error("FORWARD_CONTROLLER_BINDING");

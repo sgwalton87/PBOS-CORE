@@ -87,6 +87,34 @@ def bound_evidence():
 
 class ForwardParityIntegrationTests(unittest.TestCase):
 
+    def test_exact_forward_controller_pair_requires_independent_matching_evidence(self):
+        dedicated="pbos-mb03-a1-controller@pbos-genesis-staging.iam.gserviceaccount.com"
+        shared="pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com"
+
+        def verify(m=dedicated, r=shared, generation="54", omit=False, drift=False):
+            packet, _, review = evidence()
+            receipt = packet["receipt"]
+            receipt["plannedDeployment"] = dict(jobGeneration=generation, controllerIdentity=m,
+                                                 jobUid="573e3868-7259-4621-bae3-329ebbb44079")
+            mission, rehearsal = receipt["missionContract"], receipt["observedContract"]
+            mission["controllerIdentity"], rehearsal["controllerIdentity"] = m, r
+            record = receipt["forwardParity"]["record"]
+            record.update(missionContractSha256=digest(mission), rehearsalContractSha256=digest(rehearsal))
+            if m != r and not omit:
+                record["differences"]["controllerIdentity"] = dict(mission=m, rehearsal=r)
+            review["body"] = REVIEW_PREFIX + digest(record)
+            observed = copy.deepcopy(record)
+            if drift:
+                observed["differences"].pop("controllerIdentity")
+            with patch("writer_handoff.gh_json",return_value=review):
+                return check_forward_parity_packet(packet,observed)
+
+        self.assertFalse(verify()["missionExecutionAuthorized"])
+        for invalid in [dict(m=shared),dict(r=dedicated),dict(m=shared,r=dedicated),dict(m="other"),
+                        dict(r="other"),dict(generation="53"),dict(omit=True),dict(drift=True)]:
+            with self.subTest(invalid=invalid), self.assertRaises(HandoffError):
+                verify(**invalid)
+
     def test_missing_reviewed_parity_packet_fails_explicitly(self):
         packet, decision, observed, _, _ = bound_evidence()
         del packet["receipt"]["forwardParity"]

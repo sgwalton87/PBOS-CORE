@@ -7,6 +7,7 @@ import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { inflateRawSync } from "node:zlib";
+import a1Controller from "./mission001-a1-controller.json";
 import candidate from "../../infra/mb03/mission-001-forward-candidate.json";
 import fixture from "./rehearsal-fixture.json";
 import lineage from "../../infra/mb03/mission-001-continuation-review.json";
@@ -290,6 +291,16 @@ export function verifyForwardHostParity(receipt: Json): {record: Json; reviewCom
     const rehearsal = record(receipt.observedContract, "FORWARD_PARITY_REHEARSAL_CONTRACT");
     same(Object.keys(mission).sort(), Object.keys(rehearsal).sort(), "FORWARD_PARITY_CONTRACT_FIELDS");
     const allowed = new Set(["authorization", "credentialReferences", "controllerEntrypoint", "inputData", "repositoryId", "stateDestination", "evidenceDestination", "isolationPolicy", "publisherPath", "verifierPath"]);
+    const deployment = receipt.plannedDeployment;
+    if (deployment?.jobGeneration === a1Controller.armedGeneration) {
+        // Only this ordered pair can be submitted for independent parity review.
+        assert.ok(deployment.jobUid === candidate.deployment.jobUid &&
+            deployment.controllerIdentity === a1Controller.serviceAccount &&
+            mission.controllerIdentity === a1Controller.serviceAccount &&
+            rehearsal.controllerIdentity === candidate.deployment.controllerIdentity,
+            "FORWARD_PARITY_CONTROLLER_IDENTITY");
+        allowed.add("controllerIdentity");
+    }
     const differences: Json = {};
     for (const key of Object.keys(mission)) {
         assert.ok(typeof mission[key] === "string" && mission[key].trim() && typeof rehearsal[key] === "string" && rehearsal[key].trim(), "FORWARD_PARITY_CONTRACT_VALUE");

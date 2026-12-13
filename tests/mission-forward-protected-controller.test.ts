@@ -24,17 +24,19 @@ afterEach(() => {
 
 function receiptFixture() {
     const hash = (v: unknown) => evidenceDigest(evidenceJson(v));
-    const mission = {isolationPolicy: candidate.missionIsolationProfile};
-    const rehearsal = {isolationPolicy: "b".repeat(64)};
+    const controllerIdentity = {mission:"pbos-mb03-a1-controller@pbos-genesis-staging.iam.gserviceaccount.com",
+        rehearsal:candidate.deployment.controllerIdentity};
+    const mission = {isolationPolicy: candidate.missionIsolationProfile, controllerIdentity:controllerIdentity.mission};
+    const rehearsal = {isolationPolicy: "b".repeat(64), controllerIdentity:controllerIdentity.rehearsal};
     const isolationPolicy = {mission: mission.isolationPolicy, rehearsal: rehearsal.isolationPolicy};
     const execution = "pbos-mb03-playbook-rehearsal-fixture";
     return {reviewComment: 123, receipt: {
         schema: "pbos.mb03.disposable-rehearsal.forward.v2", status: "PASS", missionId: candidate.missionId,
         execution, verifiedAt: new Date(Date.now()-5000).toISOString(), expiresAt: new Date(Date.now()+60000).toISOString(),
-        missionContract: mission, observedContract: rehearsal,
+        plannedDeployment: structuredClone(candidate.deployment), missionContract: mission, observedContract: rehearsal,
         forwardParity: {reviewComment: 456, record: {schema: "pbos.mb03.scope-aware-parity.v1",
             missionExecutionAuthorized: false, missionContractSha256: hash(mission), rehearsalContractSha256: hash(rehearsal),
-            isolationProfiles: isolationPolicy, differences: {isolationPolicy}}},
+            isolationProfiles: isolationPolicy, differences: {isolationPolicy, controllerIdentity}}},
         workerShutdownProof: {archive: {value: {provision: {payload: {isolationProfile: rehearsal.isolationPolicy}}}}},
         checks: Object.fromEntries(["workerEdit", "brokerStream", "exactDiff", "draftPublication", "exactHeadCI",
             "workerShutdown", "credentialRetirement", "independentExecutionReceipt"].map(name =>
@@ -62,6 +64,7 @@ function fixture(packet?: ReturnType<typeof receiptFixture>, legacy = false) {
         controllerImage: "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:" + "a".repeat(64),
         controllerEntrypoint: "b".repeat(64), jobGeneration: "54",
         controllerIdentity: "pbos-mb03-a1-controller@pbos-genesis-staging.iam.gserviceaccount.com", jobSpecSha256: "c".repeat(64)};
+    if (packet) packet.receipt.plannedDeployment = structuredClone(deployment);
     const observed = {coreCommit: "d".repeat(40), deployment, observedDeployment: structuredClone(deployment),
         executionCount: candidate.baselineCount, latestExecution: candidate.latestExecution, nonce,
         rehearsalReceiptSha256: packet ? evidenceDigest(evidenceJson(packet.receipt)) : "e".repeat(64), rehearsalReviewComment: 123};

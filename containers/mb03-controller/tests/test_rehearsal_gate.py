@@ -347,6 +347,36 @@ class RehearsalGateTest(unittest.TestCase):
                   "body": body or "Independently verified MB-03 rehearsal PASS " + gate.digest(receipt)}
         gate.check({"receipt": receipt, "reviewComment": 12}, review, pins or self.pins, self.now)
 
+    def test_forward_identity_split_requires_an_explicit_difference_in_the_outer_receipt(self):
+        receipt = self.receipt
+        mission, rehearsal = receipt["missionContract"], receipt["observedContract"]
+        mission["controllerIdentity"] = "pbos-mb03-a1-controller@pbos-genesis-staging.iam.gserviceaccount.com"
+        rehearsal["controllerIdentity"] = "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com"
+        self.pins.update(jobGeneration="54", jobUid="573e3868-7259-4621-bae3-329ebbb44079",
+                         controllerIdentity=mission["controllerIdentity"])
+        with self.assertRaisesRegex(gate.HandoffError, "controllerIdentity"):
+            self.verify(receipt)
+        receipt["schema"] = "pbos.mb03.disposable-rehearsal.forward.v2"
+        for field in gate.FORWARD_SCOPE_PINS:
+            mission[field] = "distinct-" + rehearsal[field]
+        fields = {**gate.SUBSTITUTIONS, **gate.FORWARD_SCOPE_PINS, "controllerIdentity":"scopeIdentity"}
+        receipt["differences"] = [dict(field=k, kind=v, mission=mission[k], test=rehearsal[k])
+                                  for k,v in sorted(fields.items())]
+
+        def check():
+            review = dict(id=12, user=dict(id=gate.REVIEWER), issue_url=gate.ISSUE,
+                          body="Independently verified MB-03 rehearsal PASS " + gate.digest(receipt))
+            gate.check(dict(receipt=receipt,reviewComment=12), review, self.pins, self.now,
+                       forward_decision={}, independently_observed_parity={})
+
+        # The independent record and reviewer checks have separate integration coverage.
+        with patch.object(gate, "check_forward_parity_bindings") as verify:
+            check()
+            verify.assert_called_once()
+            receipt["differences"] = [row for row in receipt["differences"] if row["field"]!="controllerIdentity"]
+            with self.assertRaisesRegex(gate.HandoffError, "incomplete rehearsal"):
+                check()
+
     def test_lost_ack_drill_cannot_reuse_a_full_rehearsal_identity(self):
         for field in ("execution", "executionUid", "attemptNonce", "draftNumber", "execution-alias"):
             receipt = copy.deepcopy(self.receipt)
