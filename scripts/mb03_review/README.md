@@ -43,7 +43,7 @@ Use the [synthetic fixture](test_provider_evidence_review.py) as the field refer
 
 ## Detached signatures
 
-The shared trust registry ships with empty keys. Only a separately reviewed code change may install independently authenticated, distinct raw Ed25519 public keys as lowercase hex under validator and reviewer. The verifier never accepts trust roots from inputs. The test suite uses ephemeral synthetic keys in memory.
+The shared trust registry ships with empty keys. Use `a1Keys` for A1 and `keys` for historical storage v2. Both check the same `revoked` list. Any registry change changes the v2 binding digest. Only a separately reviewed code change may install independently authenticated, distinct raw Ed25519 public keys as lowercase hex under validator and reviewer. The verifier never accepts trust roots from inputs. The test suite uses ephemeral synthetic keys in memory.
 
 Each receipt is a JSON object with a signature field containing a lowercase hex Ed25519 signature. Sign the UTF-8 string returned by signing_message(role, unsignedReceipt). This is mb03.storage.v2/ROLE/HEX where HEX is the SHA-256 of the ASCII JSON encoding produced by Python json.dumps with sorted keys and compact separators. Use this same digest function for the complete packet and signed validator receipt.
 

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import candidate from "../infra/mb03/mission-001-forward-candidate.json";
 import { forwardDecisions, verifyForwardDecisions } from "../pbos/production-runtime/mission001-a1-decisions";
+import { a1SigningBytes, requireA1Trust, requireStorageTrust, verifyA1Signature } from "../pbos/master-builder/storage-handoff";
 import trust from "../pbos/master-builder/mb03-storage-trust.json";
 import * as claims from "../pbos/production-runtime/mission-forward-claim";
 import * as coordinator from "../pbos/production-runtime/hosted-forward-continuation";
@@ -41,10 +42,12 @@ function receiptFixture() {
     }};
 }
 
+// The reviewed registry can be empty or populated. These tests always inject synthetic roots.
+const fixtureTrust: {a1Keys: Partial<ReturnType<typeof requireA1Trust>>; revoked: string[]} = trust;
 function trustedFixture(validatorOwner = "github:368415379") {
     const entry = (owner: string, char: string) => ({owner, publicKey: char.repeat(64),
         validFrom: new Date(Date.now()-60_000).toISOString(), validUntil: new Date(Date.now()+60_000).toISOString()});
-    vi.spyOn(trust, "keys", "get").mockReturnValue({
+    vi.spyOn(fixtureTrust, "a1Keys", "get").mockReturnValue({
         reviewer:entry("github:359396399","a"), validator:entry(validatorOwner,"b")
     });
 }
@@ -139,6 +142,38 @@ describe("protected forward controller boundary", () => {
         expect(query.mock.calls[0][0]).toMatch(/count\(DISTINCT nonce\).*?= 3 AS consumed/is);
     });
 
+    it("does not grant legacy storage trust through A1 enrollment or vice versa", () => {
+        trustedFixture();
+        const keys = requireA1Trust();
+        vi.spyOn(trust, "keys", "get").mockReturnValue({});
+        expect(requireStorageTrust).toThrow("STORAGE_HANDOFF_TRUST");
+        vi.spyOn(trust, "keys", "get").mockReturnValue(keys);
+        vi.spyOn(fixtureTrust, "a1Keys", "get").mockReturnValue({});
+        expect(requireStorageTrust).not.toThrow();
+        expect(requireA1Trust).toThrow("STORAGE_HANDOFF_TRUST");
+    });
+
+    it("checks the A1 signer, time window and revocation even with a valid legacy pair", () => {
+        trustedFixture();
+        const keys = requireA1Trust();
+        const now = Date.now(), payload = {attempt:"synthetic"};
+        const signer = generateKeyPairSync("ed25519");
+        const publicKey = Buffer.from(signer.publicKey.export({format:"jwk"}).x!, "base64url").toString("hex");
+        const signature = sign(null, a1SigningBytes("reviewer", payload), signer.privateKey).toString("hex");
+        const verify = () => verifyA1Signature("reviewer", payload, signature, now);
+        vi.spyOn(trust, "keys", "get").mockReturnValue(keys);
+        const reviewer = {...keys.reviewer, publicKey};
+        const a1 = vi.spyOn(fixtureTrust, "a1Keys", "get").mockReturnValue({...keys, reviewer});
+        expect(verify).not.toThrow();
+        expect(() => verifyA1Signature("reviewer", payload, signature, now-120_000)).toThrow("KEY_WINDOW");
+        a1.mockReturnValue({...keys, reviewer:{...reviewer, validUntil:new Date(now).toISOString()}});
+        expect(verify).toThrow("KEY_WINDOW");
+        a1.mockReturnValue({...keys, reviewer});
+        vi.spyOn(fixtureTrust, "revoked", "get").mockReturnValue([publicKey]);
+        expect(verify).toThrow("STORAGE_HANDOFF_TRUST");
+        expect(requireStorageTrust).not.toThrow();
+    });
+
     it("refuses an unrelated validator even when the key owners differ", () => {
         const f = fixture(receiptFixture());
         trustedFixture("github:294628948");
@@ -167,7 +202,7 @@ describe("protected forward controller boundary", () => {
         const legacy = fixture(receiptFixture(), true);
         expect(() => preflightProtectedForward(legacy.env, () => legacy.key)).toThrow("A1_ISSUER_FORWARD_DECISIONS");
         const f = fixture(receiptFixture());
-        vi.spyOn(trust, "keys", "get").mockReturnValue({});
+        vi.spyOn(fixtureTrust, "a1Keys", "get").mockReturnValue({});
         expect(() => preflightProtectedForward(f.env, () => f.key)).toThrow("STORAGE_HANDOFF_TRUST");
         for (const field of ["a1ManifestSha256", "a1BoundarySha256"]) {
             const altered = {...f.approval, payload: {...f.approval.payload,[field]:"3".repeat(64)}};

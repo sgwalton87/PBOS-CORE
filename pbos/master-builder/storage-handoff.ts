@@ -27,34 +27,39 @@ function instant(value: unknown) {
     return ms;
 }
 const hash = (value: unknown) => evidenceDigest(evidenceJson(value));
-function root(role: Role, signedAt: number, now: number) {
-    const key = (trust.keys as Partial<Record<Role,Key>>)[role];
+type KeySet = "keys" | "a1Keys";
+function root(set: KeySet, role: Role, signedAt: number, now: number) {
+    const key = (trust[set] as Partial<Record<Role,Key>> | undefined)?.[role];
     check(trust.version === 1 && key && typeof key.owner === "string" && key.owner.trim() === key.owner &&
         /^[a-zA-Z0-9:@._-]{1,128}$/.test(key.owner) && evidenceSha256(key.publicKey) && !/^0+$/.test(key.publicKey) &&
         !(trust.revoked as string[]).includes(key.publicKey), "TRUST");
     check(instant(key.validFrom) <= signedAt && signedAt <= now && now < instant(key.validUntil), "KEY_WINDOW");
     return key;
 }
-export function requireStorageTrust() {
+function pair(set: KeySet) {
     const now = Date.now();
-    const first = root("validator", now, now), second = root("reviewer", now, now);
+    const first = root(set, "validator", now, now), second = root(set, "reviewer", now, now);
     check(first.publicKey !== second.publicKey && first.owner !== second.owner &&
         second.owner === "github:" + reviewerId, "SEPARATION");
+    return {validator:first, reviewer:second};
 }
 
-// #139 designates a specific validator for Mission 001. The historical
-// storage packet verifier still uses the registry applicable to that packet.
+export function requireStorageTrust() {
+    pair("keys");
+}
+
+// #139 designates A1 custodians only. Neither verifier inherits the other's keys.
 export function requireA1Trust() {
-    requireStorageTrust();
-    const key = (trust.keys as Partial<Record<Role, Key>>).validator;
-    check(key?.owner === "github:368415379", "VALIDATOR_OWNER");
+    const keys = pair("a1Keys");
+    check(keys.validator.owner === "github:368415379", "VALIDATOR_OWNER");
+    return keys;
 }
 
 function authenticate(role: Role, receipt: RecordData, expected: RecordData, now: number) {
     const { signature, ...payload } = receipt;
     check(evidenceJson(payload) === evidenceJson(expected) && typeof signature === "string" &&
         /^[a-f0-9]{128}$/.test(signature), "RECEIPT");
-    const key = root(role, instant(receipt.time), now);
+    const key = root("keys", role, instant(receipt.time), now);
     const publicKey = createPublicKey({format:"jwk",key:{kty:"OKP",crv:"Ed25519",
         x:Buffer.from(key.publicKey,"hex").toString("base64url")}});
     check(verify(null, Buffer.from("mb03.storage.v2/" + role + "/" + hash(payload)), publicKey,
@@ -167,7 +172,7 @@ export function storageAdmission(db: NeonLeaseSql, attempt: string, execution: s
 export function verifyA1Signature(role: Role, payload: RecordData, signature: unknown, at: number) {
     requireA1Trust();
     const now = Date.now();
-    const key = root(role, at, now);
+    const key = root("a1Keys", role, at, now);
     const publicKey = createPublicKey({format:"jwk",key:{kty:"OKP",crv:"Ed25519",
         x:Buffer.from(key.publicKey,"hex").toString("base64url")}});
     check(typeof signature === "string" && /^[a-f0-9]{128}$/.test(signature) &&
