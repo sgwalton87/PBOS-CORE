@@ -32,3 +32,19 @@ its disposition is established from repository evidence. Preserve historical
 worktrees and execution records separately. Before execution, reconcile
 outstanding validation records with GitHub and bind fresh operator authority
 to a dedicated worker. A planning snapshot cannot establish dispatch authority.
+
+## Build and proposal modes
+
+On a disposable Linux runner, `bash scripts/genesis-build-playbook.sh` resolves
+Playbook main, plans in a fresh private directory, runs the locked Next.js
+build without deployment credentials, checks the revision again, and prints
+the manifest digest. The branch workflow is limited to changes to the build
+script, bootstrap or workflow itself. It does not watch the Playbook repository.
+The temporary directory is discarded with the runner.
+
+When the next planned task is 048-canon-design, run
+`node_modules/.bin/tsx pbos/tools/genesis-design-proposal.ts "$PLAN"`
+against an existing planning directory to write route-map.proposed.md once.
+This calculates the projected mapping from committed inputs. It retains
+unmatched old rows for reconciliation. No changes are applied to Playbook and
+the proposal grants no completion credit or mission authority.
