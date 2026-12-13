@@ -18,7 +18,7 @@ ENVIRONMENT = "pbos-genesis-staging"
 REVIEWER = 359396399
 
 
-def check_run_scope(run_id, core, reviewed_plan_sha=None, api=gh_json, generation=41, *, disabled=False):
+def check_run_scope(run_id, core, reviewed_plan_sha=None, api=gh_json, generation=41, *, disabled=False, activation=False):
     require(isinstance(run_id, str) and re.fullmatch(r"[1-9][0-9]*", run_id)
             and re.fullmatch(r"[0-9a-f]{40}", core), "Expected the protected GitHub run and exact Core SHA")
     path = f"repos/{REPO}/actions/runs/{run_id}"
@@ -32,10 +32,15 @@ def check_run_scope(run_id, core, reviewed_plan_sha=None, api=gh_json, generatio
     if reviewed_plan_sha is None:
         return
     require(re.fullmatch(r"[0-9a-f]{64}", reviewed_plan_sha), "Expected the independently reviewed transition plan SHA-256")
+    if activation:
+        from a1_disabled_rollout import approval_text
+        expected = approval_text(reviewed_plan_sha, True)
+    else:
+        expected = approval_comment(reviewed_plan_sha, generation, disabled=disabled)
     reviews = [row for row in api(path + "/approvals")
                if row["user"]["id"] == REVIEWER and any(env["name"] == ENVIRONMENT for env in row["environments"])]
     require(len(reviews) == 1 and reviews[0]["state"] == "approved"
-            and reviews[0].get("comment", "").strip() == approval_comment(reviewed_plan_sha, generation, disabled=disabled),
+            and reviews[0].get("comment", "").strip() == expected,
             "The protected environment reviewer did not approve this exact plan SHA-256")
 
 
@@ -124,12 +129,30 @@ def run(mode, run_id, core, digest, reviewed_sha, index, *, image_source=None, i
     return transition.rollout_reviewed_rehearsal_transition(checked_request, "--apply", preview, reviewed_sha, index)
 
 
+def a1_release(mode, run_id, core, source, publication_run, reviewed, raw, *, activation=False,
+               api=gh_json, request=transition.h.request_cloud, reader=read_forward_publication):
+    import a1_disabled_rollout as a1
+    require(mode in ("plan", "apply") and bool(reviewed) == (mode == "apply")
+            and core == source, "A1 requires one reviewed release on current main")
+    def check():
+        check_run_scope(run_id, core, reviewed or None, api, 53 if activation else 52, disabled=not activation, activation=activation)
+    check()
+    original = reader(source, publication_run)
+    def reconfirm():
+        require(reader(source, publication_run) == original, "A1 publication changed")
+        check()
+    return a1.run(mode, core, reviewed, raw, original[0], request, reconfirm, activation=activation)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Preview or apply a protected controller rollout from a reviewed generation")
     parser.add_argument("--mode", choices=("plan", "apply"), required=True)
     parser.add_argument("--core", required=True)
     parser.add_argument("--image-source", help="Exact source commit of the published controller")
     parser.add_argument("--image-publication-run-id", help="Authenticated publication for a generation-51 rollout with execution disabled")
+    phase = parser.add_mutually_exclusive_group()
+    phase.add_argument("--a1-disabled", action="store_true")
+    phase.add_argument("--a1-activate", action="store_true")
     parser.add_argument("--candidate-digest", default="")
     parser.add_argument("--controller-index", type=Path)
     parser.add_argument("--reviewed-plan-sha", default="")
@@ -138,6 +161,13 @@ def main():
         require(bool(args.image_publication_run_id) != bool(args.controller_index),
                 "Choose the forward publication run or the historical controller index")
         require(bool(args.candidate_digest) == bool(args.controller_index), "Historical rollout requires its exact image digest and index")
+        if args.a1_disabled or args.a1_activate:
+            require(args.image_publication_run_id and not args.controller_index and not args.candidate_digest,
+                    "A1 requires authenticated image publication only")
+            result = a1_release(args.mode, os.environ["GITHUB_RUN_ID"], args.core, args.image_source,
+                                args.image_publication_run_id, args.reviewed_plan_sha, os.environ["A1_BINDINGS"], activation=args.a1_activate)
+            print(json.dumps(result, sort_keys=True))
+            return
         index = read_evidence_export(args.controller_index, 1024 * 1024) if args.controller_index else b""
         result = run(args.mode, os.environ["GITHUB_RUN_ID"], args.core, args.candidate_digest, args.reviewed_plan_sha, index,
                      image_source=args.image_source, image_publication_run_id=args.image_publication_run_id)

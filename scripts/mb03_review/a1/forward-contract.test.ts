@@ -1,3 +1,4 @@
+import {execFileSync as runProjection} from "node:child_process";
 import {randomUUID} from "node:crypto";
 import {describe,expect,it,vi} from "vitest";
 import {rehearsalWorker} from "../../../pbos/master-builder/vercel-remote-provider";
@@ -85,6 +86,37 @@ function fixture(){
 }
 const bytes=(v:unknown)=>Buffer.from(evidenceJson(v));
 describe("actual Playbook contract with synthetic provider records",()=>{
+    it("requires an independent unedited Gate A decision for the exact live projection",()=>{
+        const {job,doc,nonce}=fixture();
+        const {scope,boundary}=readManifest(bytes(doc),missionCustody);
+        const input={job,nonce,release:doc.release.coreCommit,gate:{boundary:scope,gateAComment:10}};
+        const result=runProjection(process.execPath,["--import","tsx","-e",`
+          const assert=require("node:assert/strict");
+          const {verifiedProjection}=require("./containers/mb03-controller/a1_projection.cjs");
+          const {a1GateText}=require("./pbos/production-runtime/mission001-a1-decisions.ts");
+          const {input,boundary}=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+          async function run(){
+            const t=new Date(Date.now()-10000).toISOString();
+            const record={id:10,user:{id:359396399,type:"User"},created_at:t,updated_at:t,
+              html_url:"https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-10",
+              issue_url:"https://api.github.com/repos/sgwalton87/PBOS-CORE/issues/95",
+              body:a1GateText(input.nonce,boundary)};
+            const mock=(extra={})=>async()=>Response.json({...record,...extra});
+            const verified=await verifiedProjection(input,mock());
+            assert.equal(verified.boundarySha256,boundary);
+            for(const change of [{user:{id:294628948,type:"User"}},{body:"approved"},
+                                {updated_at:new Date().toISOString()},{id:11}]){
+                await assert.rejects(verifiedProjection(input,mock(change)));
+            }
+            await assert.rejects(verifiedProjection({...input,release:"a".repeat(40)},mock()));
+            input.job.etag="other";
+            await assert.rejects(verifiedProjection(input,mock()));
+            process.stdout.write("ok");
+          }
+          run().catch(err=>{console.error(err.message);process.exitCode=1});
+        `],{input:JSON.stringify({input,boundary}),env:{...process.env,GH_TOKEN:"fixture"},timeout:20000});
+        expect(result.toString()).toBe("ok");
+    },25000);
     it("matches disabled projection, issuer, observer and real controller parser",()=>{
         const {job,armed,doc,nonce,container}=fixture();
         const {cfg}=readManifest(bytes(doc),missionCustody);
