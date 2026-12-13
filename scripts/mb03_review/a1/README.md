@@ -43,6 +43,7 @@ No second publication follows an ambiguous response. On failure preserve the spe
 - [Cloud Run launcher and observer](cloud-run-host.md). They run under distinct identified workloads. Only a reserved, independently admitted job may be submitted. Archive and follow only its original operation.
 - [Independent publisher](publisher-host.md). Match the execution and authority, verify the worker's signed output and disposal, exchange for an exact-object credential, and preserve original evidence.
 - [State, lock and journal service](mutation-service.md). Permit only the independently constrained mutation and deny the controller direct storage mutation rights.
+- [Independent post-run reader](retrospective.md). Preserve private originals in an exclusive local file. Verify each credential at its provider even if Secret Manager reports it disabled.
 - [Storage matrix](storage-matrix.md). Includes all 24 routes and operations with their evidence and outstanding provider decisions.
 
 ## Isolated verification
