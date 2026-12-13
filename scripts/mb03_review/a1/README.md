@@ -2,18 +2,18 @@
 
 [Executive scope](https://github.com/sgwalton87/PBOS-CORE/issues/324#issuecomment-7660826454) · [Independent design decision](https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7660975270)
 
-This is undeployed source for the launcher, operation observer, controller and evidence publisher. No operational grants or schema changes have been applied. SQL never authenticates a cloud identity or certifies an approval. Each service must independently obtain the approved inputs. The adapters have no default credentials or executable entrypoint.
+This is undeployed source for the launcher, operation observer, controller and evidence publisher. No operational grants or schema changes have been applied. SQL never authenticates a cloud identity or certifies an approval. Each service must independently obtain the approved inputs. Role-specific private entrypoints are packaged in the inert [host image](../../../Dockerfile.mb03-a1-hosts). See the [current checklist and handoff](review/checklist.md).
 
 | Actor | Sole capability | Required evidence before calling |
 |---|---|---|
 | Issuer | Insert only signed, immutable input columns through a restricted service | Gate A, release pins, custody signature, expiry and separate dispatch decision bound to the same manifest |
 | Launcher | reserve, begin_launch, attach_operation | Freshly re-read job, image and policy pins, live revocation check, approved cost, journal and operator checks |
 | Provider observer | bind_execution | Exact launch operation linked to that reservation, authenticated resource, service account, actual image, generation, single task and zero retries |
-| Controller | binding_status, enter_once, entry_current, submit_bytes, delivery | Attested task identity matching that binding and current signed package |
+| Controller | binding_status, enter_once, entry_current, worker_current, runtime_credentials, submit_bytes, delivery | Attested task identity matching that binding and current signed package |
 | Independent publisher | claim_bytes, begin_upload, complete_bytes | Signed rule, original signed package, independent current authority, provider receipts and exact destination |
 | Emergency operator | revoke_attempt | Authenticated stop request |
 
-Use separate roles with no owner inheritance, table updates, schema creation or cross-role execution. The owner needs SELECT on the original nonce column and the resource, owner_id, fencing_token and expires_at lease columns. Keep live_worker and claim_current private to that owner. No role may clear a reservation. Commit each transition before acting on its result. A null, false, error, timed-out commit or ambiguous response never permits another launch. Retain the original operation reference privately for read-only reconciliation.
+Use separate roles with no owner inheritance, table updates, schema creation or cross-role execution. The NOLOGIN owner requires the narrow nonce and lease column reads specified in the [state service contract](mutation-service.md). Keep live_worker and claim_current private to that owner. No role may clear a reservation. Commit each transition before acting on its result. A null, false, error, timed-out commit or ambiguous response never permits another launch. Retain the original operation reference privately for read-only reconciliation.
 
 The controller must remain inert until the observer binds the execution. Arrange the observer independently of task completion. Waiting for the launch operation to finish before binding would deadlock the task. If the authenticated execution cannot be correlated while the task is running, stop. Never select the most recent execution. The observer accepts only the staging project ID or its fixed project number. SQL extracts the short execution name for the controller and storage slots. Publication receipts retain the full resource path. The suffix follows the existing controller rule of lowercase letters and digits within a 63-character name.
 
@@ -37,12 +37,16 @@ Run [publisher.ts](publisher.ts) separately with no worker or controller access 
 
 No second publication follows an ambiguous response. On failure preserve the spent claim, private candidate and available provider records for read-only reconciliation. Failure or cleanup evidence must not use a second protected upload. Never log database parameters, claim IDs, bearer values or raw receipts. Apply approved private retention and removal policy to the candidate row.
 
-## Remaining release work
+## Role entrypoints and release
 
-The adapters need production-quality authenticated hosts for approved inputs, non-retrying transport, observer reads, revocation, credential issuance, private retention and validator signing. Confirm the observer and publisher are ready before spending a reservation. Verify all 24 authorization boundaries including state and lock access. The synchronous state writer still requires independently enforced authorization at the provider. This code cannot establish effective IAM. Retain the publication hold, empty trust registry and disabled execution flags until the relevant separate decisions.
+- [Independent issuer and custodian](issuer.ts). The offline projection uses the authenticated inert job snapshot. Gate A covers exact containment, the base generation and the permitted template change. The final package binds the observed replacement and numbered secret references. Activation is a separately controlled release operation.
+- [Cloud Run launcher and observer](cloud-run-host.md). They run under distinct identified workloads. Only a reserved, independently admitted job may be submitted. Archive and follow only its original operation.
+- [Independent publisher](publisher-host.md). Match the execution and authority, verify the worker's signed output and disposal, exchange for an exact-object credential, and preserve original evidence.
+- [State, lock and journal service](mutation-service.md). Permit only the independently constrained mutation and deny the controller direct storage mutation rights.
+- [Storage matrix](storage-matrix.md). Includes all 24 routes and operations with their evidence and outstanding provider decisions.
 
-## Integration checks
+## Isolated verification
 
-The provider-review workflow creates a disposable Unix-socket PostgreSQL cluster, installs the locked test client under fixture and runs integration.cjs in five fresh databases. Two restricted controller connections race for one entry. A separate restricted publisher connection receives the signed synthetic return. The launcher, provider reads, authorization decisions, credentials and storage response are simulated. The fixture signs only with ephemeral test keys in its own process. The success path verifies a single matching receipt. Losing the response or receiving a mismatched digest must produce no receipt and no second POST. Withdrawal during token retrieval and a stale fence must each prevent the POST. A stale owner cannot report a successful lease release. This suite exercises no live permissions.
+The [provider-review workflow](../../../.github/workflows/mb03-provider-review.yml) checks out the exact PR head, verifies a pinned storage emulator, and uses real PostgreSQL with isolated roles and a local TLS server. The connected-hosts scenario runs through one manifest and database with synthetic provider responses. The loopback emulator separately persists and returns the frozen bytes. Docker CI builds the private hosts, loads their entrypoints with networking disabled, and checks the inert default command. No Docker or SQL fixture establishes staging identity or provider decisions.
 
-The sixth run uses scripts/mb03_loopback/run.py with --a1 and the digest-pinned emulator. It strips credentials, issues one loopback HTTP POST, reads the stored bytes back and compares them to the frozen submission. The emulator supplies storage behavior only.
+[Gate readiness and release prerequisites](review/checklist.md) · [Custody issue](https://github.com/sgwalton87/PBOS-CORE/issues/139)

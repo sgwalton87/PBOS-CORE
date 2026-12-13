@@ -217,6 +217,7 @@ describe("MB-03 Playbook Vercel Codex provider (synthetic transport only)", () =
         expect(rehearsal[at - 1]).toBe("--config");
         expect([...rehearsal.slice(0, at - 1), ...rehearsal.slice(at + 1, -1)]).toEqual(mission.slice(0, -1));
         expect(mission).toContain("model_providers.pbos_broker.stream_max_retries=0");
+        expect(mission).toContain("model_providers.pbos_broker.request_max_retries=0");
         expect(mission.at(-1)).toContain("Read applicable repository instructions.");
         expect(mission.at(-1)).not.toContain("*** Begin Patch");
         expect(rehearsal.at(-1)).not.toContain("Read applicable repository instructions.");

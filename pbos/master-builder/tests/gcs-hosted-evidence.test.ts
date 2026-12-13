@@ -195,6 +195,23 @@ describe("hosted evidence publication", () => {
         expect(http).toHaveBeenCalledOnce();
     });
 
+    it.each(["7", "8"])("requires the publisher-signed current object generation before publication (%s)", async returned => {
+        const bytes = Buffer.from("exact fixture bytes");
+        const digest = evidenceDigest(bytes);
+        writeFileSync(join(directory, digest), bytes, {mode: 0o600});
+        const http = vi.fn<typeof fetch>(async (input, init) => {
+            expect(init?.method).toBe("GET");
+            const url = new URL(String(input));
+            expect(url.searchParams.get("ifGenerationMatch")).toBe("7");
+            expect(url.searchParams.has("generation")).toBe(false);
+            return new Response(bytes, {headers: {"x-goog-generation": returned}});
+        });
+        const result = new GcsHostedEvidence(directory, async () => "fixture", http).readBytes(digest, "7");
+        if (returned === "7") await expect(result).resolves.toEqual(bytes);
+        else await expect(result).rejects.toThrow("generation");
+        expect(http).toHaveBeenCalledOnce();
+    });
+
     it.each(["invalid identity", "different digest", "public mode", "oversized", "symlink"])(
         "rejects %s before requesting provider data", async fault => {
             const bytes = "archive fixture";

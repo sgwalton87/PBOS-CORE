@@ -9,7 +9,8 @@ type AccessToken = (signal: AbortSignal) => Promise<string>;
 /** Requires bucket metadata read and create-only object access on the independent journal. */
 export class GcsRemoteDispatchJournal {
     constructor(private readonly bucket: string, private readonly token: AccessToken, private readonly http = fetch,
-        private readonly rehearsalCurrent?: () => Promise<boolean>) {
+        private readonly rehearsalCurrent?: () => Promise<boolean>,
+        private readonly a1Journal?: (data: unknown) => Promise<string>) {
         if (!/^[a-z0-9][a-z0-9-]{8,61}[a-z0-9]$/.test(bucket)) throw new Error("A dedicated dispatch journal bucket is required.");
     }
 
@@ -101,9 +102,15 @@ export class GcsRemoteDispatchJournal {
 
     private async reserveObject(name: string, binding: RemoteWorkerBinding, signal: AbortSignal): Promise<void> {
         const { mission } = binding;
-        const response = await this.createOnly(name, {
-            bindingDigest: evidenceDigest(evidenceJson(binding)), sourceSha: mission.sourceSha
-        }, signal);
+        const data = {bindingDigest: evidenceDigest(evidenceJson(binding)), sourceSha: mission.sourceSha};
+        if (name === "pbos-dispatch/rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0") {
+            if (!this.a1Journal || !this.rehearsalCurrent || !await this.rehearsalCurrent())
+                throw Error("A1_JOURNAL_AUTHORITY");
+            signal.throwIfAborted();
+            await this.a1Journal(data);
+            return;
+        }
+        const response = await this.createOnly(name, data, signal);
         if (response.status === 200 && this.bucket === storagePolicy.rehearsalJournalBucket) {
             // An unreadable acknowledgment may still have consumed the slot. Stop without another write.
             const receipt: unknown = await response.json().catch(() => null);

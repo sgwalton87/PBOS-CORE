@@ -1,0 +1,20 @@
+# Independent state, lock and journal service
+
+The existing controller reads the pinned rehearsal state and sends proposed writes through [the private client](../../../pbos/genesis-state/a1-mutation-client.cjs). The [service](mutation-service.ts) derives each destination and method. It authenticates as the staging state service account and verifies its restricted database role. Private Cloud Run ingress and an invoker binding restricted to the controller are release prerequisites. Keep the controller's evidence and mission volumes read-only. Remove its direct mutation rights, including rights obtained through inheritance, other credentials or service-account impersonation. A private URL or a read-only mount cannot establish that boundary.
+
+The release mounts a private directory at `/var/run/mb03-a1`. The independent issuer supplies the exact reviewed `manifest.json` and signed `package.json` during the authorized window. Readiness checks the service revision, metadata identity and SQL role. Every mutation checks the exact package bytes against the issuer's durable admission. State lineage must carry the signed scope and the approval digest consumed by the existing runner. The fixed attempt, provider-bound execution, entry, unexpired signed nonce and current owner/fencing token must match.
+
+| Operation | Precondition and authorization | Outcome |
+|---|---|---|
+| Read predecessor | Exact generation on the one state object, size and namespace, seed SHA-256 for the first transition | Reject stale or substituted predecessor before lock creation |
+| Create lock | Atomic SQL ticket for this expected generation; one unresolved ticket per attempt; GCS generation match zero | Retain provider response and exact lock generation |
+| Replace state | Validate immutable fields and history, scope, allowed transition, lineage, lease, current generation and replacement budget | One send; check generation, length and checksum |
+| Release lock | Same ticket, current authorization and generation returned for **this** lock | One DELETE with generation match; require 204 |
+| Create journal | Fixed object, exact two-field payload, source SHA, unused journal slot, locked retention ≥365 days, no lifecycle rules, uniform access and public-access prevention | One create-only request and verified generation |
+| On loss, denial or withdrawal | Preserve the spent transition and available private provider originals | No replay or opportunistic write to remove a possibly held lock |
+
+The two reviewed SQL files are installed in order under a separate NOLOGIN owner. That owner needs column reads on the runner nonce (`nonce`, `mission_id`, `repository`, `approval_expires_at`, `consumed_at`) and lease (`resource`, `owner_id`, `fencing_token`, `expires_at`). Neither the controller nor relay can read or modify the admission tables. Grant the relay only `reserve_mutation`, `advance_mutation` and `retain_mutation_response` in the A1 schema. Only the independent evidence reader can call `review_mutation_responses` for signed manifest and execution. No grants are performed by this source.
+
+For each response actually received, the private append-only record captures the wire status, allowed response headers, received bytes up to 8 KiB, exact object and precondition, acting workload identity and database collection time. Truncation or read failure blocks progress. The collector can append its one pending response after withdrawal but cannot use that path to initiate another effect. Where a network failure produces no response, the spent send is evidence of uncertainty. Reconcile with provider audit logs before any disposition. Preserve the original record and time. Missing request IDs stay missing. GCS audit logs and independent reader access must be verified before operation.
+
+[Service tests](mutation-integration.cjs) use a disposable PostgreSQL cluster and simulated Storage responses. Their success establishes transaction behavior, confined routes, original capture and refusal to replay. Live principal permissions and provider outcomes have distinct entries in the [24-case matrix](storage-matrix.md).

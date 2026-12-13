@@ -1,3 +1,4 @@
+import {checkStateTransition} from "../../../scripts/mb03_review/a1/mutation-service";
 import { executeForwardCandidate } from "../hosted-forward-continuation";
 import { verifyForwardCandidateDeliveryClaims } from "../../tools/mb03-verify-terminal-delivery";
 import forwardCandidate from "../../../infra/mb03/mission-001-forward-candidate.json";
@@ -62,14 +63,13 @@ afterEach(() => {
 });
 
 function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepository.createDisposable, successor = false,
-    fixtureEdit?: string, rehearsal = false, forward = false) {
+    fixtureEdit?: string, rehearsal = false, forward = false, nonce = randomUUID()) {
     const keys = generateKeyPairSync("ed25519");
     const providerKeys = generateKeyPairSync("ed25519");
     const root = realpathSync(mkdtempSync(join(tmpdir(), "mb03-playbook-hosted-")));
     temporary.push(root);
     const archiveRoot = join(root, "archive");
     mkdirSync(archiveRoot, { mode: 0o700 });
-    const nonce = randomUUID();
     const namespace = forward
         ? "mb03-stage4-synthetic-20261125"
         : rehearsal ? "mb03-rehearsal-" + nonce
@@ -191,14 +191,29 @@ function fixture(missionId: PlaybookMb03MissionId, openState = GenesisStateRepos
 }
 
 describe("MB-03 composed hosted Playbook Codex execution", () => {
-    it.each(["published", "lost source fence", "corrupt archive", "wrong job", "wrong writer", "ordinary namespace",
+    it.each(["published", "A1 state relay", "lost source fence", "corrupt archive", "wrong job", "wrong writer", "ordinary namespace",
         "ordinary journal", "wrong broker origin", "unverified durable state", "ordinary approval",
         "rehearsal approval in mission mode", "malformed writer grant", "wrong writer installation",
         "writer installation changes before publication", "fixture becomes public", "lost provision acknowledgment", "lost draft acknowledgment",
         "PRs disabled before admission", "PRs disabled after worker", "previous draft", "base already moved", "base moves before publication"
     ] as const)("checks the disposable publication handoff: %s", async scenario => {
-        const f = fixture("MB03-MISSION-001", GenesisStateRepository.createDisposable, false,
-            rehearsalOutput.content, scenario !== "ordinary namespace");
+        const a1 = scenario === "A1 state relay";
+        let transitions = 0;
+        const f = fixture("MB03-MISSION-001", a1 ? (path, ns) => {
+            GenesisStateRepository.createDisposable(path, ns);
+            let bytes = readFileSync(path, "utf8"), version = 1;
+            return new GenesisStateRepository(path, ns, {managedRemote:true, versionedObject:{
+                read: () => ({generation:String(version), bytes}),
+                replace(expected, next) {
+                    expect(expected).toBe(String(version));
+                    // reconcileQueue initially prepares this fixture's seed.
+                    if (JSON.parse(bytes).missionQueue?.length) { checkStateTransition(bytes, next); transitions++; }
+                    bytes = next; version++;
+                }
+            }});
+        } : GenesisStateRepository.createDisposable, false,
+            rehearsalOutput.content, scenario !== "ordinary namespace", false,
+            a1 ? "1de355a4-a25a-44bd-8086-ba546b5613b0" : undefined);
         const { input, adapters } = f.composition;
         const admission = { ...adapters.admission, durableStateVerified: vi.fn(async () => scenario !== "unverified durable state") };
         const approval = f.fixtureApproval({ ...input.approval.payload, schema: "pbos.hosted-disposable-rehearsal.v1",
@@ -271,7 +286,7 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         });
         const journal = new GcsRemoteDispatchJournal(
             scenario === "ordinary journal" ? routes.missionJournalBucket : routes.rehearsalJournalBucket,
-            async () => "fixture-journal-token", journalHttp);
+            async () => "fixture-journal-token", journalHttp, a1 ? async () => true : undefined, a1 ? async () => "1" : undefined);
         const modelOrigin = f.composition.policy.modelLeases.modelOrigin;
         const adminCredential = "fixture-model-admin".repeat(3);
         const upstream = vi.fn<typeof fetch>();
@@ -302,13 +317,14 @@ describe("MB-03 composed hosted Playbook Codex execution", () => {
         } else {
             const candidate = scenario === "ordinary approval" ? f.composition as unknown as typeof approved : approved;
             const result = executeHostedPlaybookCodexRehearsal(candidate, publication, f.api, githubRequest);
-            if (scenario === "published" || scenario === "lost draft acknowledgment") {
+            if (a1 || scenario === "published" || scenario === "lost draft acknowledgment") {
                 const expectedDraft = scenario === "lost draft acknowledgment"
                     ? { number: 7, creationAcknowledgment: "RECOVERED_BY_READ_BACK" } : { number: 7 };
                 await expect(result).resolves.toMatchObject({ draft: expectedDraft,
                     sequence: { stopReason: "INDEPENDENT_VERIFICATION_REQUIRED", runs: [expect.objectContaining({ status: "PAUSED" })] } });
                 expect(github.writes).toHaveLength(3);
-                expect(journalHttp.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
+                if (a1) expect(transitions).toBeGreaterThan(1);
+                expect(journalHttp.mock.calls.map(([, init]) => init?.method)).toEqual(a1 ? [] : ["GET", "POST"]);
                 expect(modelHttp).toHaveBeenCalledTimes(2);
                 const brokerLease = JSON.parse(String(modelHttp.mock.calls[0][1]?.body));
                 expect(brokerLease).toMatchObject({ maxResponses: 3, toolChoicePolicy: "worker", bindingDigest: expect.stringMatching(/^[a-f0-9]{64}$/) });

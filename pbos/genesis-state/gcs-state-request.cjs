@@ -21,7 +21,13 @@ async function googleAccessToken(signal) {
     return record.access_token;
 }
 
+function rejectDirectA1Write(op) {
+    if (process.env.PBOS_REHEARSAL_STORAGE_ID === require("./a1-mutation-client.cjs").attempt && op !== "read")
+        throw Error("STATE_A1_RELAY_REQUIRED");
+}
+
 async function stateRequest({ object, op, generation, bytes, token, recovery }, http = fetch, wait = sleep, assertRecoveryWrite) {
+    rejectDirectA1Write(op);
     if (object !== "synthetic/genesis-state.json" && !scratch.test(object)) throw Error("STATE_TARGET");
     if (typeof token !== "string" || !token || /\s/.test(token)) throw Error("STATE_IDENTITY");
     const { bucket, statePrefix } = storageRoutes();
@@ -41,9 +47,6 @@ async function stateRequest({ object, op, generation, bytes, token, recovery }, 
             const response = await http(url, options);
             if (response.ok) return response;
             await response.body?.cancel();
-            // A1 permits one send per mutation, including throttled responses.
-            if (method !== "GET" && process.env.PBOS_REHEARSAL_STORAGE_ID === "1de355a4-a25a-44bd-8086-ba546b5613b0")
-                throw Error("STATE_HTTP_" + response.status);
             if (response.status !== 429 || attempt >= 2) throw Error("STATE_HTTP_" + response.status);
             const after = response.headers.get("retry-after");
             let delay = 1000 * (2 ** attempt);
@@ -156,11 +159,12 @@ if (require.main === module) {
         const input = JSON.parse(readFileSync(0, "utf8"));
         const { bucket, statePrefix } = storageRoutes();
         if (input.expectedStateRoot !== "gs://" + bucket + "/" + statePrefix) throw Error("STATE_STORAGE_BINDING");
+        rejectDirectA1Write(input.op);
         if (input.token === undefined) input.token = await googleAccessToken(AbortSignal.timeout(4000));
         const result = await stateRequest(input);
         process.stdout.write(JSON.stringify(result));
     })().catch(error => {
-        process.stderr.write(/^STATE_(HTTP_[0-9]{3}|TARGET|STORAGE_BINDING|IDENTITY|RECEIPT|METADATA|SIZE|OPERATION|LOCK_HELD|STALE_GENERATION|RECOVERY_PIN|RECOVERY_LOCK)$/.test(error.message)
+        process.stderr.write(/^STATE_(HTTP_[0-9]{3}|TARGET|STORAGE_BINDING|A1_RELAY_REQUIRED|IDENTITY|RECEIPT|METADATA|SIZE|OPERATION|LOCK_HELD|STALE_GENERATION|RECOVERY_PIN|RECOVERY_LOCK)$/.test(error.message)
             ? error.message : "STATE_TRANSPORT");
         process.exitCode = 1;
     });

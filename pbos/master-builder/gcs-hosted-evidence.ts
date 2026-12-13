@@ -7,11 +7,14 @@ const { storageRoutes }: { storageRoutes(): { bucket: string; evidencePrefix: st
     require("../genesis-state/mb03-storage-routes.cjs");
 
 // An existing object must match the candidate directly at the provider even if the FUSE cache is warm.
-async function verifyExisting(response: Response, bytes: Buffer): Promise<void> {
+async function verifyExisting(response: Response, bytes: Buffer, expectedGeneration?: string): Promise<void> {
     const reader = response.body?.getReader();
     try {
         if (!reader || response.status !== 200 || !/^[1-9][0-9]*$/.test(response.headers.get("x-goog-generation") ?? "")) {
             throw Error("Existing evidence object unavailable.");
+        }
+        if (expectedGeneration !== undefined && response.headers.get("x-goog-generation") !== expectedGeneration) {
+            throw Error("Existing evidence generation differs from signed delivery receipt.");
         }
         let offset = 0;
         for (;;) {
@@ -42,21 +45,26 @@ export class GcsHostedEvidence {
         return "Bearer " + bearer;
     }
 
-    private async verifyStoredBytes(bucket: string, name: string, authorization: string, bytes: Buffer, signal: AbortSignal) {
+    private async verifyStoredBytes(bucket: string, name: string, authorization: string, bytes: Buffer, signal: AbortSignal, expectedGeneration?: string) {
         const url = new URL("https://storage.googleapis.com/storage/v1/b/" + bucket + "/o/" + encodeURIComponent(name));
         url.searchParams.set("alt", "media");
+        // Match the current object. Selecting an old version could conceal a replacement.
+        if (expectedGeneration !== undefined) url.searchParams.set("ifGenerationMatch", expectedGeneration);
         const existing = await this.http(url, { method: "GET", headers: { authorization }, signal,
             redirect: "error" }).catch(() => { throw Error("Existing evidence read-back unavailable."); });
-        await verifyExisting(existing, bytes);
+        await verifyExisting(existing, bytes, expectedGeneration);
     }
 
     /** Verify the retained archive against the routed provider object before using its bytes. */
-    async readBytes(digest: string): Promise<Buffer> {
+    async readBytes(digest: string, expectedGeneration?: string): Promise<Buffer> {
+        if (expectedGeneration !== undefined && !/^[1-9][0-9]*$/.test(expectedGeneration)) {
+            throw Error("Invalid signed evidence generation.");
+        }
         const { bucket, evidencePrefix } = storageRoutes();
         const bytes = this.mounted.readBytes(digest);
         const signal = AbortSignal.timeout(10_000);
         const authorization = await this.authorization(signal);
-        await this.verifyStoredBytes(bucket, evidencePrefix + "/" + digest, authorization, bytes, signal);
+        await this.verifyStoredBytes(bucket, evidencePrefix + "/" + digest, authorization, bytes, signal, expectedGeneration);
         return bytes;
     }
 

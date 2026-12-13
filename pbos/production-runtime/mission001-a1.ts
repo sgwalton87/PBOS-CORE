@@ -10,39 +10,30 @@ const args = "$1::uuid,$2::text,$3::text,$4::text";
 /** The issuer pins the signed package bytes in the reviewed admission row.
  * Resolve its manifest digest only after the observer binds the actual task. */
 export async function enterMission001(db: NeonLeaseSql, input: {
-    attempt: string; packageSha: string; execution: string; expiresAt: string;
+    attempt: string; manifest: string; packageSha: string; execution: string; expiresAt: string;
 }) {
     const { packageSha, execution, expiresAt } = input;
     const expires = Date.parse(expiresAt);
-    if (input.attempt !== attempt || !digest.test(packageSha) ||
+    if (input.attempt !== attempt || !digest.test(input.manifest) || !digest.test(packageSha) ||
         execution !== process.env.CLOUD_RUN_EXECUTION || execution.length > 63 ||
         !/^pbos-mb03-playbook-rehearsal-[a-z0-9]+$/.test(execution) || !Number.isFinite(expires))
         throw Error("A1_INPUT");
     // Reject roles able to self-issue, impersonate the observer or reset an entry.
-    const access = await db.query(`SELECT
-        has_schema_privilege(current_user,'mb03_a1','USAGE')
-        AND NOT has_schema_privilege(current_user,'mb03_a1','CREATE')
-        AND NOT has_any_column_privilege(current_user,'mb03_a1.admission','SELECT,INSERT,UPDATE,REFERENCES')
-        AND NOT has_table_privilege(current_user,'mb03_a1.admission','DELETE,TRUNCATE,TRIGGER')
-        AND NOT has_any_column_privilege(current_user,'mb03_a1.evidence','SELECT,INSERT,UPDATE,REFERENCES')
-        AND NOT has_table_privilege(current_user,'mb03_a1.evidence','DELETE,TRUNCATE,TRIGGER')
-        AND has_function_privilege(current_user,'mb03_a1.submit_bytes(uuid,uuid,bigint,text)','EXECUTE')
-        AND has_function_privilege(current_user,'mb03_a1.delivery(uuid,text)','EXECUTE')
-        AND NOT pg_has_role(current_user,c.relowner,'MEMBER')
-        AND has_function_privilege(current_user,'mb03_a1.binding_status(uuid,text,text)','EXECUTE')
-        AND has_function_privilege(current_user,'mb03_a1.enter_once(uuid,text,text,text)','EXECUTE')
-        AND has_function_privilege(current_user,'mb03_a1.entry_current(uuid,text,text,text,uuid)','EXECUTE')
-        AND NOT EXISTS (
-            SELECT FROM pg_proc p WHERE p.pronamespace=c.relnamespace AND (
-              pg_has_role(current_user,p.proowner,'MEMBER')
-              OR has_function_privilege(current_user,p.oid,'EXECUTE WITH GRANT OPTION')
-              OR (has_function_privilege(current_user,p.oid,'EXECUTE') AND p.oid NOT IN (
-                'mb03_a1.submit_bytes(uuid,uuid,bigint,text)'::regprocedure,
-                'mb03_a1.delivery(uuid,text)'::regprocedure,
-                'mb03_a1.binding_status(uuid,text,text)'::regprocedure,
-                'mb03_a1.enter_once(uuid,text,text,text)'::regprocedure,
-                'mb03_a1.entry_current(uuid,text,text,text,uuid)'::regprocedure))))
-        AS ok FROM pg_class c WHERE c.oid='mb03_a1.admission'::regclass`, []);
+    const allowed = ["binding_status","enter_once","entry_current","runtime_credentials","worker_current","submit_bytes","delivery"];
+    const access = await db.query(`WITH reachable AS (
+        SELECT oid FROM pg_roles WHERE pg_has_role(current_user,oid,'MEMBER')
+    ) SELECT has_schema_privilege(current_user,'mb03_a1','USAGE')
+        AND NOT EXISTS (SELECT FROM reachable WHERE has_schema_privilege(oid,'mb03_a1','CREATE'))
+        AND NOT EXISTS (SELECT FROM pg_class c CROSS JOIN reachable r WHERE c.relnamespace='mb03_a1'::regnamespace
+          AND (c.relowner=r.oid OR has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')
+             OR has_table_privilege(r.oid,c.oid,'DELETE,TRUNCATE,TRIGGER')))
+        AND NOT EXISTS (SELECT FROM pg_proc p CROSS JOIN reachable r WHERE p.pronamespace='mb03_a1'::regnamespace
+          AND (p.proowner=r.oid OR has_function_privilege(r.oid,p.oid,'EXECUTE WITH GRANT OPTION')
+            OR (has_function_privilege(r.oid,p.oid,'EXECUTE') AND NOT p.proname::text=ANY($1::text[]))))
+        AND (SELECT count(*) FROM pg_proc WHERE pronamespace='mb03_a1'::regnamespace
+          AND proname::text=ANY($1::text[]))=$2
+        AND (SELECT count(*) FROM pg_proc WHERE pronamespace='mb03_a1'::regnamespace
+          AND proname::text=ANY($1::text[]) AND has_function_privilege(current_user,oid,'EXECUTE'))=$2 AS ok`, [allowed,allowed.length]);
     if (access.rows.length !== 1 || access.rows[0].ok !== true) throw Error("A1_PRIVILEGES");
     let manifest: string;
     const deadline = Math.min(Date.now() + 30_000, expires);
@@ -51,7 +42,7 @@ export async function enterMission001(db: NeonLeaseSql, input: {
         const { rows } = await db.query("SELECT mb03_a1.binding_status($1::uuid,$2::text,$3::text) AS status",
             [attempt, packageSha, execution]);
         const status = rows.length === 1 ? rows[0].status : null;
-        if (typeof status === "string" && digest.test(status)) { manifest = status; break; }
+        if (status === input.manifest) { manifest = input.manifest; break; }
         if (status !== "pending") throw Error("A1_BINDING_DENIED");
         await pause(500);
     }
@@ -74,18 +65,44 @@ export async function enterMission001(db: NeonLeaseSql, input: {
     }
     if (Date.now() >= deadline || !await current()) throw Error("A1_ENTRY_INACTIVE");
     let workerLease: HostedExecutionLease | undefined;
-    const preserve = evidenceDelivery(db, token, manifest, execution, current, () => workerLease);
+    const deliver = evidenceDelivery(db, token, manifest, execution, current, () => workerLease);
+    let verifiedDelivery: Awaited<ReturnType<typeof deliver>> | undefined;
+    async function preserve(value: unknown): Promise<string> {
+        verifiedDelivery = await deliver(value);
+        return verifiedDelivery.digest;
+    }
+    function evidenceGeneration(digest: string): string {
+        if (!verifiedDelivery || digest !== verifiedDelivery.digest) throw Error("A1_DELIVERY_UNVERIFIED");
+        return verifiedDelivery.generation;
+    }
     async function workerCurrent() {
         if (!workerLease || !await current()) return false;
         try {
-            const result = await db.query("SELECT EXISTS(SELECT FROM pbos_runner.execution_lease WHERE resource=$1 " +
-                "AND owner_id=$2::uuid AND fencing_token=$3::bigint AND expires_at>clock_timestamp()) AS ok",
-                [workerLease.resource,workerLease.ownerId,workerLease.fencingToken.toString()]);
+            const result = await db.query("SELECT mb03_a1.worker_current("+args+",$5::uuid,$6::uuid,$7::bigint) AS ok",
+                [...params,token,workerLease.ownerId,workerLease.fencingToken.toString()]);
             if (result.rows.length !== 1 || result.rows[0].ok !== true) stopped = true;
         } catch { stopped = true; }
         return current();
     }
-    return Object.freeze({current, workerCurrent, preserve, guard(base: HostedExecutionDependencies): HostedExecutionDependencies {
+    // This capability is sent only to the independent storage service over
+    // authenticated private ingress. A lost response stops later effects.
+    function mutationProof() {
+        if (stopped || !workerLease || execution !== process.env.CLOUD_RUN_EXECUTION || Date.now() >= expires)
+            throw Error("A1_MUTATION_INACTIVE");
+        return {entry: token as string, manifest, execution, owner: workerLease.ownerId,
+            fence: workerLease.fencingToken.toString(), expires};
+    }
+    async function credentialRefs() {
+        if (!await current()) throw Error("A1_CREDENTIAL_ENTRY");
+        const result = await db.query("SELECT writer_ref,sandbox_ref FROM mb03_a1.runtime_credentials($1::uuid,$2)",
+            [token,manifest]);
+        const row = result.rows[0];
+        if (result.rows.length !== 1 || !row || typeof row.writer_ref !== "string" || typeof row.sandbox_ref !== "string")
+            throw Error("A1_CREDENTIAL_REFS");
+        return {writer:row.writer_ref,sandbox:row.sandbox_ref};
+    }
+    return Object.freeze({current, credentialRefs, workerCurrent, preserve, evidenceGeneration, mutationProof,
+        stop() { stopped = true; }, guard(base: HostedExecutionDependencies): HostedExecutionDependencies {
         return {
             // Release remains available after revocation.
             ...base,
@@ -99,7 +116,8 @@ export async function enterMission001(db: NeonLeaseSql, input: {
             assertFencedLease: async lease => await base.assertFencedLease(lease) && await current(),
             renewFencedLease: async lease => await current() && await base.renewFencedLease(lease),
             recordApprovalNonce: async (nonce, mission, repo, expiry) =>
-                nonce === attempt && expiry === expiresAt && await current() &&
+                nonce === attempt && mission === "MB03-MISSION-001" && repo === "sgwalton87/playbook-platform" &&
+                expiry === expiresAt && await current() &&
                 await base.recordApprovalNonce(nonce, mission, repo, expiry)
         };
     }});

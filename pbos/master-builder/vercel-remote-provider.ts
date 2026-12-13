@@ -1,5 +1,6 @@
 import { randomUUID, sign } from "node:crypto";
 import type { KeyObject } from "node:crypto";
+import { a1SandboxTransport } from "./a1-sandbox-transport";
 import { Sandbox } from "@vercel/sandbox";
 import type { GenesisStateRepository, OperatorIdentityService } from "../genesis-state";
 import type { VerifiableApproval } from "../genesis-state/operator-identity";
@@ -271,7 +272,8 @@ async function editAndCollect(vm: Vm, target: RemoteSandboxTarget, missionId: st
     if (playbook) providerConfig.push("--config", "agents.enabled=false",
         // An empty broker 403 is retryable to Codex 0.171.0. A bounded worker
         // must surface the refusal to its controller on the first denied turn.
-        "--config", "model_providers.pbos_broker.stream_max_retries=0");
+        "--config", "model_providers.pbos_broker.stream_max_retries=0",
+        "--config", "model_providers.pbos_broker.request_max_retries=0");
     const collectArgs = ["-I", "-c", playbook ? PLAYBOOK_COLLECT : COLLECT, WORKTREE, target.path, sourceSha, target.after];
     let editCommand: Awaited<ReturnType<Vm["runCommand"]>> | undefined;
     const agent = new CodexCanonPhaseImplementationAgent({
@@ -378,17 +380,18 @@ async function bootCreateDiagnostic(response: Response, token: string) {
     return `code=${identifier(code)} requestId=${identifier(requestId)} vercelId=${identifier(vercelId)}`;
 }
 
-function singleSandboxCreate(bootToken?: string): typeof fetch {
+function singleSandboxCreate(bootToken?: string, request: typeof fetch = fetch): typeof fetch {
     let sent = false;
     return async (input, options) => {
         const url = new URL(input instanceof Request ? input.url : input);
         const method = options?.method ?? (input instanceof Request ? input.method : "GET");
         if (method !== "POST" || !/^\/v[234]\/sandboxes$/.test(url.pathname)) {
-            return fetch(input, options);
+            return request(input, options);
         }
         if (sent) throw new SandboxCreateError("A second Sandbox create request was blocked.");
         sent = true;
-        const response = await fetch(input, { ...options, redirect: "error" }).catch(() => {
+        const response = await request(input, { ...options, redirect: "error" }).catch((error: unknown) => {
+            if (error instanceof DOMException && error.name === "AbortError" && /^A1_SANDBOX_[A-Z0-9_]+$/.test(error.message)) throw error;
             throw new SandboxCreateError("Sandbox create transport failed. Inspect the existing inventory before any further action.");
         });
         if (!response.ok) {
@@ -405,12 +408,12 @@ function singleSandboxCreate(bootToken?: string): typeof fetch {
 
 type ImageIdentity = VercelControlIdentity & { readonly image: string };
 function createSandbox(api: SandboxApi, input: ImageIdentity, name: string, timeout: number, signal: AbortSignal,
-    bootDiagnostics = false) {
+    bootDiagnostics = false, request?: typeof fetch) {
     const { image, token, teamId, projectId } = input;
     return api.create({ image, token, teamId, projectId, name,
         // Source is already sealed into the reviewed immutable image. Do not ask
         // Vercel to clone through deny-all network policy at startup.
-        timeout, persistent: false, ports: [], resources: { vcpus: 1 }, networkPolicy: "deny-all", signal, fetch: singleSandboxCreate(bootDiagnostics ? token : undefined) });
+        timeout, persistent: false, ports: [], resources: { vcpus: 1 }, networkPolicy: "deny-all", signal, fetch: singleSandboxCreate(bootDiagnostics ? token : undefined, request) });
 }
 
 /** Explicit non-dispatch probe. No journal entry, model credential or Codex process is created. */
@@ -434,9 +437,9 @@ function requireSandboxName(vm: Pick<Vm, "name">, requested: string) {
     if (vm.name !== requested) throw new Error(`Sandbox identity mismatch. Reconcile requested sandbox=${requested}`);
 }
 
-async function findDisposableSession(api: SandboxApi, input: ImageIdentity, name: string, signal: AbortSignal) {
+async function findDisposableSession(api: SandboxApi, input: ImageIdentity, name: string, signal: AbortSignal, request?: typeof fetch) {
     const { token, teamId, projectId } = input;
-    const vm = await api.get({ name, token, teamId, projectId, resume: false, signal });
+    const vm = await api.get({ name, token, teamId, projectId, resume: false, signal, ...(request && {fetch:request}) });
     requireSandboxName(vm, name);
     if (vm.persistent !== false || !matchesSandboxImage(vm.image, input.image) || vm.currentSnapshotId !== undefined)
         throw new Error("Recovered Sandbox does not match the requested disposable image.");
@@ -695,7 +698,8 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
         const timeout = deadline - Date.now() - MODEL_LEASE_DEADLINE_MARGIN_MS;
         if (attempt.disposed || timeout < 1000) throw new Error("Vercel sandbox deadline elapsed before creation.");
         const name = `pbos-${this.policy.playbook ? "playbook" : "canary"}-${binding.fence}`;
-        attempt.create = createSandbox(this.sandbox, { ...identity, image: this.policy.image }, name, timeout, signal);
+        attempt.create = createSandbox(this.sandbox, { ...identity, image: this.policy.image }, name, timeout, signal, false,
+            this.policy.rehearsalCurrent && a1SandboxTransport(this.policy.rehearsalCurrent));
         const vm = await attempt.create;
         requireSandboxName(vm, name);
         signal.throwIfAborted();
@@ -783,7 +787,8 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
                     return { vm: created, sessionId: created.currentSession().sessionId };
                 }, async error => {
                     const recovered = await findDisposableSession(this.sandbox,
-                        { ...await this.credentials(), image: this.policy.image }, name, signal);
+                        { ...await this.credentials(), image: this.policy.image }, name, signal,
+                        this.policy.rehearsalCurrent && a1SandboxTransport(this.policy.rehearsalCurrent));
                     if (createWasRejected(error))
                         throw new Error("Sandbox lookup conflicts with rejected creation. Reconcile before cleanup.");
                     return recovered;
@@ -796,7 +801,7 @@ export class VercelCanaryProvider implements TrustedRemoteWorkerProvider {
                 await verifySessionStopped(stopped, sandboxId,
                     "Vercel did not confirm disposal of the non-persistent session.",
                     async id => confirmSandboxStop(this.sandbox,
-                        { ...await this.credentials(), image: this.policy.image }, name, id))
+                        { ...await this.credentials(), image: this.policy.image }, name, id), Boolean(this.policy.rehearsalCurrent))
                     .catch(error => { throw stopError ?? error; });
                 return sandboxId;
             };

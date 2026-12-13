@@ -39,6 +39,7 @@ export type ProtectedRehearsalFile = Omit<ProtectedPlaybookMissionFile, "approva
 
 export interface RehearsalPackageBindings {
     readonly ackDrill?: boolean;
+    readonly a1ManifestSha256?: string;
     readonly storageId: string;
     readonly writerBotId: number;
     readonly publicKeyPem: string;
@@ -258,12 +259,14 @@ export function previewProtectedRehearsalApproval(operatorId: string, bindings: 
             stateNamespace, attemptId: storageId })) {
         throw new Error("Expected a rehearsal storage UUID and positive writer bot ID.");
     }
+    if (bindings.a1ManifestSha256 !== undefined && !bindings.ackDrill) throw Error("A1 requires the reviewed rehearsal mode.");
     const testPublicKeySha256 = rehearsalPublicKeyFingerprint(publicKeyPem);
     const payload: SignedHostedRehearsalApproval["payload"] = {
         schema: "pbos.hosted-disposable-rehearsal.v1", missionId: REHEARSAL_MISSION,
         repository: MB03_PLAYBOOK_REPOSITORY, commit: rehearsalWorker.source, operatorId,
         scopeDigest: hostedRehearsalScopeDigest(REHEARSAL_SCOPE, stateNamespace, writerBotId, bindings.ackDrill),
-        issuedAt: now.toISOString(), expiresAt: new Date(now.getTime() + 15 * 60_000).toISOString(), nonce: storageId
+        issuedAt: now.toISOString(), expiresAt: new Date(now.getTime() + 15 * 60_000).toISOString(), nonce: storageId,
+        ...(bindings.a1ManifestSha256 !== undefined && {a1ManifestSha256: bindings.a1ManifestSha256})
     };
     return { status: "REHEARSAL_APPROVAL_PREVIEW", payload, scope: REHEARSAL_SCOPE, stateNamespace,
         job: storageRoutes.rehearsalJob, publicationRepository: rehearsalRepository,
@@ -279,7 +282,8 @@ export function validateProtectedRehearsalFile(file: ProtectedRehearsalFile, bin
     const namespace = `mb03-rehearsal-${storageId}`;
     const { operatorId, nonce } = approval.payload;
     requireRehearsalOperatorId(operatorId);
-    if (!Number.isSafeInteger(writerBotId) || writerBotId < 1 || nonce !== storageId ||
+    if ((bindings.a1ManifestSha256 !== undefined && approval.payload.a1ManifestSha256 !== bindings.a1ManifestSha256) ||
+        !Number.isSafeInteger(writerBotId) || writerBotId < 1 || nonce !== storageId ||
         !isPlaybookRehearsalScope(mission) || target.missionId !== REHEARSAL_MISSION ||
         target.after !== REHEARSAL_OUTPUT || digest(target.before) !== rehearsalWorker.beforeSha256 ||
         !isDeepStrictEqual(scope, REHEARSAL_SCOPE) ||

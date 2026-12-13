@@ -13,7 +13,7 @@ export type A1Receipt = {
 export function evidenceDelivery(db: NeonLeaseSql, entry: string, manifest: string,
     execution: string, current: () => Promise<boolean>, activeLease: () => HostedExecutionLease | undefined) {
     let submitted = false;
-    return async (value: unknown): Promise<string> => {
+    return async (value: unknown): Promise<A1Receipt> => {
         const lease = activeLease();
         if (submitted || !lease || !await current()) throw Error("A1_DELIVERY_UNAVAILABLE");
         const prepared = prepareHostedEvidence(value);
@@ -45,7 +45,7 @@ export function evidenceDelivery(db: NeonLeaseSql, entry: string, manifest: stri
                 evidenceDigest(evidenceJson(value)) !== evidenceDigest(evidenceJson(worker))) throw Error("A1_RECEIPT");
             verifyA1Signature("validator",expected,signature,recordedAt);
             verifyPreparedEvidence(prepared.body,prepared.digest);
-            return prepared.digest;
+            return expected;
         }
         throw Error("A1_DELIVERY_EXPIRED");
     };

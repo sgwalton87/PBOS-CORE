@@ -32,9 +32,41 @@ function versionedObject(object: string, token?: string): GenerationObject {
     };
 }
 
-export function disposableStateObject(path: string): GenerationObject {
+export type A1MutationProof = {
+    entry: string; manifest: string; execution: string; owner: string; fence: string; expires: number;
+};
+export type A1MutationGuard = { proof(): A1MutationProof; stop(): void };
+const a1Client = require("./a1-mutation-client.cjs") as {
+    attempt: string; sendMutation(command: unknown): Promise<string>;
+};
+
+export async function reserveA1Journal(data: unknown, guard: A1MutationGuard): Promise<string> {
+    try {
+        return await a1Client.sendMutation({kind:"journal", expected:"0", body:JSON.stringify(data), proof:guard.proof()});
+    } catch (error) { guard.stop(); throw error; }
+}
+
+export function disposableStateObject(path: string, guard?: A1MutationGuard): GenerationObject {
     if (path !== "/var/lib/pbos-missions/genesis-state.json") throw new Error("Unexpected hosted state binding.");
-    return versionedObject("synthetic/genesis-state.json");
+    const ordinary = versionedObject("synthetic/genesis-state.json");
+    if (process.env.PBOS_REHEARSAL_STORAGE_ID !== a1Client.attempt) return ordinary;
+    return {
+        read: ordinary.read,
+        replace(expected, body) {
+            if (!guard) throw Error("A1_MUTATION_GUARD");
+            try {
+                const proof = guard.proof();
+                const child = spawnSync(process.execPath, [join(__dirname, "a1-mutation-client.cjs")], {
+                    env: {CLOUD_RUN_JOB: process.env.CLOUD_RUN_JOB, CLOUD_RUN_EXECUTION: process.env.CLOUD_RUN_EXECUTION,
+                        PBOS_REHEARSAL_STORAGE_ID: a1Client.attempt},
+                    input: JSON.stringify({kind:"state", expected, body, proof}), encoding:"utf8",
+                    timeout: 21000, maxBuffer: 8192
+                });
+                if (child.error || child.status !== 0 || !/^[1-9][0-9]{0,19}$/.test(child.stdout))
+                    throw Error(/^A1_[A-Z0-9_]{1,60}$/.test(child.stderr ?? "") ? child.stderr : "A1_MUTATION_UNCONFIRMED");
+            } catch (error) { guard.stop(); throw error; }
+        }
+    };
 }
 
 /** Exercise a fresh scratch object with the same writer, including stale-write rejection. */
