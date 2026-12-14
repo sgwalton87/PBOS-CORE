@@ -1,0 +1,21 @@
+{
+  "revision": "c5d0d970c07c0d1d2a1d83e56b2878d2bae061e8",
+  "task": {
+    "kind": "availability",
+    "id": "availability-events",
+    "name": "events",
+    "path": "app/events/page.tsx",
+    "route": "app/api/community/events/route.ts",
+    "key": "events",
+    "rows": "result.data",
+    "type": "CommunityEvent",
+    "list": "visible",
+    "fields": [
+      "capacity",
+      "going_count"
+    ],
+    "stock": false,
+    "nullable": true,
+    "evidence": "Authorized GET returns events with capacity, going_count. The screen renders the list without an availability-only view."
+  }
+}

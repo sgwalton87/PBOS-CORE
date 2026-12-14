@@ -1,0 +1,13 @@
+Starting feature 2026-12-14T04:12:39.324Z 2803578e8218f7b48388b0302383bbb032287d1aec1fd51195dadbbcf1d81818
+2026-12-14T04:13:09Z
+head dc36c3f2161f4ccb9a93ab78602e05d9b27fa31a
+base c5d0d970c07c0d1d2a1d83e56b2878d2bae061e8
+fc711d8ecac5f344e098c5b09039b0a0d99ccf29048fcd03030a369f64ac62fe app/api/rewards/store/route.ts
+2ff32da81b1b2b5b0107e0f38dc3b19b547de07c8051692498aa5b4509a68f61 app/store/page.tsx
+1946fd324e4a126975164e6cd4cf4b58b84e40046d4160fe497f60b852bea3f6 tests/unit/availability-store.test.ts
+✓ Compiled successfully in 45s
+  Finished TypeScript in 29.5s ...
+✓ Generating static pages using 4 workers (218/218) in 4.1s
+      Tests  4 passed (4)
+Unit tests → changed-file lint → production build exit 0
+Browser exit 0

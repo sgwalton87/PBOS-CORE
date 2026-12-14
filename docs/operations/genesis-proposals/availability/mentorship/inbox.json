@@ -1,0 +1,21 @@
+{
+  "revision": "c5d0d970c07c0d1d2a1d83e56b2878d2bae061e8",
+  "task": {
+    "kind": "availability",
+    "id": "availability-mentorship",
+    "name": "mentorship",
+    "path": "app/mentorship/page.tsx",
+    "route": "app/api/community/mentorship/route.ts",
+    "key": "circles",
+    "rows": "result.data",
+    "type": "Circle",
+    "list": "visible",
+    "fields": [
+      "capacity",
+      "active_count"
+    ],
+    "stock": false,
+    "nullable": false,
+    "evidence": "Authorized GET returns circles with capacity, active_count. The screen renders the list without an availability-only view."
+  }
+}

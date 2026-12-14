@@ -1,0 +1,21 @@
+{
+  "revision": "c5d0d970c07c0d1d2a1d83e56b2878d2bae061e8",
+  "task": {
+    "kind": "availability",
+    "id": "availability-store",
+    "name": "store",
+    "path": "app/store/page.tsx",
+    "route": "app/api/rewards/store/route.ts",
+    "key": "items",
+    "rows": "items.data",
+    "type": "Item",
+    "list": "items",
+    "fields": [
+      "inventory",
+      "coin_price"
+    ],
+    "stock": true,
+    "nullable": false,
+    "evidence": "Authorized GET returns items with inventory, coin_price. The screen renders the list without an availability-only view."
+  }
+}

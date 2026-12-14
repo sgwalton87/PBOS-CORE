@@ -1,0 +1,12 @@
+{
+  "model": "Qwen2.5-Coder-7B-Instruct-Q4_K_M",
+  "modelSha": "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c",
+  "revision": "c5d0d970c07c0d1d2a1d83e56b2878d2bae061e8",
+  "inputSha256": "316d670d92a8b2da5f7dcec7906e5e637065c90b0b66c0778f40acbe78cfae48",
+  "responseSha256": "048351242757b317c203944dbd20bda0c2fafd3ccce8d27249497f10ae689425",
+  "seed": 93,
+  "result": {
+    "predicate": "row.capacity === null || row.going_count < row.capacity",
+    "label": "Spare Capacity"
+  }
+}
