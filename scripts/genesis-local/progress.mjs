@@ -94,7 +94,7 @@ const releaseNine = new Map([
   [359,["f101d82dd7bf0530f26a8963ac4bfe02277611a9","reset-password",["error_code","invalid or has expired"],"8d45e9e11785d996dc055c76fdda00fdce3e448584e6b16cb365fbc2fbeff06c"]],
   [358,["b34d25056a9eb1a0cdbbd0773fc3a16a96972e37","record",["My saved achievements","playbook-achievements.json"],"f09f2b537c4396399b288c81a92a2fa09707b45287d96af0b9af3b013b1f42a8"]]
 ]);
-const wave=JSON.parse(readFileSync(join(here,"../../docs/operations/playbook-progress/mission-plan/fourth-wave/live.json"),"utf8"));
+const wave=JSON.parse(readFileSync(join(here,"../../docs/operations/playbook-progress/mission-plan/fifth-wave/live.json"),"utf8"));
 function confirmedWave(pr,id,read) {
   const entry=wave.changes[pr.number];
   if(!entry || pr.state!=="MERGED" || entry.commit!==pr.headRefOid) return;
@@ -172,7 +172,7 @@ export function markdown(data){
   const escape=s=>s.replaceAll("|"," / ").replaceAll("\n"," ");
   const counts=rows=>[...new Set(rows.map(r=>r.status))].map(key=>stamp[key]+" "+rows.filter(r=>r.status===key).length+" "+key).join(" · ");
   return ["# Playbook progress","",data.at+" · [Playbook main]("+github+"/commit/"+data.main+")","",
-    "[All mission checklists](mission-coverage.md) · [Missions 1–9 · What shipped and what remains](mission-plan/first-nine.md) · [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)","","## Tracked feature changes","",counts(data.features),"",
+    "[Launch readiness](launch-readiness.md) · [All mission checklists](mission-coverage.md) · [Missions 1–9 · What shipped and what remains](mission-plan/first-nine.md) · [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)","","## Tracked feature changes","",counts(data.features),"",
     "Green means code was found on the production domain. See the first nine mission rows for signed-in checks by role. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.","",
     "A feature is one change. A mission can span many changes and needs separate acceptance evidence. Suggested areas group searches and filters by product area. These links do not award completion credit.","",
     "| Status | Feature | Mission and remaining work | Evidence |","|---|---|---|---|",
