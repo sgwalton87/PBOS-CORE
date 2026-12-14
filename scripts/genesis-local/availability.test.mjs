@@ -45,7 +45,13 @@ test("a claim on either side or its tests excludes the mission",()=>{
     assert.deepEqual(plan(root,[{state:"OPEN",headRefName:"other",files:[{path}]}],[]),[]);
   }
   assert.deepEqual(plan(root,[{state:"CLOSED",headRefName:"agent/pbos-queue-"+task.id}],[]),[]);
-  assert.deepEqual(plan(root,Array.from({length:8},(_,i)=>({state:"OPEN",headRefName:"agent/pbos-queue-"+i,files:[]})),[]),[]);
+});
+test("ten distinct attempts even with more than a hundred pending reviews",()=>{
+  const waiting=Array.from({length:108},(_,i)=>({state:"OPEN",headRefName:"agent/pbos-queue-"+i,files:[]}));
+  waiting[107].files.push({path:"app/sample0/page.tsx"});
+  const screens=Array.from({length:12},(_,i)=>({id:"sample"+i,path:"app/sample"+i+"/page.tsx"}));
+  const batch=plan(root,waiting,[screens[0],screens[1],...screens]);
+  assert.deepEqual(batch.map(t=>t.id),[task.id,...screens.slice(1,10).map(t=>t.id)]);
 });
 test("rejects additional logic, calls, unrelated fields and JSX",()=>{
   for(const predicate of ["row.hidden < row.capacity","fetch(location)","row.capacity = 2",result.predicate+" || true"]){

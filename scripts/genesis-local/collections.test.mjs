@@ -9,11 +9,11 @@ for(const task of catalog){
   mkdirSync(dirname(join(root,task.path)),{recursive:true});
   writeFileSync(join(root,task.path),"const ["+task.list+", "+task.fields.map(f=>task.item+"."+f).join(" ")+" {"+task.list+".map(("+task.item+") =>");
 }
-test("four attempts maximum, distinct screens and bounded review queue",()=>{
-  assert.equal(available(root,[],50).length,4);
-  const open=Array.from({length:8},(_,i)=>({state:"OPEN",headRefName:"agent/pbos-queue-"+i,files:[]}));
-  assert.equal(available(root,open).length,0);
-  assert.equal(available(root,open.slice(0,7)).length,1);
+test("waiting reviews do not limit distinct screens",()=>{
+  assert.equal(available(root,[],50).length,catalog.length);
+  const open=Array.from({length:108},(_,i)=>({state:"OPEN",headRefName:"agent/pbos-queue-"+i,files:[]}));
+  assert.equal(available(root,open).length,catalog.length);
+  assert.equal(available(root,open,2).length,2);
 });
 test("skip claimed paths and previously proposed branches",()=>{
   const rows=[{state:"OPEN",headRefName:"some-fix",files:[{path:catalog[0].path}]},

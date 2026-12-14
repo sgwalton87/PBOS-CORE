@@ -26,12 +26,11 @@ export async function propose(ask,inbox){
   return ask("feature",`Implement a local React search for ${name}. Write a concise search label, short placeholder describing the searchable fields, and the actual TypeScript filter callback expression body. Variables: row (object with optional strings ${fields.join(", ")}), term (trimmed lowercase string). Return a boolean expression only in predicate. Combine all fields with ||. For each use (row.field ?? "").toLowerCase().includes(term) to handle missing values. No return keyword, markdown or semicolon. The UI handles blank queries separately. English plain text in label and placeholder.`,{label:text,placeholder:text,predicate:text},300,67);
 }
 
-export function available(root,prs,limit=4){
+export function available(root,prs,limit=10){
   const open=prs.filter(p=>p.state==="OPEN");
   const claimed=open.flatMap(p=>p.files.map(f=>f.path));
-  const capacity=Math.max(0,8-open.filter(p=>p.headRefName.startsWith("agent/pbos-queue-")).length);
   return discover(root,claimed).filter(t=>!prs.some(p=>p.headRefName==="agent/pbos-queue-"+t.id))
-    .slice(0,Math.min(limit,4,capacity));
+    .slice(0,Math.min(limit,10));
 }
 
 export function replaceOnce(source,needle,replacement){

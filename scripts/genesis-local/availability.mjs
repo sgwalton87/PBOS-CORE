@@ -166,10 +166,9 @@ export function plan(root,prs,search){
   const pending=prs.filter(p=>p.state==="OPEN");
   const claimed=new Set(pending.flatMap(p=>p.files.map(f=>f.path)));
   const seen=new Set(prs.map(p=>p.headRefName));
-  const slots=8-pending.filter(p=>p.headRefName.startsWith("agent/pbos-queue-")).length;
   const result=[];
   for(const t of [...scan(root),...search]){
-    if(result.length>=Math.min(4,slots))break;
+    if(result.length>=10)break;
     const paths=t.route?[t.path,t.route,testPath(t)]:[t.path];
     if(seen.has("agent/pbos-queue-"+t.id)||paths.some(p=>claimed.has(p)))continue;
     if(t.route&&existsSync(join(root,testPath(t))))continue;

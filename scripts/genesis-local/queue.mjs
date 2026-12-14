@@ -25,14 +25,31 @@ function checkMain(){
   assert.equal(gh("api","repos/"+repo+"/commits/main","--jq",".sha"),base);
   if(env.GITHUB_ACTIONS){
     assert(env.GITHUB_REPOSITORY===repo);
-    if(env.GITHUB_EVENT_NAME==="push" && mode==="plan") assert(["refs/heads/agent/pbos-queue-scheduler","refs/heads/agent/pbos-queue-discovery"].includes(env.GITHUB_REF));
+    if(env.GITHUB_EVENT_NAME==="push" && mode==="plan") assert(["refs/heads/agent/pbos-queue-scheduler","refs/heads/agent/pbos-queue-discovery","refs/heads/agent/pbos-queue-throughput"].includes(env.GITHUB_REF));
     else assert(env.GITHUB_REF==="refs/heads/main" && env.GITHUB_SHA===base);
   }
 }
 function candidates(){
   checkMain();
-  const prs=JSON.parse(gh("pr","list","--repo",repo,"--state","open","--limit","100","--json","state,headRefName,files"));
-  assert(prs.length<100&&prs.every(p=>p.files.length<100),"Incomplete path inventory");
+  const query=`query($endCursor:String){
+    repository(owner:"sgwalton87",name:"playbook-platform"){
+      pullRequests(first:25,states:OPEN,after:$endCursor){
+        pageInfo{hasNextPage endCursor}
+        nodes{number state headRefName changedFiles files(first:100){nodes{path}}}
+      }
+    }
+  }`;
+  const rows=gh("api","graphql","--paginate","-f","query="+query,"--jq",".data.repository.pullRequests.nodes[] | @base64");
+  const prs=rows.split("\n").filter(Boolean).map(row=>{
+    const pr=JSON.parse(Buffer.from(row,"base64"));
+    let files=pr.files.nodes;
+    if(files.length!==pr.changedFiles){
+      const paths=gh("api","--paginate","repos/"+repo+"/pulls/"+pr.number+"/files?per_page=100","--jq",".[] | .filename | @base64");
+      files=paths.split("\n").filter(Boolean).map(v=>({path:Buffer.from(v,"base64").toString()}));
+    }
+    assert.equal(files.length,pr.changedFiles,"Incomplete path inventory");
+    return {...pr,files};
+  });
   const refs=gh("api","--paginate","repos/"+repo+"/pulls?state=all&per_page=100","--jq",'.[] | select(.head.repo.full_name=="sgwalton87/playbook-platform" and (.head.ref|startswith("agent/pbos-queue-"))) | .head.ref');
   const seen=refs.split("\n").map(headRefName=>({headRefName,state:"CLOSED"}));
   return plan(root,[...prs,...seen],available(root,[...prs,...seen]));
