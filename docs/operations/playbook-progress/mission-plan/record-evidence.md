@@ -1,6 +1,17 @@
 # Scholar Record · Partial implementation for missions 1–9
 
-**Current status** · [#356](https://github.com/sgwalton87/playbook-platform/pull/356) passed the retention and signed-in checks. Independent review and release approval remain pending. [Follow-up evidence](#follow-up-evidence)
+## Production release · December 14, 2026
+
+**Live** · [Open My Record](https://app.playbookseriesinc.org/record) · [15-file release comparison](https://github.com/sgwalton87/playbook-platform/compare/f867df0f4a3b4a921516b03cc2cf2f594a3ab26e...cde6b01423ec858b4c287bd06cce57d7f670940b) · [Signed-in test evidence](#follow-up-evidence)
+
+PlaybookNoReply approved [#356](https://github.com/sgwalton87/playbook-platform/pull/356) at `3c2c74f` for merge and combined publication with [#355](https://github.com/sgwalton87/playbook-platform/pull/355). The owner authorized the merge, both migrations and isolated deployment. [Merged main](https://github.com/sgwalton87/playbook-platform/commit/3d386690851c4d93f50d45d233ab3e1febc4c216) matched every released file. The 37 unrelated differences were excluded.
+
+- Vercel reported production deployment `dpl_36T14sme98oUUz541FYyKsxzqdPS` ready at commit `cde6b01423ec858b4c287bd06cce57d7f670940b`. The Record bundle SHA-256 was `ae95659fef41c7311fa191bd0536d5beafeebf6fcf0c766d832be077c24530fd`.
+- Supabase recorded both reviewed SQL files in order as one migration `20261214162220` named `record_summary_command_and_record_claim_profile_retention`. Both changes are already applied. Reconcile this entry before any migration replay. The command denies anonymous execution. Both private tables have row security and deny direct authenticated reads. Three triggers and both profile deletion constraints were enabled and verified.
+- Chromium at 390 and 1280 px confirmed the live sign-in gate and no private form. Anonymous GET and POST to the summary endpoint each returned HTTP 401, an empty JSON object and private, no-store caching. No real Scholar data was used. Saving, exporting and removing a summary were verified with a disposable signed-in Scholar in isolation only.
+- The previous production deployment `dpl_BuUhQE6aBoq6DUfbZAXQ7BHeZWFq` at `f867df0` is the app rollback target. Preserve the database identity protections and private history. The deployment does not complete the nine missions.
+
+## Earlier verification
 
 [Merged #355](https://github.com/sgwalton87/playbook-platform/pull/355) · [Tested Playbook revision](https://github.com/sgwalton87/playbook-platform/commit/8e8a5c180eee4fb39a31eb7639be5ad9295c69dc) · [Per-mission gaps](https://github.com/sgwalton87/playbook-platform/blob/8e8a5c180eee4fb39a31eb7639be5ad9295c69dc/docs/RECORD_WAVE_ONE.md) · [Checks](https://github.com/sgwalton87/playbook-platform/pull/355/checks)
 
@@ -46,4 +57,4 @@ An isolated PostgreSQL fixture created two synthetic profiles and a claim naming
 - [CI](https://github.com/sgwalton87/playbook-platform/actions/runs/49323068111) passed 1,211 tests across 284 files. [Database certification](https://github.com/sgwalton87/playbook-platform/actions/runs/49323068047) passed.
 - A local release candidate based on f867df0 included only the 15 files from #355 and #356, excluding 37 unrelated differences. Its production build and eight focused tests passed. PBOS replayed verifier deletion and the component workflow at 375 and 1280 px on that candidate. The authenticated GitHub job ran on the PR branch.
 
-The original deployment approval covered #355 only. No production migration, deployment or scheduler activation occurred. This addresses physical profile deletion. Time-based retention, authoritative verification and wider mission acceptance remain separate.
+The initial approval covered #355 only. The subsequent combined release is documented above. This addresses physical profile deletion. Time-based retention, authoritative verification and wider mission acceptance remain separate.

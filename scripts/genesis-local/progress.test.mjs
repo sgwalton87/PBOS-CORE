@@ -27,9 +27,9 @@ test("requirement and suggested area links never award launch credit",()=>{
   assert.equal(rows[3].missionId,undefined);
   assert.deepEqual(ids.map(x=>x.status),["Eligible","Blocked"]);
 });
-test("refresh preserves the conditional Record release hold after merge",()=>{
+test("Record release evidence cannot transfer to another deployment",()=>{
   const row=feature({...pr,number:355,state:"MERGED",isDraft:false,
-    headRefName:"agent/pbos-queue-trust-wave-one",headRefOid:"8e8a5c180eee4fb39a31eb7639be5ad9295c69dc"});
-  assert.equal(row.status,"Blocked");
-  assert.match(row.reason,/#356/);
+    headRefName:"agent/pbos-queue-trust-wave-one",headRefOid:"8e8a5c180eee4fb39a31eb7639be5ad9295c69dc"},assets);
+  assert.equal(row.status,"In progress");
+  assert.match(row.reason,/Recheck the Record/);
 });

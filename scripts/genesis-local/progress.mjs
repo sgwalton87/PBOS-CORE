@@ -60,9 +60,18 @@ export function feature(pr,read=get){
     const [live]=published(read,[[pr.number,labels[id],...pendingReleases.get(id)]]);
     if(live.status==="Live")return {...live,commit:pr.headRefOid};
   }
-  if (pr.number===355 && pr.state==="MERGED" && pr.headRefOid==="8e8a5c180eee4fb39a31eb7639be5ad9295c69dc") {
-    return {number:pr.number,name:labels[id],status:"Blocked",commit:pr.headRefOid,url:github+"/pull/355",
-      reason:"Conditional release approval recorded. Keep deployment on hold until #356 is reviewed and the combined release is authorized."};
+  // The database observation applies only to the release checked on December 14.
+  const recordHeads = new Map([
+    [355,"8e8a5c180eee4fb39a31eb7639be5ad9295c69dc"],
+    [356,"3c2c74f19156bd924680b197f40f561f7bed6152"]
+  ]);
+  if (pr.state==="MERGED" && recordHeads.has(pr.number) && recordHeads.get(pr.number)===pr.headRefOid) {
+    const [row]=published(read,[[pr.number,labels[id],"record",["My record summary","/api/record/summary","Confirm removal","playbook-summary.json"]]]);
+    const verified=row.deployment==="dpl_36T14sme98oUUz541FYyKsxzqdPS" &&
+      row.hash==="ae95659fef41c7311fa191bd0536d5beafeebf6fcf0c766d832be077c24530fd";
+    if(verified)return {...row,commit:pr.headRefOid,migration:"20261214162220",
+      reason:"Combined release #355 and #356 verified on December 14. Production schema and signed-out boundary checked. Signed-in testing used isolated accounts."};
+    return {...row,commit:pr.headRefOid,status:"In progress",reason:"Recheck the Record release and database before carrying forward the December 14 verification."};
   }
   const failed=pr.statusCheckRollup.some(c=>["FAILURE","CANCELLED","TIMED_OUT","ACTION_REQUIRED","ERROR"].includes(c.conclusion??c.state));
   const blocked=failed||pr.mergeable==="CONFLICTING"||pr.reviewDecision==="CHANGES_REQUESTED"||pr.state==="CLOSED";
