@@ -24,7 +24,10 @@ try{
     await page.setContent('<style>body{font:16px system-ui}</style><div id="root"></div>');
     await page.addScriptTag({content:bundle.outputFiles[0].text});
     const region=page.getByRole("region",{name:"Compare career paths"});
+    assert(!await region.isVisible());
+    await page.locator("#career-heading").press("Enter");
     await region.waitFor();
+    assert.equal(await region.locator("#career-options option").count(),10);
     const button=name=>region.getByRole("button",{name});
     const choose=i=>button("Add option "+i+" to my goals");
     const status=region.getByRole("status");
@@ -48,7 +51,7 @@ try{
     await choose(1).click();
     assert(await button("Redo choice").isDisabled());
     const file=page.waitForEvent("download");
-    await region.getByRole("link",{name:/Download goal/}).click();
+    await region.getByRole("button",{name:/Download goal/}).click();
     const text=readFileSync(await (await file).path(),"utf8");
     assert.equal(await region.getByLabel("Current goal text").inputValue(),text);
     assert.equal(await region.getByLabel("Goal history").locator("li").count(),2);
@@ -57,7 +60,7 @@ try{
     assert.doesNotMatch(text,/Engineering|Talk to a nurse/);
     await button("Undo choice").click();
     await button("Undo choice").click();
-    assert.equal(await region.getByRole("link",{name:/Download goal/}).count(),0);
+    assert.equal(await region.getByRole("button",{name:/Download goal/}).count(),0);
     await button("Redo choice").click();
     assert(await region.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     assert.deepEqual(errors,[]);

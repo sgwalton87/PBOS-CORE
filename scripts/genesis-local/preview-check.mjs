@@ -58,6 +58,7 @@ try{
     }
     if(await page.locator('option[value="career"]').count()){
       await page.locator("#bar select").selectOption("career");
+      await page.locator("#career-heading").click();
       await page.getByLabel("Career path 1").fill("Nursing");
       await page.getByLabel("Career path 2").fill("Teaching");
       await page.getByLabel("Add option 1 to my goals",{exact:true}).click();
@@ -65,7 +66,7 @@ try{
       await page.getByText("Undo choice",{exact:true}).click();
       await page.getByText("Current choice: Nursing",{exact:true}).waitFor();
       const result=page.waitForEvent("download");
-      await page.getByRole("link",{name:/Download goal/}).click();
+      await page.getByRole("button",{name:/Download goal/}).click();
       const text=readFileSync(await (await result).path(),"utf8");
       assert.match(text,/Nursing/);
       assert.doesNotMatch(text,/Teaching/);
@@ -75,19 +76,23 @@ try{
       await sandbox.setContent('<iframe title="Restricted preview" sandbox="allow-scripts" style="width:100%;height:760px"></iframe>');
       await sandbox.locator("iframe").evaluate((frame,src)=>{frame.src=src},new URL("#career",url).href);
       const panel=sandbox.frameLocator("iframe");
+      await panel.locator("#career-heading").click();
       await panel.getByLabel("Career path 1").fill("Design");
       await panel.getByLabel("Career path 2").fill("Sports");
       await panel.getByLabel("First step 2").fill("Interview a coach");
       await panel.getByLabel("Add option 1 to my goals").click();
       await panel.getByLabel("Add option 2 to my goals").click();
       assert.equal(await panel.getByLabel("Goal history").locator("li").count(),2);
-      await panel.getByRole("link",{name:/Download goal/}).click();
+      assert.equal(await panel.getByRole("button",{name:/Download goal/}).count(),0);
       const selected=panel.getByLabel("Current goal text");
       assert.match(await selected.inputValue(),/Interview a coach/);
       assert.doesNotMatch(await selected.inputValue(),/Design/);
       await panel.getByText("Copy goal text",{exact:true}).click();
       await panel.getByText(/Text selected/).waitFor();
       assert(await selected.evaluate(el=>el.selectionStart===0&&el.selectionEnd===el.value.length));
+      await panel.getByText("Undo choice",{exact:true}).click();
+      assert.match(await selected.inputValue(),/Design/);
+      assert.doesNotMatch(await selected.inputValue(),/Sports|Interview a coach/);
       await panel.getByText("Undo choice",{exact:true}).click();
       assert.equal(await selected.count(),0);
       await sandbox.close();

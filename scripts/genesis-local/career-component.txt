@@ -7,6 +7,7 @@ function CareerComparison() {
   const [history, setHistory] = useState<string[][]>([]);
   const [cursor, setCursor] = useState(-1);
   const current = history[cursor];
+  const embedded = typeof window !== "undefined" && window.self !== window.top;
   const [showExport, setShowExport] = useState(false);
   const [copyStatus, setCopyStatus] = useState("");
   const goalText = current ? "Career exploration draft\n\n" + current
@@ -33,6 +34,19 @@ function CareerComparison() {
     displayGoal(cursor + 1);
   }
 
+  function downloadGoal() {
+    setShowExport(true);
+    const blob = new Blob([goalText], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "career-goal.txt";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+
   async function copyGoal() {
     const field = document.getElementById("goal-text") as HTMLTextAreaElement | null;
     if (!field) return;
@@ -47,70 +61,78 @@ function CareerComparison() {
   }
 
   return (
-    <section aria-labelledby="career-heading" style={{ maxWidth: 1000, margin: "24px auto", padding: 18, color: "#071a35", background: "#eef4fb", borderRadius: 20 }}>
-      <h2 id="career-heading" style={{ margin: 0, fontSize: 28 }}>Compare career paths</h2>
-      <p>Enter two different career paths. Select <strong>Add to my goals</strong> under either one to add it to the list below and make it your current goal.</p>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))", gap: 16 }}>
-        {paths.map((path, index) => (
-          <fieldset key={index} style={{ minWidth: 0, margin: 0, padding: 16, background: "#fff", border: "1px solid #cbd5e1", borderRadius: 16 }}>
-            <legend style={{ background: "#071a35", color: "#fff", borderRadius: 10, padding: "6px 12px" }}>Option {index + 1}</legend>
-            {careerFields.map((label, field) => (
-              <label key={label} style={{ display: "block", fontWeight: 650, marginBottom: 14 }}>
-                {label}
-                {field > 0 && <small style={{ display: "block", fontWeight: 400, color: "#475569" }}>{careerQuestions[field - 1]}</small>}
-                <input value={path[field]} autoComplete="off" maxLength={field ? 240 : 80}
-                  aria-label={label + " " + (index + 1)}
-                  style={{ display: "block", boxSizing: "border-box", width: "100%", minHeight: 44, padding: 10, marginTop: 6, font: "inherit", fontWeight: 400, color: "#071a35", background: "white", borderRadius: 10, border: "1px solid #64748b" }}
-                  onChange={(event) => setPaths(paths.map((row, r) => r !== index ? row : row.map((value, c) => c === field ? event.target.value : value)))} />
-              </label>
-            ))}
-            <button type="button" aria-label={"Add option " + (index + 1) + " to my goals"} aria-describedby="goal-guidance"
-              style={{ ...careerButton, width: "100%", background: ready ? "#9a3412" : "#475569", color: "white" }}
-              disabled={!ready} onClick={() => choose(path)}>Add to my goals ↓</button>
-          </fieldset>
-        ))}
-      </div>
-      <p id="goal-guidance">{ready ? "Add either option to see it below. Edit a path and add it again to keep a new version." : "Enter a different name in each Career path field to enable both buttons. The other fields are optional."}</p>
-      {duplicate && <p role="alert">Enter two different career paths.</p>}
-      <div style={{ background: "#fff7ed", padding: 16, marginTop: 18, borderRadius: 16, overflowWrap: "anywhere" }}>
-        <h3 id="current-goal" tabIndex={-1} style={{ margin: 0 }}>My goals</h3>
-        {history.length > 0 && (
-          <ol aria-label="Goal history" style={{ paddingLeft: 24 }}>
-            {history.map((entry, i) => (
-              <li key={i} aria-current={i === cursor ? "true" : undefined}>
-                {entry[0]}{i === cursor ? " (current)" : i > cursor ? " (undone)" : ""}
-              </li>
-            ))}
-          </ol>
-        )}
-        <p role="status">{current ? "Current choice: " + current[0] : "No goals yet. Use Add to my goals above."}</p>
-        {current && current.slice(1).map((value, i) => value && <p key={i}><strong>{careerFields[i + 1]}</strong> — {value}</p>)}
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-          <button type="button" style={careerButton} disabled={cursor < 0} onClick={() => displayGoal(cursor - 1)}>Undo choice</button>
-          <button type="button" style={careerButton} disabled={cursor + 1 >= history.length} onClick={() => displayGoal(cursor + 1)}>Redo choice</button>
-          {current && (
-            <a href={"data:text/plain;charset=utf-8," + encodeURIComponent(goalText)}
-              download="career-goal.txt" onClick={() => setShowExport(true)}
-              style={{ ...careerButton, display: "inline-flex", alignItems: "center", boxSizing: "border-box", background: "#071a35", color: "#fff", textDecoration: "none" }}>
-              Download goal (.txt)
-            </a>
-          )}
-          {current && <button type="button" style={careerButton} aria-expanded={showExport}
-            onClick={() => setShowExport(!showExport)}>{showExport ? "Hide goal text" : "Show text to copy"}</button>}
+    <details style={{ maxWidth: 1000, margin: "8px auto", color: "#071a35", background: "#eef4fb", borderRadius: 12 }}>
+      <summary id="career-heading" style={{ padding: "12px 16px", fontSize: 16, cursor: "pointer", fontWeight: 650 }}>
+        Compare career paths <small style={{ fontWeight: 400 }}> · Optional</small>
+      </summary>
+      <section aria-label="Compare career paths" style={{ padding: "0 16px 16px" }}>
+        <datalist id="career-options">
+          {["Athletic trainer", "Coach", "Designer", "Engineer", "Entrepreneur", "Nurse", "Professional basketball player", "Software developer", "Stylist", "Teacher"].map(name => <option key={name} value={name} />)}
+        </datalist>
+        <p>Pick two different careers from the lists or type your own. Select <strong>Add to my goals</strong> under either one to add it to the list below and make it your current goal.</p>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))", gap: 16 }}>
+          {paths.map((path, index) => (
+            <fieldset key={index} style={{ minWidth: 0, margin: 0, padding: 16, background: "#fff", border: "1px solid #cbd5e1", borderRadius: 16 }}>
+              <legend style={{ background: "#071a35", color: "#fff", borderRadius: 10, padding: "6px 12px" }}>Option {index + 1}</legend>
+              {careerFields.map((label, field) => (
+                <label key={label} style={{ display: "block", fontWeight: 650, marginBottom: 14 }}>
+                  {label}
+                  {field > 0 && <small style={{ display: "block", fontWeight: 400, color: "#475569" }}>{careerQuestions[field - 1]}</small>}
+                  <input list={field === 0 ? "career-options" : undefined} value={path[field]} autoComplete="off" maxLength={field ? 240 : 80}
+                    aria-label={label + " " + (index + 1)}
+                    style={{ display: "block", boxSizing: "border-box", width: "100%", minHeight: 44, padding: 10, marginTop: 6, font: "inherit", fontWeight: 400, color: "#071a35", background: "white", borderRadius: 10, border: "1px solid #64748b" }}
+                    onChange={(event) => setPaths(paths.map((row, r) => r !== index ? row : row.map((value, c) => c === field ? event.target.value : value)))} />
+                </label>
+              ))}
+              <button type="button" aria-label={"Add option " + (index + 1) + " to my goals"} aria-describedby="goal-guidance"
+                style={{ ...careerButton, width: "100%", background: ready ? "#9a3412" : "#475569", color: "white" }}
+                disabled={!ready} onClick={() => choose(path)}>Add to my goals ↓</button>
+            </fieldset>
+          ))}
         </div>
-        {current && showExport && (
-          <div style={{ marginTop: 14 }}>
-            <p>If your preview blocks the download, copy the text below and paste it into a document.</p>
-            <textarea id="goal-text" aria-label="Current goal text" readOnly value={goalText} rows={8}
-              onFocus={(event) => event.currentTarget.select()}
-              style={{ width: "100%", padding: 12, boxSizing: "border-box", font: "inherit", borderRadius: 10, background: "#fff", color: "#071a35" }} />
-            <button type="button" style={careerButton} onClick={copyGoal}>Copy goal text</button>
-            <p role="status">{copyStatus}</p>
+        <p id="goal-guidance">{ready ? "Add either option to see it below. Edit a path and add it again to keep a new version." : "Enter a different name in each Career path field to enable both buttons. The other fields are optional."}</p>
+        {duplicate && <p role="alert">Enter two different career paths.</p>}
+        <div style={{ background: "#fff7ed", padding: 16, marginTop: 18, borderRadius: 16, overflowWrap: "anywhere" }}>
+          <h3 id="current-goal" tabIndex={-1} style={{ margin: 0 }}>My goals</h3>
+          {history.length > 0 && (
+            <ol aria-label="Goal history" style={{ paddingLeft: 24 }}>
+              {history.map((entry, i) => (
+                <li key={i} aria-current={i === cursor ? "true" : undefined}>
+                  {entry[0]}{i === cursor ? " (current)" : i > cursor ? " (undone)" : ""}
+                </li>
+              ))}
+            </ol>
+          )}
+          <p role="status">{current ? "Current choice: " + current[0] : "No goals yet. Use Add to my goals above."}</p>
+          {current && current.slice(1).map((value, i) => value && <p key={i}><strong>{careerFields[i + 1]}</strong> — {value}</p>)}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            <button type="button" style={careerButton} disabled={cursor < 0} onClick={() => displayGoal(cursor - 1)}>Undo choice</button>
+            <button type="button" style={careerButton} disabled={cursor + 1 >= history.length} onClick={() => displayGoal(cursor + 1)}>Redo choice</button>
+            {current && !embedded && (
+              <button type="button" onClick={downloadGoal} style={{ ...careerButton, background: "#071a35", color: "#fff" }}>
+                Download goal (.txt)
+              </button>
+            )}
+            {current && !embedded && <button type="button" style={careerButton} aria-expanded={showExport}
+              onClick={() => setShowExport(!showExport)}>{showExport ? "Hide goal text" : "Show text to copy"}</button>}
           </div>
-        )}
-        <p>Only the current goal is exported. Adding a goal after undo replaces later choices. Reloading clears this list. Nothing is saved to your Scholar Record.</p>
-      </div>
-    </section>
+          {current && embedded && (
+            <p>This embedded preview can block downloads. Copy your goal here. For a .txt file, open the preview in your browser before entering your goals.</p>
+          )}
+          {current && (showExport || embedded) && (
+            <div style={{ marginTop: 14 }}>
+
+              <textarea id="goal-text" aria-label="Current goal text" readOnly value={goalText} rows={8}
+                onFocus={(event) => event.currentTarget.select()}
+                style={{ width: "100%", padding: 12, boxSizing: "border-box", font: "inherit", borderRadius: 10, background: "#fff", color: "#071a35" }} />
+              <button type="button" style={careerButton} onClick={copyGoal}>Copy goal text</button>
+              <p role="status">{copyStatus}</p>
+            </div>
+          )}
+          <p>Only the current goal is exported. Adding a goal after undo replaces later choices. Reloading clears this list. Nothing is saved to your Scholar Record.</p>
+        </div>
+      </section>
+    </details>
   );
 }
 

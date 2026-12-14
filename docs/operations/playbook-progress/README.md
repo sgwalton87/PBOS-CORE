@@ -1,6 +1,6 @@
 # Playbook progress
 
-2026-12-14T06:29:34.727Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/502c9195be12c02622ae11172eb6db1a01836916)
+2026-12-14T06:40:28.376Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/502c9195be12c02622ae11172eb6db1a01836916)
 
 [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
@@ -12,7 +12,7 @@ Green means code was found on the production domain. Signed-in behavior remains 
 
 | Status | Feature | Evidence |
 |---|---|---|
-| 🟡 In progress | [Career comparison and goal history](https://github.com/sgwalton87/playbook-platform/pull/352/files) | [#352](https://github.com/sgwalton87/playbook-platform/pull/352) · PlaybookNoReply approved · applicable checks passed · draft |
+| 🟡 In progress | [Career comparison and goal history](https://github.com/sgwalton87/playbook-platform/pull/352/files) | [#352](https://github.com/sgwalton87/playbook-platform/pull/352) · Independent review pending · checks incomplete · draft |
 | 🟡 In progress | [Résumé editor and text download](https://github.com/sgwalton87/playbook-platform/pull/351/files) | [#351](https://github.com/sgwalton87/playbook-platform/pull/351) · PlaybookNoReply approved · applicable checks passed · draft |
 | 🟡 In progress | [Role recommendation choices](https://github.com/sgwalton87/playbook-platform/pull/350/files) | [#350](https://github.com/sgwalton87/playbook-platform/pull/350) · PlaybookNoReply approved · applicable checks passed · draft |
 | 🟡 In progress | [Network recommendation choices](https://github.com/sgwalton87/playbook-platform/pull/349/files) | [#349](https://github.com/sgwalton87/playbook-platform/pull/349) · PlaybookNoReply approved · applicable checks passed · draft |

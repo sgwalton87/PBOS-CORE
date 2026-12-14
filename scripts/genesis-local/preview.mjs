@@ -36,7 +36,7 @@ if((overrides.get(join(root,resumePath))??readFileSync(join(root,resumePath),"ut
 }
 const careerPath="app/journey/page.tsx";
 if(readFileSync(join(root,careerPath),"utf8").includes("<CareerComparison />")){
-  screens.push(["career","Career paths","Enter two career paths. Tap Add to my goals to see your choice below. Download or copy it before leaving.",careerPath]);
+  screens.push(["career","Career paths","Expand Compare career paths to pick or type two options. Open in browser first for file downloads.",careerPath]);
 }
 for(const [name,ref] of [["albums",albums],["recruiting",recruiting]]){
   assert(/^[a-f0-9]{40}$/.test(ref));

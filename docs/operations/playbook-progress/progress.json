@@ -1,13 +1,13 @@
 {
-  "at": "2026-12-14T06:29:34.727Z",
+  "at": "2026-12-14T06:40:28.376Z",
   "main": "502c9195be12c02622ae11172eb6db1a01836916",
   "features": [
     {
       "number": 352,
       "name": "Career comparison and goal history",
       "status": "In progress",
-      "reason": "PlaybookNoReply approved · applicable checks passed · draft",
-      "commit": "5e35a390c46bc451678c985dc12c16fcec710010",
+      "reason": "Independent review pending · checks incomplete · draft",
+      "commit": "1e9aa2cbac17d19190de487356d6ea35cc40e527",
       "url": "https://github.com/sgwalton87/playbook-platform/pull/352/files"
     },
     {
