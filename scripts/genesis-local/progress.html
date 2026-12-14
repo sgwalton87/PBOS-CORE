@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Playbook progress</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5fa;color:#071a35;font:16px/1.5 system-ui,sans-serif}
+header{background:#071a35;color:white;padding:28px max(5vw,16px)}
+main,header>div{max-width:1120px;margin:auto}
+header b{color:#fdba74;letter-spacing:.1em;font-size:14px}h1{letter-spacing:-.04em;margin:6px 0;font-size:clamp(28px,5vw,44px)}
+header small{color:#cfdaeb}main{padding:22px 16px}button,input{border:1px solid #aab7c9;background:white;color:#071a35;font:inherit;border-radius:10px;min-height:44px;padding:9px 14px;max-width:100%}
+button{cursor:pointer;font-weight:650}button[aria-pressed=true]{background:#071a35;color:white}
+nav,#filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+a{color:#174c92;text-underline-offset:3px}header a{color:#fff;float:right}
+article{display:grid;grid-template-columns:150px 1fr 1.2fr;align-items:start;gap:14px;padding:17px;background:white;border-bottom:1px solid #dbe2eb;overflow-wrap:anywhere}
+article strong{display:block}article small{color:#52647b}
+#rows{border-radius:14px;overflow:hidden;margin-top:10px}
+p{color:#364861;max-width:82ch}
+.tag{font-size:14px;font-weight:700;display:inline-block;border-radius:8px;padding:5px 9px;width:fit-content}
+.g{background:#dcfce7;color:#116138}.y{background:#fef3c7;color:#78430a}.r{background:#ffe4e6;color:#9f1239}.n{background:#e2e8f0;color:#334155}
+#q{width:100%}#total{margin-top:18px;font-weight:650}details{font-size:14px}summary{cursor:pointer}
+@media(max-width:720px){article{grid-template-columns:1fr;gap:6px}button{font-size:14px;padding:8px 10px}}
+</style>
+<header><div><b>PLAYBOOK / PBOS</b><a href="./index.html">Try features</a><h1>Launch checklist</h1><small id="stamp"></small></div></header>
+<main>
+<nav><button id="features">Feature changes</button><button id="missions">Launch missions</button></nav>
+<div id="filters"></div>
+<p id="note"></p><input type="search" id="q" placeholder="Find a feature, PR or mission" aria-label="Search checklist">
+<div id="total" role="status"></div><div id="rows"></div>
+</main>
+<script>
+const data=/*SNAPSHOT*/;
+const el=id=>document.getElementById(id);
+el("stamp").textContent="Checked "+new Date(data.at).toLocaleString()+" · main "+data.main.slice(0,8);
+const tags={"Live":"g","Complete":"g","In progress":"y","Blocked":"r","Eligible":"n"};
+let tab="features",filter="All";
+function item(tag,text,cls){const t=document.createElement(tag);t.textContent=text;if(cls)t.className=cls;return t}
+function render(){
+ const all=data[tab],product=tab==="features";
+ for(const name of ["features","missions"])el(name).setAttribute("aria-pressed",String(name===tab));
+ el("note").textContent=product?"Live means code was verified on the production domain. Signed-in behavior remains unverified. Drafts stay yellow through approval and merge until release verification.":"The planner tracks mission dependencies separately. Eligible work has not necessarily started. One feature can advance part of a larger mission.";
+ el("filters").replaceChildren();
+ for(const key of ["All",...(product?["Live","In progress","Blocked"]:["Complete","Eligible","Blocked"])]){
+  const count=all.filter(x=>key==="All"||x.status===key).length;
+  const b=item("button",key+" · "+count);b.setAttribute("aria-pressed",String(filter===key));b.onclick=()=>{filter=key;render()};el("filters").append(b);
+ }
+ const q=el("q").value.trim().toLowerCase();
+ const selected=all.filter(x=>(filter==="All"||x.status===filter)&&[x.name,x.id,x.reason,x.number?"#"+x.number:""].join(" ").toLowerCase().includes(q));
+ el("total").textContent=selected.length+" of "+all.length+" shown";
+ el("rows").replaceChildren();
+ for(const r of selected){
+  const a=item("article",""),name=item("div",""),reason=item("div","");
+  name.append(item("strong",r.name));
+  if(r.number){
+    const link=item("a","#"+r.number+" · "+(r.route?"Production page":"Review diff"));link.href=r.url;link.target="_blank";link.rel="noopener noreferrer";name.append(link);
+    if(r.commit)name.append(item("small"," · "+r.commit.slice(0,8)));
+  }else name.append(item("small",r.id));
+  if(r.reason.length>240){const d=item("details","");d.append(item("summary","Show dependencies or criteria"),item("p",r.reason));reason.append(d)}
+  else reason.textContent=r.reason;
+  a.append(item("span",r.status,"tag "+tags[r.status]),name,reason);el("rows").append(a);
+ }
+}
+for(const name of ["features","missions"])el(name).onclick=()=>{tab=name;filter="All";el("q").value="";render()};
+el("q").oninput=render;render();
+</script>
+</html>

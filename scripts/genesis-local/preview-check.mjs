@@ -56,6 +56,22 @@ try{
       assert.deepEqual(errors,[]);
       console.log("PASS",width,"resume");
     }
+    if(await page.locator('option[value="career"]').count()){
+      await page.locator("#bar select").selectOption("career");
+      await page.getByLabel("Career path 1").fill("Nursing");
+      await page.getByLabel("Career path 2").fill("Teaching");
+      await page.getByText("Choose option 1",{exact:true}).click();
+      await page.getByText("Choose option 2",{exact:true}).click();
+      await page.getByText("Undo choice",{exact:true}).click();
+      await page.getByText("Current choice: Nursing",{exact:true}).waitFor();
+      const result=page.waitForEvent("download");
+      await page.getByText("Download goal",{exact:true}).click();
+      const text=readFileSync(await (await result).path(),"utf8");
+      assert.match(text,/Nursing/);
+      assert.doesNotMatch(text,/Teaching/);
+      assert.deepEqual(errors,[]);
+      console.log("PASS",width,"career");
+    }
     await page.close();
   }
 }finally{await browser.close()}

@@ -4,7 +4,7 @@ import {resolve,join} from "node:path";
 import {readFileSync,writeFileSync,mkdirSync} from "node:fs";
 import {execFileSync} from "node:child_process";
 import assert from "node:assert/strict";
-const [folder,output,albums,recruiting,role,network]=process.argv.slice(2);
+const [folder,output,albums,recruiting,role,network,resume]=process.argv.slice(2);
 const root=resolve(folder), app=createRequire(join(root,"package.json"));
 const screens=[
  ["role-intelligence","Role Intelligence","Try Accept, Defer or Dismiss. Press again to undo, or switch roles.","components/role-intelligence/RoleIntelligenceCenter.tsx"],
@@ -27,8 +27,16 @@ if(role&&network){
   }
 }
 const resumePath="components/opportunity-toolkit/OpportunityToolkitDashboard.tsx";
-if(readFileSync(join(root,resumePath),"utf8").includes("<ResumeDraft />")){
+if(resume){
+  assert(/^[a-f0-9]{40}$/.test(resume));
+  overrides.set(join(root,resumePath),execFileSync("git",["show",resume+":"+resumePath],{cwd:root,encoding:"utf8"}));
+}
+if((overrides.get(join(root,resumePath))??readFileSync(join(root,resumePath),"utf8")).includes("<ResumeDraft />")){
   screens.push(["resume","Résumé editor","Edit Experience or Leadership. Download your text before switching views.",resumePath]);
+}
+const careerPath="app/journey/page.tsx";
+if(readFileSync(join(root,careerPath),"utf8").includes("<CareerComparison />")){
+  screens.push(["career","Career paths","Enter two career interests. Choose one, switch, then undo. Download before leaving.",careerPath]);
 }
 for(const [name,ref] of [["albums",albums],["recruiting",recruiting]]){
   assert(/^[a-f0-9]{40}$/.test(ref));
@@ -69,19 +77,19 @@ body{margin:0;background:#eef4fb;color:#071a35;font:16px/1.5 system-ui,sans-seri
 #app a{pointer-events:none}#bar :focus-visible{outline:3px solid #ffb566;outline-offset:2px}
 @media(max-width:660px){#bar{padding:10px 12px}#bar>div{gap:6px}#bar b{font-size:14px}#bar small{font-size:12px}#bar p{font-size:13px}#bar select{width:64%;min-width:0}#bar button{width:32%;padding:4px;font-size:13px}#app{overflow-x:auto}}
 </style>
-<div id="bar"><div><b>PLAYBOOK <span>/ Preview</span></b><small>Sample data · No changes saved</small><a href="./index.html" download="Playbook-preview.html" id="download">Save offline</a></div>
+<div id="bar"><div><b>PLAYBOOK <span>/ Preview</span></b><small>Sample data · No changes saved</small><a id="progress" href="./progress.html" target="_blank" rel="noopener">Checklist</a><a href="./index.html" download="Playbook-preview.html" id="download">Save offline</a></div>
 <div style="margin-top:8px"><select aria-label="Choose a Playbook feature"></select><button id="jump">Show control</button></div><p id="hint"></p></div><div id="app"></div>
 <script>
 const screens=${JSON.stringify(screens.map(s=>s.slice(0,3)))};
-if(location.protocol==="file:")document.getElementById("download").hidden=true;
+if(location.protocol==="file:"){document.getElementById("download").hidden=true;document.getElementById("progress").hidden=true;}
 const menu=document.querySelector("select");
-for(const [i,s] of screens.entries())menu.add(new Option((i===10?"Build":i<2&&!${Boolean(role&&network)}?"Build":i<4?"Draft":"Released")+" · "+s[1],s[0]));
+for(const [i,s] of screens.entries())menu.add(new Option((s[0]==="career"?"Build":s[0]==="resume"?(${Boolean(resume)}?"Draft":"Build"):i<2&&!${Boolean(role&&network)}?"Build":i<4?"Draft":"Released")+" · "+s[1],s[0]));
 const index=Math.max(0,screens.findIndex(s=>s[0]===location.hash.slice(1)));
 menu.selectedIndex=index;
 menu.onchange=()=>{location.hash=menu.value};
 window.onhashchange=()=>location.reload();
 document.querySelector("#hint").textContent=screens[index][2];
-const names=[["Planning","Coaching"],["Mentors","Peers"],["Campus tour","Team showcase"],["Valley College","Lakeside University"],["Service leader","Peer mentor"],["Leadership lab","College readiness"],["Saturday study group","Financial aid basics"],["Campus tour","Portfolio workshop"],["First generation scholars","Career mentors"],["Campus notebook","Team sweatshirt"],[]][index];
+const names=[["Planning","Coaching"],["Mentors","Peers"],["Campus tour","Team showcase"],["Valley College","Lakeside University"],["Service leader","Peer mentor"],["Leadership lab","College readiness"],["Saturday study group","Financial aid basics"],["Campus tour","Portfolio workshop"],["First generation scholars","Career mentors"],["Campus notebook","Team sweatshirt"],[]][index]??[];
 window.rows=names.map((name,i)=>({id:String(i+1),title:name,name,badge_name:name,credential_name:name,school_name:name,
  category:"Learning",description:i?"Student resources":"Community learning",source_type:"course",source_id:name,
  course_slug:i?"biology":"french",issued_at:"2026-01-01",awarded_at:"2026-01-01",location:i?"Boston":"Oakland",stage:"researching",athletic_program:i?"Tennis":"Track",event_type:"workshop",
@@ -89,7 +97,7 @@ window.rows=names.map((name,i)=>({id:String(i+1),title:name,name,badge_name:name
  starts_at:"2030-01-01T12:00:00Z",xp_reward:1,coin_reward:1,inventory:1,coin_price:i?120:50,active:true,hasAvailability:!i,pillar:"Leadership"}));
 window.fetch=async(url,init)=>init?.method&&init.method!=="GET"?Response.json({error:"Preview only. No changes saved."},{status:403}):Response.json({events:rows,albums:rows,circles:rows,items:rows,balance:80,redemptions:[],xp:0});
 document.addEventListener("click",e=>{if(!e.target.download&&e.target.closest("#app a"))e.preventDefault()},true);
-function jump(){const target=document.querySelector(index===10?'#draft-heading':index<2?'[aria-label^="Choice for"]':index<7?'input[type=search]':'input[type=checkbox]');if(target){target.scrollIntoView({block:"center"});target.style.outline="3px solid #c2410c";target.style.outlineOffset="3px";setTimeout(()=>target.style.removeProperty("outline"),1400)}}
+function jump(){const target=document.querySelector(menu.value==='career'?'#career-heading':menu.value==='resume'?'#draft-heading':index<2?'[aria-label^="Choice for"]':index<7?'input[type=search]':'input[type=checkbox]');if(target){target.scrollIntoView({block:"center"});target.style.outline="3px solid #c2410c";target.style.outlineOffset="3px";setTimeout(()=>target.style.removeProperty("outline"),1400)}}
 document.querySelector("#jump").onclick=jump;
 </script>
 <script>${build.outputFiles[0].text.replace(/<\/script/gi,"<\\/script")}</script>

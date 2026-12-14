@@ -34,8 +34,10 @@ async function ask(stage,prompt,properties,maxTokens,seed) {
   return result;
 }
 async function propose(){
-  if(retry==="collection" && inbox.task.kind==="resume") return (await import("./resume.mjs")).propose(ask,inbox);
-  if(retry==="collection" && inbox.task.kind==="choice") return (await import("./choices.mjs")).propose(ask,inbox);
+  if(retry==="collection"){
+    const mission=(await import("./missions.mjs")).missions.get(inbox.task.kind);
+    if(mission)return mission.propose(ask,inbox);
+  }
   if(retry==="collection" && inbox.task.kind==="availability") return (await import("./availability.mjs")).propose(ask,inbox);
   if(retry==="collection") return (await import("./collections.mjs")).propose(ask,inbox);
   if(retry==="autonomous"||retry==="backlog") return (await import("./autonomous.mjs")).run({ask,root,inbox,save,read,dynamic:retry==="backlog"});

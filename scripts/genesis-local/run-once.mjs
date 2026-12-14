@@ -1,3 +1,5 @@
+import {refresh} from "./progress.mjs";
+import {missions} from "./missions.mjs";
 // One operator-started build on a dedicated, disposable Playbook checkout.
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
@@ -34,10 +36,10 @@ function plan(source,label){
   return JSON.parse(read(result).trim().replace(/^ids=/,""));
 }
 function hash(path){return createHash("sha256").update(readFileSync(join(root,path))).digest("hex")}
-try{
+function runBatch(){
   const ids=plan(root,"selected").slice(0,2);
   assert(ids.every(id=>/^[a-z][a-z0-9-]+$/.test(id)));
-  if(!ids.length){report.status="idle";save();process.exit(0)}
+  if(!ids.length){report.status="idle";save();return}
   report.status="generating";save();
   for(const id of ids){
     const dir=join(out,id);
@@ -47,7 +49,7 @@ try{
     const paths=task.route?[task.path,task.route,testPath(task)]:[task.path];
     assert(paths.every(p=>/^(app|components|tests)\/[A-Za-z0-9./_-]+$/.test(p)&&!p.includes("..")));
     execute("queue",["apply",root,dir,id]);
-    const suite=task.kind==="resume"?"resume":task.kind==="choice"?"choice":task.route?"availability":"collection";
+    const suite=missions.has(task.kind)?task.kind:task.route?"availability":"collection";
     execute(suite+"-browser",[root,id,dir],{env:{...env,NODE_PATH:join(root,"node_modules")}});
     report.jobs.push({id,paths,hashes:paths.map(hash),suite});save();
   }
@@ -76,13 +78,13 @@ try{
       idx("read-tree",base);
       idx("add","--",...paths);
       assert.equal(idx("diff","--cached","--name-only",base),[...paths].sort().join("\n"));
-      const title=suite==="resume"?"RES-04: edit and reorder a local résumé draft":(suite==="choice"?"ARCH-08 reversible recommendation choices in ":suite==="availability"?"Availability in ":"Search in ")+id.replace(/^(choice|availability)-/,"").replaceAll("-"," ");
+      const title=missions.get(suite)?.title(id)??((suite==="availability"?"Availability in ":"Search in ")+id.replace(/^availability-/,"").replaceAll("-"," "));
       job.commit=git("commit-tree",idx("write-tree"),"-p",base,"-m","feat: "+title);
       save();
       assert.equal(gh("api","repos/"+repo+"/commits/main","--jq",".sha"),base);
       git("push","--force-with-lease=refs/heads/"+branch+":","origin",job.commit+":refs/heads/"+branch);
       const body=["Operator-started PBOS run on "+base+". Independent review required.",
-        suite==="resume"?"Partial RES-04. Blank local draft, section selection, reordering, edits, ordering explanation and plain text download. No Scholar Record writes or verification. Review sample labeling and mobile controls.":suite==="choice"?"Local accept, defer, dismiss and undo. No saved decisions, editing or sharing. Network Intelligence uses demonstration data. Partial ARCH-08.":"Review the local filter and empty state. Existing authorization and writes remain unchanged.",
+        missions.get(suite)?.scope??"Review the local filter and empty state. Existing authorization and writes remain unchanged.",
         "Combined batch passed lint, tests, build and isolated browser checks. Signed-in behavior unverified. No production release.",
         ...paths.map((p,i)=>p+" SHA-256 "+hashes[i])].join("\n\n");
       job.url=gh("pr","create","--repo",repo,"--draft","--base","main","--head",branch,"--title","[PBOS] "+title,"--body",body);
@@ -90,4 +92,18 @@ try{
     }
     report.status="drafted";save();
   }
-}catch(error){report.failedDuring=report.status;report.status="failed";save();throw error}
+}
+try{runBatch()}catch(error){report.failedDuring=report.status;report.status="failed";save();throw error}
+
+finally{
+  try{
+    const progress=process.env.PBOS_PROGRESS_DIR||resolve(worker,"../../docs/operations/playbook-progress");
+    const snapshot=refresh(root,progress,report);
+    report.progressAt=snapshot.at;
+    console.log("Checklist updated",join(progress,"README.md"));
+  }catch{
+    report.progressError="Checklist refresh failed. Prior snapshot may be stale.";
+    console.error(report.progressError);
+  }
+  save();
+}

@@ -1,0 +1,74 @@
+
+const careerQuestions = CAREER_PROMPTS;
+const careerFields = ["Career path", "Why it interests me", "Evidence to gather", "First step"];
+
+function CareerComparison() {
+  const [paths, setPaths] = useState(() => [["", "", "", ""], ["", "", "", ""]]);
+  const [history, setHistory] = useState<string[][]>([]);
+  const [cursor, setCursor] = useState(-1);
+  const current = history[cursor];
+  const names = paths.map((path) => path[0].trim().toLowerCase());
+  const duplicate = Boolean(names[0]) && names[0] === names[1];
+  const ready = Boolean(names[0] && names[1] && !duplicate);
+
+  function choose(path: string[]) {
+    if (!ready) return;
+    const next = [path.map((value) => value.trim())];
+    setHistory(TRANSITION);
+    setCursor(cursor + 1);
+  }
+
+  function downloadGoal() {
+    if (!current) return;
+    const text = current.map((value, i) => value && careerFields[i] + "\n" + value).filter(Boolean).join("\n\n");
+    const url = URL.createObjectURL(new Blob(["Career exploration draft\n\n" + text], { type: "text/plain;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.download = "career-goal.txt";
+    link.href = url;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  return (
+    <section aria-labelledby="career-heading" style={{ maxWidth: 1000, margin: "24px auto", padding: 18, color: "#071a35", background: "#eef4fb", borderRadius: 20 }}>
+      <h2 id="career-heading" style={{ margin: 0, fontSize: 28 }}>Compare career paths</h2>
+      <p>Enter two interests and pick one to explore first. This draft stays in this tab. Reloading clears it. Your Scholar Record stays unchanged.</p>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))", gap: 16 }}>
+        {paths.map((path, index) => (
+          <fieldset key={index} style={{ minWidth: 0, margin: 0, padding: 16, background: "#fff", border: "1px solid #cbd5e1", borderRadius: 16 }}>
+            <legend style={{ background: "#071a35", color: "#fff", borderRadius: 10, padding: "6px 12px" }}>Option {index + 1}</legend>
+            {careerFields.map((label, field) => (
+              <label key={label} style={{ display: "block", fontWeight: 650, marginBottom: 14 }}>
+                {label}
+                {field > 0 && <small style={{ display: "block", fontWeight: 400, color: "#475569" }}>{careerQuestions[field - 1]}</small>}
+                <input value={path[field]} autoComplete="off" maxLength={field ? 240 : 80}
+                  aria-label={label + " " + (index + 1)}
+                  style={{ display: "block", boxSizing: "border-box", width: "100%", minHeight: 44, padding: 10, marginTop: 6, font: "inherit", fontWeight: 400, color: "#071a35", background: "white", borderRadius: 10, border: "1px solid #64748b" }}
+                  onChange={(event) => setPaths(paths.map((row, r) => r !== index ? row : row.map((value, c) => c === field ? event.target.value : value)))} />
+              </label>
+            ))}
+            <button type="button" style={{ ...careerButton, background: ready ? "#9a3412" : "#475569", color: "white" }}
+              disabled={!ready} onClick={() => choose(path)}>Choose option {index + 1}</button>
+          </fieldset>
+        ))}
+      </div>
+      {duplicate && <p role="alert">Enter two different career paths.</p>}
+      <div style={{ background: "#fff7ed", padding: 16, marginTop: 18, borderRadius: 16, overflowWrap: "anywhere" }}>
+        <h3 style={{ margin: 0 }}>My exploration goal</h3>
+        <p role="status">{current ? "Current choice: " + current[0] : "No path chosen yet."}</p>
+        {current && current.slice(1).map((value, i) => value && <p key={i}><strong>{careerFields[i + 1]}</strong> — {value}</p>)}
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          <button type="button" style={careerButton} disabled={cursor < 0} onClick={() => setCursor(cursor - 1)}>Undo choice</button>
+          <button type="button" style={careerButton} disabled={cursor + 1 >= history.length} onClick={() => setCursor(cursor + 1)}>Redo choice</button>
+          <button type="button" style={careerButton} disabled={!current} onClick={downloadGoal}>Download goal</button>
+        </div>
+        <p>Edits only update your goal when you choose again. A new choice after undo replaces the later history.</p>
+        {history.length > 0 && <details><summary>Choice history ({history.length})</summary>
+          <ol>{history.map((entry, i) => <li key={i}>{entry[0]}{i === cursor ? " (current)" : i > cursor ? " (undone)" : ""}</li>)}</ol>
+        </details>}
+      </div>
+    </section>
+  );
+}
+
+const careerButton: React.CSSProperties = { padding: "8px 14px", minHeight: 44, fontWeight: 650, borderRadius: 12, border: "1px solid #64748b", cursor: "pointer" };

@@ -1,0 +1,19 @@
+{
+  "base": "502c9195be12c02622ae11172eb6db1a01836916",
+  "mode": "operator-drafts",
+  "status": "drafted",
+  "jobs": [
+    {
+      "id": "career-comparison",
+      "paths": [
+        "app/journey/page.tsx"
+      ],
+      "hashes": [
+        "9697db562ba711f11c1daf083af6434e95b9c568c7c41494322cfa76eb0fcfe9"
+      ],
+      "suite": "career",
+      "commit": "5c51c2c88ac100c84b568467552607e15566a66a",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/352"
+    }
+  ]
+}

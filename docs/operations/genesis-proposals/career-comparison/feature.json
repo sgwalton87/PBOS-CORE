@@ -1,0 +1,14 @@
+{
+  "model": "Qwen2.5-Coder-7B-Instruct-Q4_K_M",
+  "modelSha": "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c",
+  "revision": "502c9195be12c02622ae11172eb6db1a01836916",
+  "inputSha256": "5d17e033471abe4a123432932b9b8ca48874a9183f626dfaca08e6626064ef23",
+  "responseSha256": "f738f562cde5fd1c9b1a9d694ed9218b14b0e5592971abbf0c53de049d2a999a",
+  "seed": 63,
+  "result": {
+    "transition": "history.slice(0, cursor + 1).concat(next)",
+    "motivation": "What drives you to pursue your career goals?",
+    "evidence": "How can you gather information to make informed career decisions?",
+    "step": "What is a small, actionable step you can take towards your career goals?"
+  }
+}

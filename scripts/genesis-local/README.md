@@ -139,3 +139,20 @@ Serve the preview directory on the chosen private port before running the second
 The on-demand worker also reads RES-04. When its row is open and the original opportunity toolkit still matches, PBOS asks the local model for the section filter and three guidance prompts. A restrictive validator checks those values before the worker fills the [editor template](resume-component.txt). The draft starts from blank fields. It never imports sample claims. A student can select, order and edit seven sections and download the visible text. Leaving clears the draft. This is partial support. It provides no verification, persistence, automatic tailoring or PDF generation.
 
 [Browser checks](resume-browser.mjs) exercise reordering, hiding, restoration and the downloaded contents. The preview bundle automatically adds a résumé tab when the checkout contains the editor. To preview the separate recommendation drafts at the same time, supply the full Role Intelligence and Network Intelligence commit hashes after the two collection hashes. The local repository must contain those commits. The offline HTML ships with sample records only. It excludes personal entries.
+
+### Career comparison and the running checklist
+
+PBOS Engineering · 2026-12-14
+
+[Local UI missions](missions.mjs) register discovery, model instructions, reconstruction and review scope together. The on-demand runner supports CAR-04 when the matrix still identifies reversible goals as incomplete, the Career Journey document points to the route, and the page remains compatible and unclaimed. The model supplies comparison prompts and a validated history transition. The editor template supplies the form and undo, redo and download actions. The draft is local to the tab. A choice stores a copy, so editing an input cannot silently change an existing goal. The previous FirstJourney view uses demonstration data and remains separate. This change does not establish a durable career history.
+
+The [progress snapshot](../../docs/operations/playbook-progress/README.md) is generated after on-demand runs, including idle runs. The snapshot is written to the local PBOS-CORE checkout. Set PBOS_PROGRESS_DIR to use another designated directory. Keep the previous JSON to retain tracking of merged or closed queue PRs. To refresh without building, run from PBOS-CORE with the current Playbook main commit available locally and GitHub CLI authenticated.
+
+```sh
+node scripts/genesis-local/progress.mjs "$PLAYBOOK" docs/operations/playbook-progress
+node scripts/genesis-local/review-report.mjs
+```
+
+The report reads GitHub and public production bundles. It never posts approvals, merges, deploys, enables timers or starts a model. The server-rendered HTML must identify a deployment, and a route-specific bundle must contain the expected implementation markers before a tracked release can be green. This establishes code delivery only. A failed probe blocks confirmation and does not by itself prove an outage. An approved or merged PR does not prove a live release. The launch list uses the original planner against the Git tree for main. A neutral eligible row means dependencies are complete, not that a worker is running.
+
+Commit the refreshed snapshot to share it through GitHub. Serve progress.html beside the interactive index.html for the preview. A snapshot is timestamped and does not update itself while idle. The preview accepts an additional full résumé commit after the Role and Network Intelligence revisions. A compatible local journey page adds the Career Paths tab.

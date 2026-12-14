@@ -1,0 +1,19 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {feature,published} from "./progress.mjs";
+const pr={number:346,headRefName:"agent/pbos-queue-albums",headRefOid:"a".repeat(40),isDraft:true,state:"OPEN",files:[{path:"app/albums/page.tsx"}],statusCheckRollup:[],latestReviews:[],reviews:[]};
+const assets=url=>Buffer.from(url.endsWith(".js")?"Search Albums Search by title, category, or description":'<div data-dpl-id="dpl_example"><script src="/_next/static/chunks/app/albums/page.js"></script>');
+test("approval alone cannot change a draft to live",()=>{
+  assert.equal(feature({...pr,reviewDecision:"APPROVED"},assets).status,"In progress");
+  assert.equal(feature({...pr,state:"MERGED"},assets).status,"Live");
+  assert.equal(feature({...pr,state:"MERGED"},()=>Buffer.from("no proof")).status,"In progress");
+});
+test("failed checks and conflicts block work",()=>{
+  assert.equal(feature({...pr,statusCheckRollup:[{conclusion:"FAILURE"}]}).status,"Blocked");
+  assert.equal(feature({...pr,mergeable:"CONFLICTING"}).status,"Blocked");
+});
+test("no green release status without marker matches and a deployment",()=>{
+  assert(published(()=>Buffer.from("")).every(row=>row.status==="Blocked"));
+  assert(published(()=>{throw Error("offline")}).every(row=>row.status==="Blocked"));
+  assert(published(assets).every(row=>row.status==="Blocked"));
+});

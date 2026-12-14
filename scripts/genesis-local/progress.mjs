@@ -1,0 +1,106 @@
+import {execFileSync} from "node:child_process";
+import {dirname,join,resolve} from "node:path";
+import {existsSync,readFileSync,writeFileSync,mkdirSync,renameSync} from "node:fs";
+import {fileURLToPath,pathToFileURL} from "node:url";
+import {createHash} from "node:crypto";
+import {queuePRs,reviewState,summarize} from "./review-report.mjs";
+
+const here=dirname(fileURLToPath(import.meta.url));
+const repo="sgwalton87/playbook-platform", github="https://github.com/"+repo,site="https://app.playbookseriesinc.org";
+const releases=[
+  [333,"Recommendation acceptance and undo","intelligence-platform",["Undo Accept"]],
+  [333,"Scenario Lab estimate explanation","intelligence-platform",["Scenario Lab Scholarship Estimate","The estimated scholarship impact for"]],
+  [333,"Scholarship safety checklist","scholarships",["Checklist Before Searching","Avoid upfront fees"]],
+  [333,"Mentor fit checklist","mentor-connect",["Check Mentor Fit","Mentors available at my preferred times"]],
+  [336,"Badge search","badges",["Search Badges","Clear search"]],
+  [337,"Certificate search","certificates",["Search Certificates","Clear search"]],
+  [338,"Community event search","community-events",["Search Events","Clear search"]],
+  [340,"Affordable in-stock rewards","store",["Only show items that are in-stock and affordable","hasAvailability"]],
+  [341,"Mentorship open seats","mentorship",["Only show circles with available seats","hasAvailability"]],
+  [342,"Events with spare capacity","events",["Only show events with spare capacity","hasAvailability"]]
+];
+const labels={"albums":"Photo album search","recruiting":"Recruiting target search","choice-network-intelligence":"Network recommendation choices","choice-role-intelligence":"Role recommendation choices","resume-draft":"Résumé editor and text download","career-comparison":"Career comparison and goal history"};
+const run=(bin,args)=>execFileSync(bin,args,{encoding:"utf8",timeout:65000,maxBuffer:16777216}).trim();
+const get=url=>execFileSync("curl",["--max-time","15","--retry","1","--fail","-sS",url],{maxBuffer:16777216});
+const pendingReleases=new Map([
+  ["albums",["albums",["Search Albums","Search by title, category, or description"]]],
+  ["recruiting",["recruiting",["Search Targets","School, Program, Division, Coach"]]],
+  ["choice-network-intelligence",["network-intelligence",["Choice for ","Press again to undo.","Demo data."]]],
+  ["choice-role-intelligence",["role-intelligence",["Choice for ","Press again to undo."]]],
+  ["resume-draft",["opportunity-toolkit",["Download text draft","resume-draft.txt"]]],
+  ["career-comparison",["journey",["Compare career paths","career-goal.txt"]]]
+]);
+export function published(read=get,inventory=releases){
+  const cache=new Map();
+  const rows=inventory.map(([number,name,route,markers])=>{
+    const url=site+"/"+route;
+    try{
+      if(!cache.has(route)){
+        const html=read(url).toString();
+        const deployment=html.match(/data-dpl-id="(dpl_[A-Za-z0-9]+)"/)?.[1];
+        if(!deployment)throw Error("Deployment unavailable");
+        const assets=Array.from(html.matchAll(/src="(\/_next\/static\/chunks\/[^"]+\.js[^"]*)"/g),m=>m[1]).filter(path=>path.includes("/"+route+"/"));
+        cache.set(route,{deployment,bundles:assets.map(path=>({url:site+path,data:read(site+path)}))});
+      }
+      const {deployment,bundles}=cache.get(route);
+      const match=bundles.find(b=>markers.every(m=>b.data.includes(m)));
+      if(match)return {number,name,route,url,status:"Live",reason:"Production bundle verified. Signed-in behavior unverified.",deployment,asset:match.url,hash:createHash("sha256").update(match.data).digest("hex")};
+    }catch{/* No positive evidence means no green status. */}
+    return {number,name,route,url,status:"Blocked",reason:"Could not confirm current production code. Recheck the deployment."};
+  });
+  return rows;
+}
+export function feature(pr,read=get){
+  const {approved,green,id}=reviewState(pr);
+  if(pr.state==="MERGED"&&pendingReleases.has(id)){
+    const [live]=published(read,[[pr.number,labels[id],...pendingReleases.get(id)]]);
+    if(live.status==="Live")return {...live,commit:pr.headRefOid};
+  }
+  const failed=pr.statusCheckRollup.some(c=>["FAILURE","CANCELLED","TIMED_OUT","ACTION_REQUIRED","ERROR"].includes(c.conclusion??c.state));
+  const blocked=failed||pr.mergeable==="CONFLICTING"||pr.reviewDecision==="CHANGES_REQUESTED"||pr.state==="CLOSED";
+  const reason=pr.state==="MERGED"?"Merged. Production verification pending.":pr.state==="CLOSED"?"Closed without merge.":failed?"A GitHub check failed or stopped.":pr.mergeable==="CONFLICTING"?"Merge conflict.":pr.reviewDecision==="CHANGES_REQUESTED"?"Changes requested.":
+    [approved?"PlaybookNoReply approved":"Independent review pending",green?"applicable checks passed":"checks incomplete",pr.isDraft?"draft":"open"].join(" · ");
+  return {number:pr.number,name:labels[id]??("Queue change #"+pr.number),status:blocked?"Blocked":"In progress",reason,commit:pr.headRefOid,url:github+"/pull/"+pr.number+"/files"};
+}
+export function markdown(data){
+  const stamp={"Complete":"🟢","Live":"🟢","Blocked":"🔴","In progress":"🟡","Eligible":"⚪"};
+  const escape=s=>s.replaceAll("|"," / ").replaceAll("\n"," ");
+  const counts=rows=>[...new Set(rows.map(r=>r.status))].map(key=>stamp[key]+" "+rows.filter(r=>r.status===key).length+" "+key).join(" · ");
+  return ["# Playbook progress","",data.at+" · [Playbook main]("+github+"/commit/"+data.main+")","",
+    "[Review queue](reviews.md) · [Release evidence and hashes](progress.json)","","## Tracked feature changes","",counts(data.features),"",
+    "Green means code was found on the production domain. Signed-in behavior remains unverified. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.","",
+    "| Status | Feature | Evidence |","|---|---|---|",
+    ...data.features.map(r=>"| "+stamp[r.status]+" "+r.status+" | ["+r.name+"]("+r.url+") | "+(r.number?"[#"+r.number+"]("+github+"/pull/"+r.number+") · ":"")+r.reason+" |"),
+    "","## Launch missions","",counts(data.missions),"",
+    "The PBOS planner evaluates dependencies separately. Eligible means available for consideration. A partial feature does not complete a mission. This is a fresh plan based on main, not a percentage of app readiness.","",
+    "| Status | Mission | Criteria or dependency |","|---|---|---|",
+    ...data.missions.map(r=>"| "+stamp[r.status]+" "+r.status+" | "+r.id+" · "+escape(r.name)+" | "+escape(r.reason)+" |"),""].join("\n");
+}
+export function refresh(root,output,report){
+  const main=run("gh",["api","repos/"+repo+"/commits/main","--jq",".sha"]);
+  const missions=JSON.parse(run(join(here,"../../node_modules/.bin/tsx"),[join(here,"progress-plan.ts"),resolve(root),main]));
+  const snapshot=join(output,"progress.json");
+  const previous=existsSync(snapshot)?JSON.parse(readFileSync(snapshot,"utf8")).features.filter(f=>f.commit).map(f=>f.number):[];
+  const prs=queuePRs(previous);
+  const features=[...prs.map(pr=>feature(pr)),...published()];
+  for(const job of report?.jobs??[]){
+    if(job.url||prs.some(p=>p.headRefName==="agent/pbos-queue-"+job.id))continue;
+    const failed=report.status==="failed";
+    features.push({name:labels[job.id]??job.id,status:failed?"Blocked":"In progress",reason:failed?"Run stopped during "+report.failedDuring:"Local build only. No PR yet.",url:github+"/tree/"+main});
+  }
+  const data={at:new Date().toISOString(),main,features,missions};
+  if(run("gh",["api","repos/"+repo+"/commits/main","--jq",".sha"])!==main)throw Error("Main changed during snapshot");
+  const reviews=prs.filter(p=>p.state==="OPEN").map(summarize).join("\n\n");
+  const html=readFileSync(join(here,"progress.html"),"utf8").replace("/*SNAPSHOT*/",()=>JSON.stringify(data).replaceAll("<","\\u003c"));
+  mkdirSync(output,{recursive:true});
+  for(const [file,contents] of Object.entries({"progress.json":JSON.stringify(data,null,2)+"\n","README.md":markdown(data),"reviews.md":"# Independent review queue\n\n"+data.at+" · Suggested wording only after inspecting the diff.\n\n"+reviews+"\n","progress.html":html})){
+    const path=join(output,file);
+    writeFileSync(path+"."+process.pid+".tmp",contents,{flag:"wx"});
+    renameSync(path+"."+process.pid+".tmp",path);
+  }
+  return data;
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+  const data=refresh(process.argv[2],process.argv[3]);
+  console.log(data.at,data.features.map(r=>[r.name,r.status]),data.missions.length);
+}
