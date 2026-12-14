@@ -96,3 +96,11 @@ The original CPU proposal worker has a collection mode. The allowlist in collect
 The Playbook scheduler calls queue.mjs plan against main. Each selected screen gets a separate job and clean checkout. Validation checks real route components with fixture data and blocks external browser traffic. The separate writer checks main and the proposal digest again and only creates a new draft branch. It requires the Playbook queue preview exclusion. The worker never approves a PR or deploys. A failed PR creation after a push can leave a branch requiring reconciliation.
 
 Run node --test scripts/genesis-local/collections.test.mjs for queue and expression checks. Run GITHUB_OUTPUT=/tmp/pbos-plan.txt node scripts/genesis-local/queue.mjs plan /path/to/playbook /tmp with gh read access to inspect eligible screens. No work is selected once the allowlist has been exhausted.
+
+## Finding availability work in Playbook
+
+The planner scans top-level client pages and follows literal API fetches into authenticated GET handlers. It compares the list response, client row types, rendered fields and existing controls. It proposes a draft when a loaded capacity/count pair or inventory/coin price pair has no availability control. This is a source heuristic. It does not imply a requirement was assigned or completed. Unsupported patterns and existing claims are skipped.
+
+The CPU model supplies a comparison and label. The integration combines the returned rows with a calculated hasAvailability flag, a local checkbox and tests. The runtime does not add queries, change membership or redemption behavior, or authorize writes. Browser validation compiles the GET handler with a simulated database and renders its response in the page. The route tests also cover signed-out requests and failed reads. The planner and writer use the same path set and compare a digest across all three files. The existing four-attempt and eight-open-PR limits include the new drafts.
+
+Run node --test scripts/genesis-local/availability.test.mjs scripts/genesis-local/collections.test.mjs for offline coverage. For availability-browser.mjs, pass the app checkout, mission ID and plan folder. Use NODE_PATH pointing to the app node_modules so the temporary handler can load next/server. The script expects Chromium and Playwright.

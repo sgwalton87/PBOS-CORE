@@ -1,7 +1,8 @@
 // No npm dependencies in the writer. Rebuild each patch from trusted main.
+import {scan,makeChanges,plan,testPath} from "./availability.mjs";
 import {available,catalog,implement} from "./collections.mjs";
 import {execFileSync} from "node:child_process";
-import {appendFileSync,readFileSync,writeFileSync,mkdirSync} from "node:fs";
+import {existsSync,appendFileSync,readFileSync,writeFileSync,mkdirSync} from "node:fs";
 import {join,resolve} from "node:path";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
@@ -14,14 +15,17 @@ const gh=(...args)=>run("gh",...args);
 const digest=s=>createHash("sha256").update(s).digest("hex");
 const base=git("rev-parse","HEAD");
 const branch="agent/pbos-queue-"+id;
-const task=catalog.find(t=>t.id===id);
+const task=(mode==="pack" ? JSON.parse(readFileSync(join(dir,"inbox.json"))).task :
+  [...catalog,...scan(root)].find(t=>t.id===id));
+const paths=task?.route?[task.path,task.route,testPath(task)]:[task?.path];
+const fingerprint=()=>digest(JSON.stringify(paths.map(p=>[p,digest(readFileSync(join(root,p)))])));
 const emit=(name,value)=>appendFileSync(env.GITHUB_OUTPUT,name+"="+value+"\n");
 function checkMain(){
   assert.equal(gh("api","repos/"+repo,"--jq",".visibility"),"public");
   assert.equal(gh("api","repos/"+repo+"/commits/main","--jq",".sha"),base);
   if(env.GITHUB_ACTIONS){
     assert(env.GITHUB_REPOSITORY===repo);
-    if(env.GITHUB_EVENT_NAME==="push" && mode==="plan") assert.equal(env.GITHUB_REF,"refs/heads/agent/pbos-queue-scheduler");
+    if(env.GITHUB_EVENT_NAME==="push" && mode==="plan") assert(["refs/heads/agent/pbos-queue-scheduler","refs/heads/agent/pbos-queue-discovery"].includes(env.GITHUB_REF));
     else assert(env.GITHUB_REF==="refs/heads/main" && env.GITHUB_SHA===base);
   }
 }
@@ -31,16 +35,25 @@ function candidates(){
   assert(prs.length<100&&prs.every(p=>p.files.length<100),"Incomplete path inventory");
   const refs=gh("api","--paginate","repos/"+repo+"/pulls?state=all&per_page=100","--jq",'.[] | select(.head.repo.full_name=="sgwalton87/playbook-platform" and (.head.ref|startswith("agent/pbos-queue-"))) | .head.ref');
   const seen=refs.split("\n").map(headRefName=>({headRefName,state:"CLOSED"}));
-  return available(root,[...prs,...seen]);
+  return plan(root,[...prs,...seen],available(root,[...prs,...seen]));
 }
 function render(proposal){
   assert(task && proposal.revision===base);
   assert.equal(proposal.modelSha,"509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c");
-  const src=readFileSync(join(root,task.path),"utf8");
-  assert.equal(digest(src),digest(execFileSync("git",["show",base+":"+task.path],{cwd:root})));
-  const content=implement(task,src,proposal.result);
-  writeFileSync(join(root,task.path),content);
-  return digest(content);
+  const read=p=>{
+    const src=readFileSync(join(root,p),"utf8");
+    assert.equal(digest(src),digest(execFileSync("git",["show",base+":"+p],{cwd:root})));
+    return src;
+  };
+  const changes=task.route?makeChanges(task,read(task.path),read(task.route),proposal.result):
+    {[task.path]:implement(task,read(task.path),proposal.result)};
+  assert.deepEqual(Object.keys(changes),paths);
+  for(const [path,content] of Object.entries(changes)){
+    const adding=task.route&&path===testPath(task);
+    if(adding)assert(!existsSync(join(root,path)));
+    writeFileSync(join(root,path),content,{flag:adding?"wx":"w"});
+  }
+  return fingerprint();
 }
 if(mode==="plan"){
   const ids=candidates().map(t=>t.id);
@@ -58,7 +71,7 @@ if(mode==="plan"){
   assert(task);
   const body=readFileSync(join(dir,"proposal.json"));
   assert(body.length<4096);
-  assert.equal(JSON.parse(body).sha,digest(readFileSync(join(root,task.path))));
+  assert.equal(JSON.parse(body).sha,fingerprint());
   emit("patch",body.toString("base64"));
 }else{
   assert(mode==="publish" && task && env.GITHUB_EVENT_NAME==="schedule" && env.GITHUB_ACTIONS==="true");
@@ -69,16 +82,17 @@ if(mode==="plan"){
   const {proposal,sha}=JSON.parse(Buffer.from(env.PATCH,"base64"));
   assert.equal(render(proposal),sha);
   git("switch","-c",branch);
-  git("add","--",task.path);
-  assert.equal(git("diff","--cached","--name-only"),task.path);
-  git("-c","user.name=github-actions[bot]","-c","user.email=41898282+github-actions[bot]@users.noreply.github.com","commit","-m","feat: search "+task.name);
+  git("add","--",...paths);
+  assert.equal(git("diff","--cached","--name-only"),[...paths].sort().join("\n"));
+  const title=task.route?"Show availability in "+task.name:"Search "+task.name;
+  git("-c","user.name=github-actions[bot]","-c","user.email=41898282+github-actions[bot]@users.noreply.github.com","commit","-m","feat: "+title);
   checkMainAfterCommit();
   git("push","--force-with-lease=refs/heads/"+branch+":","origin","HEAD:refs/heads/"+branch);
-  const body=["Search already loaded "+task.name+" on /"+id+". Clearing restores the list. No persistence or data access changes.",
+  const body=[task.route?"The authenticated GET adds hasAvailability to existing rows and the page can show only matching records. Existing write paths and eligibility checks stay unchanged.":"Search already loaded "+task.name+" on /"+id+". Clearing restores the list. No persistence or data access changes.",
     "Draft for independent morning review. Confirm wording, keyboard controls, result counts and empty state. No merge or release requested.",
     "Build, lint, tests and isolated browser checks with fixture data passed. Signed-in behavior remains unverified. Documentation impact is limited to these user-facing controls.",
     "Source SHA-256 "+sha,"https://github.com/"+repo+"/actions/runs/"+env.GITHUB_RUN_ID].join("\n\n");
-  console.log(gh("pr","create","--repo",repo,"--draft","--base","main","--head",branch,"--title","[PBOS queue] Search "+task.name,"--body",body));
+  console.log(gh("pr","create","--repo",repo,"--draft","--base","main","--head",branch,"--title","[PBOS queue] "+title,"--body",body));
 }
 function checkMainAfterCommit(){
   assert.equal(git("rev-parse","HEAD^"),base);
