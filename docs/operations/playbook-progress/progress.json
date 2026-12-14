@@ -1,7 +1,15 @@
 {
-  "at": "2026-12-14T07:18:20.417Z",
+  "at": "2026-12-14T07:31:25.183Z",
   "main": "5e29c8815a0162ed17a56bcc25496f5a8a0a2ea9",
   "features": [
+    {
+      "number": 354,
+      "name": "Résumé number reminder",
+      "status": "In progress",
+      "reason": "Independent review pending · checks incomplete · draft",
+      "commit": "0ac7e1b35788176d9e1aa44bed38d5b31d917a31",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/354/files"
+    },
     {
       "number": 353,
       "name": "Career aspiration and evidence labels",

@@ -1,0 +1,61 @@
+{
+  "before": [
+    {
+      "key": "1",
+      "code": "CAR-03",
+      "path": "app/journey/page.tsx"
+    },
+    {
+      "key": "2",
+      "code": "CAR-05",
+      "path": "app/journey/page.tsx"
+    },
+    {
+      "key": "3",
+      "code": "CAR-04",
+      "path": "app/journey/page.tsx"
+    },
+    {
+      "key": "4",
+      "code": "RES-03",
+      "path": "components/opportunity-toolkit/OpportunityToolkitDashboard.tsx"
+    },
+    {
+      "key": "5",
+      "code": "RES-04",
+      "path": "components/opportunity-toolkit/OpportunityToolkitDashboard.tsx"
+    },
+    {
+      "key": "6",
+      "code": "RES-06",
+      "path": "components/opportunity-toolkit/OpportunityToolkitDashboard.tsx"
+    },
+    {
+      "key": "7",
+      "code": "RES-05",
+      "path": "components/opportunity-toolkit/OpportunityToolkitDashboard.tsx"
+    }
+  ],
+  "after": [
+    {
+      "key": "1",
+      "code": "CAR-03",
+      "path": "app/journey/page.tsx"
+    },
+    {
+      "key": "2",
+      "code": "CAR-05",
+      "path": "app/journey/page.tsx"
+    },
+    {
+      "key": "3",
+      "code": "CAR-04",
+      "path": "app/journey/page.tsx"
+    }
+  ],
+  "reviewFeedback": [
+    "Prior attempt missed the mission. For this draft, prompt the student to check the source of numerical claims when numbers occur in included section text. Use the existing filtered array. Ignore hidden content and name/headline. No claims that you can verify facts. Do not change exports. The paragraph should be beside the download control. Use only two static strings as results of a ternary expression.",
+    "Prior attempt missed the mission. For this draft, prompt the student to check the source of numerical claims when numbers occur in included section text. Use the existing filtered array. Ignore hidden content and name/headline. No claims that you can verify facts. Do not change exports. The paragraph should be beside the download control. Use only two static strings as results of a ternary expression. Use a digit test inside an array predicate. Previous output contained two static paragraphs with no condition, which failed.",
+    "In a resume editor, use the visible array to test whether any included section text contains a digit. If so, ask the author to verify the numbers against their source. Otherwise remind them this is a draft. Never claim there are no claims or that a fact is verified. Use the [0-9] character class. Output only one paragraph."
+  ]
+}

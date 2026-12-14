@@ -1,0 +1,14 @@
+{
+  "revision": "5e29c8815a0162ed17a56bcc25496f5a8a0a2ea9",
+  "code": "RES-06",
+  "path": "components/opportunity-toolkit/OpportunityToolkitDashboard.tsx",
+  "sha256": "a6586b7ae5f9146d87059a1a553b9f6e937a607c8fdd32708e40ccab22a9b92a",
+  "passed": [
+    "browser",
+    "lint",
+    "test",
+    "build"
+  ],
+  "commit": "0ac7e1b35788176d9e1aa44bed38d5b31d917a31",
+  "url": "https://github.com/sgwalton87/playbook-platform/pull/354"
+}
