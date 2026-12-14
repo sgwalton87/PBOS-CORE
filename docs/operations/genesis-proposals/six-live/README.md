@@ -18,3 +18,7 @@ All twelve application and test files matched across the approved PR heads, the 
 Signed-out Chromium with curl HTTPS transport reached login on each route. All three anonymous API reads returned 401. Controls were exercised at 390 and 1100 pixels using fixture data locally. Authenticated production interactions were not exercised. No purchase, membership, RSVP or other live data write was performed.
 
 This was an operator-driven release after independent approvals. See [hourly worker runs](https://github.com/sgwalton87/playbook-platform/actions/workflows/pbos-queue.yml?query=event%3Aschedule) for separate evidence of scheduling.
+
+## Launch planning snapshot
+
+[100 missions with dependencies and acceptance criteria](launch-plan.csv) were regenerated in planning-only mode by PBOS Engineering on 2026-12-14 at 04:43 UTC from [Playbook main](https://github.com/sgwalton87/playbook-platform/tree/2a5f5e040152b1b438748e68a533217c33679e42) with genesis-cloud-bootstrap.ts. The first 93 cover shared product work through web staging. Four more cover mobile and store readiness and three cover platform certification. The planner marked three compilation tasks complete, 41 eligible for consideration and 56 blocked. All 41 eligible items require approval. The design mapping is a direct dependency of 34 items. These counts do not measure shipped features or production acceptance. The hourly draft workflow uses a separate source scanner.
