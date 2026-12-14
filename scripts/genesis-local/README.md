@@ -41,3 +41,15 @@ run the same tool with publish, the attempt number and the full commit SHA.
 It verifies the diff against the worker response and checks remote lineage
 before opening a draft. After an ambiguous push or PR response reconcile
 GitHub before proceeding. Do not rerun blindly.
+
+## Automatic correction of component proposals
+
+Run from PBOS-CORE with an isolated planning directory, a clean pinned Playbook checkout and its locked dependencies. Supply a complete component attempt number and a new, unused starting number for repairs.
+
+```sh
+env -i PATH="$PATH" HOME="$MODEL_HOME" node scripts/genesis-local/retry.mjs "$PLAN" "$WEIGHTS" 4 10
+```
+
+The local worker type-checks the proposed TSX file in memory and compares property expressions rendered as JSX children against the original. It generates feedback from diagnostics, retries up to three times and writes a retry history. A missing search anchor consumes an attempt. Other worker failures stop the run. Use a private plan and a disposable model home. The process needs no GitHub credentials.
+
+A pass only covers the selected file and a narrow preservation check. A property referenced elsewhere could mask a missing field. The checker cannot establish functional correctness or mission completion. It leaves the app checkout unchanged and does not publish anything.
