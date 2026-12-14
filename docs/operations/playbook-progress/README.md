@@ -1,6 +1,6 @@
 # Playbook progress
 
-2026-12-14T20:12:21.410Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/bd51be82f0018cf02e1eec22a5c557da2d88f0cc)
+2026-12-14T20:14:11.768Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/885c4348bb071aea924d9bfcb96ca526a3b44d29)
 
 [All mission checklists](mission-coverage.md) · [Missions 1–9 · What shipped and what remains](mission-plan/first-nine.md) · [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
@@ -14,7 +14,7 @@ A feature is one change. A mission can span many changes and needs separate acce
 
 | Status | Feature | Mission and remaining work | Evidence |
 |---|---|---|---|
-| 🟡 In progress | [Correct network helper counts and task permissions](https://github.com/sgwalton87/playbook-platform/pull/378/files) | ARCH-03 · Partial requirement. Confirm real account counts and scope changes across devices. | [#378](https://github.com/sgwalton87/playbook-platform/pull/378) · PlaybookNoReply approved · checks incomplete · open |
+| 🟡 In progress | [Correct network helper counts and task permissions](https://github.com/sgwalton87/playbook-platform/pull/378/files) | ARCH-03 · Partial requirement. Confirm real account counts and scope changes across devices. | [#378](https://github.com/sgwalton87/playbook-platform/pull/378) · Merged. Production verification pending. |
 | 🟡 In progress | [Align Transcript with Playbook dashboards](https://github.com/sgwalton87/playbook-platform/pull/379/files) | CSR-04 · Partial requirement. Verify all academic consumers with incomplete transcripts. | [#379](https://github.com/sgwalton87/playbook-platform/pull/379) · Merged. Production verification pending. |
 | 🟡 In progress | [Limit learner forms to eligible accounts](https://github.com/sgwalton87/playbook-platform/pull/377/files) | ARCH-10 · Partial requirement. Verify an eligible learner and a partner after deployment. | [#377](https://github.com/sgwalton87/playbook-platform/pull/377) · Merged. Production verification pending. |
 | 🟡 In progress | [Honor withdrawn support access](https://github.com/sgwalton87/playbook-platform/pull/376/files) | ARCH-02 · Partial requirement. Confirm denied reads and requests after withdrawal for both parties. | [#376](https://github.com/sgwalton87/playbook-platform/pull/376) · Merged. Production verification pending. |

@@ -1,12 +1,12 @@
 {
-  "at": "2026-12-14T20:12:21.410Z",
-  "main": "bd51be82f0018cf02e1eec22a5c557da2d88f0cc",
+  "at": "2026-12-14T20:14:11.768Z",
+  "main": "885c4348bb071aea924d9bfcb96ca526a3b44d29",
   "features": [
     {
       "number": 378,
       "name": "Correct network helper counts and task permissions",
       "status": "In progress",
-      "reason": "PlaybookNoReply approved · checks incomplete · open",
+      "reason": "Merged. Production verification pending.",
       "commit": "c10b3d302a3ab35715cb3b22272ed7955226f3f3",
       "url": "https://github.com/sgwalton87/playbook-platform/pull/378/files",
       "missionId": "048-requirement-arch-03",
