@@ -1,12 +1,12 @@
 # Playbook progress
 
-2026-12-14T19:42:04.972Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/33adadad529138a69ec7b349cef4eaab33818a55)
+2026-12-14T19:49:25.795Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/33adadad529138a69ec7b349cef4eaab33818a55)
 
 [All mission checklists](mission-coverage.md) · [Missions 1–9 · What shipped and what remains](mission-plan/first-nine.md) · [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
 ## Tracked feature changes
 
-🟡 3 In progress · 🟢 38 Live
+🟡 4 In progress · 🟢 38 Live
 
 Green means code was found on the production domain. See the first nine mission rows for signed-in checks by role. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.
 
@@ -14,8 +14,9 @@ A feature is one change. A mission can span many changes and needs separate acce
 
 | Status | Feature | Mission and remaining work | Evidence |
 |---|---|---|---|
+| 🟡 In progress | [Correct network helper counts and task permissions](https://github.com/sgwalton87/playbook-platform/pull/378/files) | ARCH-03 · Partial requirement. Confirm real account counts and scope changes across devices. | [#378](https://github.com/sgwalton87/playbook-platform/pull/378) · Independent review pending · checks incomplete · draft |
 | 🟡 In progress | [Limit learner forms to eligible accounts](https://github.com/sgwalton87/playbook-platform/pull/377/files) | ARCH-10 · Partial requirement. Verify an eligible learner and a partner after deployment. | [#377](https://github.com/sgwalton87/playbook-platform/pull/377) · PlaybookNoReply approved · checks incomplete · draft |
-| 🟡 In progress | [Honor withdrawn support access](https://github.com/sgwalton87/playbook-platform/pull/376/files) | ARCH-02 · Partial requirement. Confirm denied reads and requests after withdrawal for both parties. | [#376](https://github.com/sgwalton87/playbook-platform/pull/376) · PlaybookNoReply approved · checks incomplete · draft |
+| 🟡 In progress | [Honor withdrawn support access](https://github.com/sgwalton87/playbook-platform/pull/376/files) | ARCH-02 · Partial requirement. Confirm denied reads and requests after withdrawal for both parties. | [#376](https://github.com/sgwalton87/playbook-platform/pull/376) · PlaybookNoReply approved · applicable checks passed · draft |
 | 🟡 In progress | [Exclude unearned course credit](https://github.com/sgwalton87/playbook-platform/pull/375/files) | CSR-04 · Partial requirement. Compare the same course history across academic, Record and portfolio views. | [#375](https://github.com/sgwalton87/playbook-platform/pull/375) · PlaybookNoReply approved · applicable checks passed · draft |
 | 🟢 Live | [Expiring portfolio links](https://app.playbookseriesinc.org/portfolio/0000000000000000000000000000000000000000000000000000000000000000) | CSR-06 · Partial requirement. Verify signed-out links and retention rules. | [#374](https://github.com/sgwalton87/playbook-platform/pull/374) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |
 | 🟢 Live | [Assigned issuer decisions](https://app.playbookseriesinc.org/record/issuer) | ARCH-09 · Partial requirement. Verify withdrawal with an independently assigned issuer. | [#373](https://github.com/sgwalton87/playbook-platform/pull/373) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |

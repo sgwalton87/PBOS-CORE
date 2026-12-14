@@ -1,7 +1,18 @@
 {
-  "at": "2026-12-14T19:42:04.972Z",
+  "at": "2026-12-14T19:49:25.795Z",
   "main": "33adadad529138a69ec7b349cef4eaab33818a55",
   "features": [
+    {
+      "number": 378,
+      "name": "Correct network helper counts and task permissions",
+      "status": "In progress",
+      "reason": "Independent review pending · checks incomplete · draft",
+      "commit": "c10b3d302a3ab35715cb3b22272ed7955226f3f3",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/378/files",
+      "missionId": "048-requirement-arch-03",
+      "contribution": "ARCH-03 · Partial requirement",
+      "remaining": "Confirm real account counts and scope changes across devices."
+    },
     {
       "number": 377,
       "name": "Limit learner forms to eligible accounts",
@@ -17,7 +28,7 @@
       "number": 376,
       "name": "Honor withdrawn support access",
       "status": "In progress",
-      "reason": "PlaybookNoReply approved · checks incomplete · draft",
+      "reason": "PlaybookNoReply approved · applicable checks passed · draft",
       "commit": "6c3ad2d4a3200eea6e9e1d52b62c6e5269c545bf",
       "url": "https://github.com/sgwalton87/playbook-platform/pull/376/files",
       "missionId": "048-requirement-arch-02",
@@ -2229,7 +2240,7 @@
       "id": "PHASE-01",
       "status": "Blocked",
       "reason": "#359 #363 #374 · Expired links, private sessions and access by shared link",
-      "proof": "A signed-in partner session survived reload and loaded the private profile. Live phone and desktop tests sent signed-out users to login on seven private pages. An expired reset showed no password form.",
+      "proof": "Both Brand Partner and Scholar Athlete sessions survived reload and loaded saved profile answers. Live phone and desktop tests sent signed-out users to login on seven private pages. An expired reset showed no password form.",
       "gap": "Confirm production recovery mail and complete the identity checklist. Supabase leaked-password screening is disabled. The hosted option requires Pro. No upgrade was made.",
       "live": [
         359,
@@ -2291,7 +2302,7 @@
       "id": "CSR-04",
       "status": "In progress",
       "reason": "#361 #366 #371 · Preserve source IDs and missing grades or credits",
-      "proof": "Local cases distinguished missing values from zero. The production transcript includes the reported-subject count.",
+      "proof": "Local cases distinguished missing values from zero. The production transcript includes the reported-subject count. A Scholar Athlete could open Transcript and see the upload control.",
       "gap": "Check empty, partial and full records across all consumers for consistent versions, source IDs and missing values.",
       "live": [
         361,
@@ -2309,8 +2320,8 @@
       "id": "ARCH-03",
       "status": "In progress",
       "reason": "#364 #369 #370 · Edit, defer or dismiss suggestions based on authorized counts",
-      "proof": "Phone and desktop fixtures confirmed no record writes when choosing suggestions. The new network code is live.",
-      "gap": "Verify recommendation choices with authorized accounts across devices and confirm records and badges stay unchanged.",
+      "proof": "Phone and desktop fixtures confirmed no record writes when choosing suggestions. The live Scholar Athlete page failed on load and refresh. Four helper count requests returned HTTP 400.",
+      "gap": "Release #378 with #376 and confirm live counts load after refresh. Verify recommendation choices with authorized accounts across devices and confirm records and badges stay unchanged.",
       "live": [
         364,
         369,
@@ -2363,7 +2374,7 @@
       "id": "ARCH-09",
       "status": "In progress",
       "reason": "#362 #365 #373 · Assigned issuer decisions and withdrawals",
-      "proof": "The live issuer API denied anonymous reads and writes. An authenticated partner saw no current assignments. Isolated tests covered assignment and revocation.",
+      "proof": "The live issuer API denied anonymous reads and writes. Neither signed-in account had issuer assignments. Isolated tests covered assignment and revocation.",
       "gap": "An independently assigned issuer must verify and withdraw evidence. Check every badge and audit entry afterwards.",
       "live": [
         362,
