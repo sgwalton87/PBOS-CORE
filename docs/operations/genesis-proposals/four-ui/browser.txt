@@ -1,0 +1,12 @@
+PASS anonymous login redirect 390 scholarships
+PASS isolated route 390 scholarships
+PASS anonymous login redirect 390 mentor-connect
+PASS isolated route 390 mentor-connect
+PASS anonymous login redirect 390 intelligence-platform
+PASS isolated route 390 intelligence-platform
+PASS anonymous login redirect 1280 scholarships
+PASS isolated route 1280 scholarships
+PASS anonymous login redirect 1280 mentor-connect
+PASS isolated route 1280 mentor-connect
+PASS anonymous login redirect 1280 intelligence-platform
+PASS isolated route 1280 intelligence-platform

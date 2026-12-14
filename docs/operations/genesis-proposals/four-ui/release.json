@@ -1,0 +1,13 @@
+{
+  "pr": 333,
+  "base": "cb20dbbf75a875f6fb770d6228d272e75ad43ed0",
+  "release": "f51237265f54ee5100d01e1ca3cd7c42a2f779f6",
+  "review": "34785f6116a53ac5f77c9146991b6452d6e3c696",
+  "project": "prj_mZ74XbviZKKplwVYPU3FLhFNka73",
+  "features": {
+    "components/intelligence-platform/RecommendationCenter.tsx": {"pr":328,"sha":"446f58bd203c47fa3fa12b162d12ae5714016a8d"},
+    "app/scholarships/page.tsx": {"pr":329,"sha":"d0230bc3020ed11856929bbceecb09dde672accf"},
+    "app/mentor-connect/page.tsx": {"pr":331,"sha":"d60528ebbfd088bff616df9394e848c844a910ea"},
+    "components/intelligence-platform/ScenarioLab.tsx": {"pr":332,"sha":"7010a2178f41d680e2b4cc18fe4fd0dcc842299c"}
+  }
+}
