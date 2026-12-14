@@ -1,0 +1,4927 @@
+{
+  "revision": "c6e889150dd30c27712ec5cb6ae23ba73ae57bfb",
+  "production": "ecb8dd0031b0eb38949533c2c1ef7c3721fd39bd",
+  "scope": "Actions are proposed review groups. No action count measures remaining code changes.",
+  "entries": [
+    {
+      "n": 1,
+      "id": "048-phase-01",
+      "name": "Sign-in and recovery",
+      "planner": "Eligible",
+      "actions": [
+        "Confirm recovery and verification emails arrive and links work once",
+        "Resolve leaked-password screening under the spending restriction",
+        "Record pass or failure for each of the 16 historical items against the current identity requirements"
+      ],
+      "passCondition": "A verified session survives reload, logout blocks private routes, expired links fail safely, and every checklist item has evidence. Confirm production recovery mail and complete the identity checklist. Supabase leaked-password screening is disabled. The hosted option requires Pro. No upgrade was made.",
+      "source": "Current phase summary · IMPLEMENTED / EXTERNAL GATES. PBOS currently receives zero individual checklist rows for this phase.",
+      "evidence": "Both Brand Partner and Scholar Athlete sessions survived reload and loaded saved profile answers. Live phone and desktop tests sent signed-out users to login on seven private pages. An expired reset showed no password form.",
+      "prerequisites": [
+        45,
+        44,
+        46
+      ],
+      "waiting": [],
+      "recommendedOrder": [],
+      "dependents": [
+        47,
+        59,
+        60,
+        62,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        92
+      ],
+      "liveLinks": [
+        385,
+        377,
+        359,
+        363,
+        374
+      ],
+      "reference": [
+        "Login",
+        "Signup",
+        "Google Login",
+        "Password Reset",
+        "Remember Me",
+        "Logout",
+        "Session Timeout",
+        "Close Browser Logout",
+        "CAPTCHA",
+        "PKCE",
+        "Email Verification",
+        "Hostinger Email",
+        "Email Templates",
+        "Role Selection",
+        "Authentication Security Testing",
+        "Authentication Mobile Testing"
+      ],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Identity & Authentication satisfies every canonical checklist item and its calculated completion is 100%."
+        ]
+      }
+    },
+    {
+      "n": 2,
+      "id": "048-requirement-arch-10",
+      "name": "Permissions",
+      "planner": "Eligible",
+      "actions": [
+        "Compare permitted and denied Record reads across roles",
+        "Compare permitted and denied edits at both API and database layers",
+        "Recheck learner controls with a partner account"
+      ],
+      "passCondition": "The same allowed and denied cases agree through the API and direct row-level security checks for reads and writes. Recheck a partner after #377. Compare API and database permissions for the remaining resource and role combinations.",
+      "source": "Matrix classification · partial",
+      "evidence": "Isolated tests covered 15 roles for selected Record operations. Live private APIs denied signed-out requests. Before #377 a partner could see learner controls. The new role check is live.",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [
+        380,
+        384,
+        376,
+        377,
+        378,
+        360,
+        365,
+        367,
+        370,
+        372,
+        373
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "ARCH-10 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "ARCH-10 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 3,
+      "id": "048-requirement-arch-02",
+      "name": "Sharing",
+      "planner": "Eligible",
+      "actions": [
+        "Inventory the fields each consuming feature actually receives",
+        "Check that private fields stay out of two different consumers",
+        "Withdraw access and repeat each read and write immediately"
+      ],
+      "passCondition": "Two engines receive only their allowed fields. Revoking a relationship removes access on the next request. Demonstrate that removing a relationship cuts off access on the next request through each connected engine.",
+      "source": "Matrix classification · partial",
+      "evidence": "The live network page required a learner account when opened by a partner. Isolated tests checked scope changes.",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        2
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [
+        380,
+        386,
+        376,
+        378,
+        361,
+        366,
+        368,
+        370
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "ARCH-02 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "ARCH-02 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 4,
+      "id": "048-requirement-csr-04",
+      "name": "Academic record",
+      "planner": "Eligible",
+      "actions": [
+        "Trace course IDs and versions into Transcript, Record and portfolio",
+        "Compare empty, incomplete and full transcripts for earned credit and unknowns",
+        "Fail a source and verify retry without duplicate upload or partial export"
+      ],
+      "passCondition": "Empty, partial and full records have stable types and source IDs. Missing fields stay unknown. Check empty, partial and full records across all consumers for consistent versions, source IDs and missing values.",
+      "source": "Matrix classification · partial",
+      "evidence": "Local cases distinguished missing values from zero. The production transcript includes the reported-subject count. A Scholar Athlete could open Transcript and see the upload control.",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        3
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [
+        381,
+        375,
+        377,
+        379,
+        361,
+        366,
+        371
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "CSR-04 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "CSR-04 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 5,
+      "id": "048-requirement-arch-03",
+      "name": "Recommendations",
+      "planner": "Eligible",
+      "actions": [
+        "Compare authorized helper counts before and after reconnect",
+        "Exercise accept, defer, edit and dismiss on two devices",
+        "Confirm no unapproved Record or badge change"
+      ],
+      "passCondition": "Creating, editing or accepting a suggestion never grants a verification badge or silently changes a record. Confirm live counts after refresh. Verify recommendation choices with authorized accounts across devices and confirm records and badges stay unchanged.",
+      "source": "Matrix classification · partial",
+      "evidence": "Phone and desktop fixtures confirmed no record writes when choosing suggestions. The original page failed four helper reads. The corrected filter is deployed.",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [
+        386,
+        378,
+        364,
+        369,
+        370
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "ARCH-03 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "ARCH-03 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 6,
+      "id": "048-requirement-arch-05",
+      "name": "Safe edits",
+      "planner": "Eligible",
+      "actions": [
+        "Save and reload a profile correction and a Record summary",
+        "Race two edits and keep only the winning revision",
+        "Confirm the losing draft stays private and requires renewed consent"
+      ],
+      "passCondition": "Malformed, unauthorized and stale requests leave records unchanged. A valid update survives reload. Confirm the complete save and reload flow in both editors, including competing signed-in sessions.",
+      "source": "Matrix classification · partial",
+      "evidence": "Isolated PostgreSQL rejected stale, malformed and unauthorized edits. A fresh connection read the winning value and revision.",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        2
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [
+        382,
+        355,
+        367,
+        372
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "ARCH-05 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "ARCH-05 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 7,
+      "id": "048-requirement-csr-05",
+      "name": "Consent and retries",
+      "planner": "Eligible",
+      "actions": [
+        "Decline a proposed change and check for zero writes",
+        "Interrupt a confirmed save and recover one receipt on retry",
+        "Change the payload and require fresh confirmation"
+      ],
+      "passCondition": "A repeated command produces one change. Missing consent or a reused key with a different payload is rejected. Verify recovery from an interrupted save across every command entry point with the same consent and receipt guarantees.",
+      "source": "Matrix classification · missing",
+      "evidence": "In isolation, missing and false consent produced no writes. Retrying after reconnect returned one receipt. Changed retries failed.",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        5,
+        6
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [
+        382,
+        387,
+        360,
+        367,
+        372
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "CSR-05 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "CSR-05 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 8,
+      "id": "048-requirement-arch-09",
+      "name": "Verification",
+      "planner": "Eligible",
+      "actions": [
+        "Have an assigned issuer review a claim and record source and time",
+        "Expire or withdraw the assignment during confirmation",
+        "Revoke a verified claim and check downstream displays"
+      ],
+      "passCondition": "Only authorized issuers can verify. Revocation removes current trust while preserving the audit trail. An independently assigned issuer must verify and withdraw evidence. Check every badge and audit entry afterwards.",
+      "source": "Matrix classification · partial",
+      "evidence": "The live issuer API denied anonymous reads and writes. Neither signed-in account had issuer assignments. Isolated tests covered assignment and revocation.",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        7
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [
+        383,
+        362,
+        365,
+        373
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "ARCH-09 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "ARCH-09 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 9,
+      "id": "048-requirement-csr-06",
+      "name": "Export and deletion",
+      "planner": "Eligible",
+      "actions": [
+        "Export the owner’s Record and compare all sections on phone and desktop",
+        "Revoke a shared link and check it signed out",
+        "Approve a retention schedule and deletion exceptions",
+        "Exercise correction and deletion against that schedule with a synthetic account"
+      ],
+      "passCondition": "Withdrawn links fail, exports omit other users’ data, and deletion follows approved retention rules. Confirm a real share stops working after withdrawal and exports contain only the owner’s data. The privacy owner must approve retention and erasure rules before permanent deletion.",
+      "source": "Matrix classification · partial",
+      "evidence": "On both screen sizes a nonexistent link showed “Portfolio unavailable” without revealing a record. Isolated tests covered expiry and revocation.",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        4,
+        8
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [
+        384,
+        356,
+        358,
+        368,
+        374
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "CSR-06 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "CSR-06 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 10,
+      "id": "048-requirement-arch-07",
+      "name": "Outputs carry source, generation time and engine version",
+      "planner": "Eligible",
+      "actions": [
+        "Record source IDs, generation time and engine version",
+        "Show how a recommendation changes after a source update"
+      ],
+      "passCondition": "A displayed result traces to its inputs. Older outputs keep their original version and missing sources are disclosed.",
+      "source": "Matrix classification · missing",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        4
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "ARCH-07 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "ARCH-07 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 11,
+      "id": "048-requirement-arch-08",
+      "name": "Human agency: accept, dismiss, defer, edit, ask network",
+      "planner": "Eligible",
+      "actions": [
+        "Persist each suggestion decision and edit",
+        "Implement undo across sessions",
+        "Preview and consent to the exact fields sent in a help request"
+      ],
+      "passCondition": "Choices survive login, undo restores the prior state, and asking the network shares only the reviewed fields once.",
+      "source": "Matrix classification · missing",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        7,
+        5
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [
+        350,
+        349,
+        333
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "ARCH-08 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "ARCH-08 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 12,
+      "id": "048-requirement-sch-02",
+      "name": "Read academic/leadership/service/certificate/badge signals",
+      "planner": "Eligible",
+      "actions": [
+        "Map academic, leadership and service evidence to scholarship rules",
+        "Explain why a missing or unverified signal cannot qualify"
+      ],
+      "passCondition": "A missing grade is unknown, duplicate credentials count once and private signals never appear in another account.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        4
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "SCH-02 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "SCH-02 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 13,
+      "id": "048-requirement-sch-04",
+      "name": "Typed eligibility, sponsor/source/freshness/deadline/award/renewal",
+      "planner": "Eligible",
+      "actions": [
+        "Store dated sponsor terms, deadline zone and source",
+        "Handle stale rules, renewals and changes to awards"
+      ],
+      "passCondition": "Deadline boundaries work across zones. Stale and incomplete offers are flagged and never treated as current.",
+      "source": "Matrix classification · missing",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        10
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "SCH-04 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "SCH-04 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 14,
+      "id": "048-requirement-fin-03",
+      "name": "Keep real financial data distinct from coins/rewards",
+      "planner": "Eligible",
+      "actions": [
+        "Separate money, rewards and coins in storage and arithmetic",
+        "Display units and prevent mixed totals in exports"
+      ],
+      "passCondition": "Changing points never changes a dollar balance. Mixed arithmetic is rejected and both units are announced.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "FIN-03 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "FIN-03 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 15,
+      "id": "048-requirement-fin-05",
+      "name": "Sensitive values private; support sharing is explicit",
+      "planner": "Eligible",
+      "actions": [
+        "Identify private financial fields",
+        "Preview and restrict the recipient and shared fields",
+        "Expire or revoke the grant and deny further reads"
+      ],
+      "passCondition": "Family and mentor sessions see no amounts by default. Scope and expiration are enforced on the server.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        2,
+        9
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "FIN-05 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "FIN-05 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 16,
+      "id": "048-requirement-res-03",
+      "name": "Preserve IDs, verification, dates, issuer, outcomes",
+      "planner": "Eligible",
+      "actions": [
+        "Map achievements with source, issuer, date and outcome",
+        "Reflect revoked or unverified evidence on the résumé"
+      ],
+      "passCondition": "A revoked certificate loses its verified label everywhere. Distinct achievements with the same title remain separate.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        4,
+        8
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "RES-03 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "RES-03 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 17,
+      "id": "048-requirement-rec-02",
+      "name": "Consented evidence preview/reference; no copied truth",
+      "planner": "Eligible",
+      "actions": [
+        "Select a specific recommender and evidence subset",
+        "Preview, record and withdraw consent",
+        "Check that unrelated records stay hidden"
+      ],
+      "passCondition": "A removed reference disappears from the preview. Revocation prevents later reads through the request.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        9
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "REC-02 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "REC-02 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 18,
+      "id": "048-requirement-cmp-04",
+      "name": "Consume authorized full Record projection",
+      "planner": "Eligible",
+      "actions": [
+        "Read authorized courses and goals into Compass",
+        "Handle missing and withdrawn inputs without inventing facts"
+      ],
+      "passCondition": "Compass reflects a permitted Record change after refresh. Withheld data is neither exposed nor treated as failure.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        4,
+        3
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "CMP-04 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "CMP-04 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 19,
+      "id": "048-requirement-cmp-05",
+      "name": "Include evidence links, missing-data disclosure, time/version/confidence",
+      "planner": "Eligible",
+      "actions": [
+        "Show the basis, confidence and unknowns for a Compass result",
+        "Expose sources, generation time and version"
+      ],
+      "passCondition": "An incomplete profile produces qualified guidance. Every evidence link checks current permission before opening.",
+      "source": "Matrix classification · missing",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        18,
+        10
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "CMP-05 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "CMP-05 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 20,
+      "id": "048-requirement-cmp-06",
+      "name": "Scholar controls lifecycle and network escalation",
+      "planner": "Eligible",
+      "actions": [
+        "Save Compass decisions, edits and deferrals",
+        "Confirm the recipient and shared fields before asking for help"
+      ],
+      "passCondition": "A deferred item returns when due. Cancelling sends nothing and a repeated submission sends only one request.",
+      "source": "Matrix classification · missing",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        19,
+        11
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "CMP-06 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "CMP-06 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 21,
+      "id": "048-requirement-res-04",
+      "name": "Scholar selection/order/edit and explained tailoring",
+      "planner": "Eligible",
+      "actions": [
+        "Import permitted achievements into the résumé editor",
+        "Preserve manual edits and ordering across refresh"
+      ],
+      "passCondition": "Reload restores the draft and order. Hidden items stay out of exports and source records remain unchanged.",
+      "source": "Matrix classification · missing",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        16,
+        7
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [
+        351
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "RES-04 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "RES-04 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 22,
+      "id": "048-requirement-res-06",
+      "name": "Generated language is draft; no fabricated metrics",
+      "planner": "Eligible",
+      "actions": [
+        "Identify generated wording as a draft with linked evidence",
+        "Require confirmation before replacing the user’s wording"
+      ],
+      "passCondition": "Unverified numbers are excluded. The Scholar can reject wording and no suggestion publishes itself.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        16,
+        5
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [
+        354
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "RES-06 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "RES-06 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 23,
+      "id": "048-requirement-res-05",
+      "name": "Accessible structured/PDF snapshot and expiry enforcement",
+      "planner": "Eligible",
+      "actions": [
+        "Produce an accessible résumé and matching PDF",
+        "Publish an expiring snapshot and verify withdrawal"
+      ],
+      "passCondition": "The snapshot stays fixed after edits, the PDF reads in order, and expired or revoked links deny access.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        21,
+        22,
+        9
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "RES-05 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "RES-05 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 24,
+      "id": "048-requirement-sch-05",
+      "name": "Distinguish hard eligibility, inferred fit, missing data, optional actions",
+      "planner": "Eligible",
+      "actions": [
+        "Separate fixed eligibility from estimated fit",
+        "Show unanswered questions and optional next actions"
+      ],
+      "passCondition": "Known disqualification overrides high fit. Unknown inputs prompt clarification without promising eligibility.",
+      "source": "Matrix classification · missing",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        12,
+        13
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "SCH-05 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "SCH-05 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 25,
+      "id": "048-requirement-sch-06",
+      "name": "Scam/safety review and outcome tracking",
+      "planner": "Eligible",
+      "actions": [
+        "Connect scholarship safety reporting to restricted review",
+        "Save and update personal application outcomes"
+      ],
+      "passCondition": "A repeated report stays single, other Scholars cannot see it, and submitted, awarded and declined states persist.",
+      "source": "Matrix classification · missing",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        24,
+        7
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [
+        333
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "SCH-06 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "SCH-06 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 26,
+      "id": "048-requirement-men-02",
+      "name": "Role-aware least-privilege permissions",
+      "planner": "Eligible",
+      "actions": [
+        "Check mentor access against active relationship and consent",
+        "Remove access immediately after withdrawal"
+      ],
+      "passCondition": "Unrelated mentors receive no Record. Ended relationships lose access immediately, including through direct links.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        2,
+        4
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "MEN-02 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "MEN-02 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 27,
+      "id": "048-requirement-men-05",
+      "name": "Easy block/report and safeguarding",
+      "planner": "Eligible",
+      "actions": [
+        "Unify trust reports under restricted review",
+        "Make block and report usable by keyboard and prevent contact after a block"
+      ],
+      "passCondition": "Blocking prevents contact and matching. A report reaches authorized moderators without disclosing its author to the subject.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        26
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "MEN-05 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "MEN-05 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 28,
+      "id": "048-requirement-men-03",
+      "name": "Explain fit from goals, expertise, availability, modality, capacity, safety",
+      "planner": "Eligible",
+      "actions": [
+        "Rank mentors by goals, expertise, availability, format and capacity",
+        "Explain exclusions and enforce safety restrictions"
+      ],
+      "passCondition": "Blocked and full mentors are excluded. Missing availability is visible and explanations match the selected criteria.",
+      "source": "Matrix classification · missing",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        26,
+        27
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [
+        333
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "MEN-03 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "MEN-03 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 29,
+      "id": "048-requirement-men-04",
+      "name": "Scholar invitation/accept/decline/end controls",
+      "planner": "Eligible",
+      "actions": [
+        "Complete invitation, guardian review, acceptance and decline",
+        "End the relationship and remove access to shared information"
+      ],
+      "passCondition": "Only the intended recipient can accept. Duplicate acceptance creates one relationship and ending it removes access.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        26,
+        27,
+        7
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "MEN-04 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "MEN-04 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 30,
+      "id": "048-requirement-men-06",
+      "name": "Prefer/strengthen existing trusted relationships",
+      "planner": "Eligible",
+      "actions": [
+        "Read actual connections and trust signals",
+        "Handle empty, pending and revoked relationships safely"
+      ],
+      "passCondition": "A qualified trusted contact ranks first. Blocked or expired contacts never return and empty networks have a safe next step.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        29,
+        28
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "MEN-06 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "MEN-06 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 31,
+      "id": "048-requirement-rec-03",
+      "name": "Recommender identity and independent letter control",
+      "planner": "Eligible",
+      "actions": [
+        "Bind a request to a verified recommender",
+        "Restrict draft reading and writing to the designated author"
+      ],
+      "passCondition": "Forwarded, expired and reused invitations fail. The requesting Scholar cannot read or edit a private letter.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        17,
+        2
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "REC-03 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "REC-03 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 32,
+      "id": "048-requirement-rec-04",
+      "name": "Accept/decline/reminder preference/draft/upload/submit lifecycle",
+      "planner": "Eligible",
+      "actions": [
+        "Save accept, decline and reminder preferences",
+        "Separate drafting and uploading from final submission"
+      ],
+      "passCondition": "Opt-out suppresses reminders. Invalid uploads fail and retrying submit produces a single submission.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        31,
+        7
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "REC-04 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "REC-04 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 33,
+      "id": "048-requirement-rec-05",
+      "name": "Immutable snapshot, withdrawal/expiry, audit/retention",
+      "planner": "Eligible",
+      "actions": [
+        "Freeze the submitted letter version",
+        "Enforce expiry, withdrawal and retention with an audit history"
+      ],
+      "passCondition": "Later edits cannot mutate the submitted snapshot. Expired access fails and authorized audit history remains available.",
+      "source": "Matrix classification · missing",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        32,
+        9
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "REC-05 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "REC-05 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 34,
+      "id": "048-requirement-rec-06",
+      "name": "Assisted drafting cites evidence, discloses help, never auto-submits",
+      "planner": "Eligible",
+      "actions": [
+        "Disclose optional assistance and restrict citations",
+        "Require the author to review and submit the final letter"
+      ],
+      "passCondition": "Uncited claims are rejected, revoked evidence is removed, and only the recommender can submit. Keep generation off pending policy approval.",
+      "source": "Matrix classification · missing",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        33,
+        5
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "REC-06 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "REC-06 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 35,
+      "id": "048-requirement-car-03",
+      "name": "Versioned career/pathway concepts with evidence requirements",
+      "planner": "Eligible",
+      "actions": [
+        "Version career pathways and required skills",
+        "Link a custom pathway to permitted evidence"
+      ],
+      "passCondition": "An older plan retains its original requirements. A custom path never inherits unsupported credentials.",
+      "source": "Matrix classification · missing",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        10,
+        8
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "CAR-03 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "CAR-03 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 36,
+      "id": "048-requirement-car-05",
+      "name": "Separate aspiration from verified competency",
+      "planner": "Eligible",
+      "actions": [
+        "Separate goals and evidence requests from verified skills",
+        "Preserve the distinction in Journey and downloads"
+      ],
+      "passCondition": "Typing a career never verifies a skill. An active credential links to evidence and revocation removes its verified status.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        5,
+        8
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [
+        353
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "CAR-05 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "CAR-05 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 37,
+      "id": "048-requirement-car-04",
+      "name": "Multiple alternatives and reversible goal revision/history",
+      "planner": "Eligible",
+      "actions": [
+        "Save the optional comparison only with consent",
+        "Restore choices across sessions and undo edits",
+        "Verify goal download on a real phone and exclude other accounts"
+      ],
+      "passCondition": "Switch, undo and restore work after login. Unsaved edits stay local and a second Scholar cannot read the history.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        35,
+        36,
+        7
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [
+        352
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "CAR-04 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "CAR-04 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 38,
+      "id": "048-requirement-car-06",
+      "name": "External labor data is sourced and dated",
+      "planner": "Eligible",
+      "actions": [
+        "Show geography, source and publication date for labor data",
+        "Disclose stale or unavailable data"
+      ],
+      "passCondition": "Missing or stale figures are clearly withheld or dated. No live feed starts without approved provenance and cost.",
+      "source": "Matrix classification · missing",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        35,
+        10
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "CAR-06 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "CAR-06 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 39,
+      "id": "048-requirement-fin-02",
+      "name": "General versioned competency/curriculum/milestone graph",
+      "planner": "Eligible",
+      "actions": [
+        "Map course objectives, prerequisites and milestones",
+        "Preserve learner progress when course content changes"
+      ],
+      "passCondition": "Cycles are rejected, prerequisites work and a curriculum update preserves prior completions.",
+      "source": "Matrix classification · missing",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        14
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "FIN-02 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "FIN-02 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 40,
+      "id": "048-requirement-fin-04",
+      "name": "Record completion as existing achievement/evidence",
+      "planner": "Eligible",
+      "actions": [
+        "Write financial course completion through the achievement command",
+        "Retry without issuing duplicate credit or rewards"
+      ],
+      "passCondition": "Retrying completion creates one achievement. A revoked result is reflected in the Record without changing rewards.",
+      "source": "Matrix classification · partial",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        39,
+        7,
+        8
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "FIN-04 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "FIN-04 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 41,
+      "id": "048-requirement-fin-06",
+      "name": "Education-not-advice scenarios with expert/safety review",
+      "planner": "Eligible",
+      "actions": [
+        "Expose editable hypothetical assumptions in Scenario Lab",
+        "Validate arithmetic and keep simulations out of actual balances"
+      ],
+      "passCondition": "Changing an input updates the example without storing private values. Unreviewed advice stays unpublished.",
+      "source": "Matrix classification · missing",
+      "evidence": "",
+      "prerequisites": [
+        61
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        39,
+        15
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [
+        333
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "FIN-06 is implemented through the existing canonical architecture without demo or parallel truth stores.",
+          "FIN-06 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 42,
+      "id": "048-os-founder",
+      "name": "Founder OS",
+      "planner": "Eligible",
+      "actions": [
+        "Check Founder-only access to scoped metrics",
+        "Follow a total to its source and recover a failed read"
+      ],
+      "passCondition": "Authorized founders can recover from an error. Other roles cannot access founder data through the UI or API.",
+      "source": "Role destination · /founder",
+      "evidence": "",
+      "prerequisites": [
+        44,
+        45,
+        46
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        1,
+        2,
+        10
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Founder OS renders role-specific navigation, data, actions, permissions, and recovery at /founder.",
+          "Founder OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 43,
+      "id": "048-os-platform-admin",
+      "name": "Platform Administration OS",
+      "planner": "Eligible",
+      "actions": [
+        "Confirm a reversible administrative change",
+        "Verify the audit record, undo and denial for non-admins"
+      ],
+      "passCondition": "Unauthorized requests fail. An authorized action survives refresh and a retry leaves one attributable audit event.",
+      "source": "Role destination · /admin",
+      "evidence": "",
+      "prerequisites": [
+        44,
+        45,
+        46
+      ],
+      "waiting": [],
+      "recommendedOrder": [
+        1,
+        2,
+        7
+      ],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Platform Administration OS renders role-specific navigation, data, actions, permissions, and recovery at /admin.",
+          "Platform Administration OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 44,
+      "id": "048-canon-authority",
+      "name": "Converge Playbook canonical authority",
+      "planner": "Complete",
+      "actions": [],
+      "passCondition": "23 canonical entry sources are digest-bound to c6e889150dd30c27712ec5cb6ae23ba73ae57bfb.",
+      "source": "",
+      "evidence": "Planner marks this source check complete. It does not certify the corresponding user experience.",
+      "prerequisites": [],
+      "waiting": [],
+      "recommendedOrder": [],
+      "dependents": [
+        1,
+        42,
+        43,
+        45,
+        46,
+        61,
+        62,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        77,
+        78,
+        79,
+        80,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        88,
+        89,
+        90,
+        91,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Every canonical authority source is present, nonempty, and digest-bound."
+        ]
+      }
+    },
+    {
+      "n": 45,
+      "id": "048-canon-journeys",
+      "name": "Compile complete Playbook role and user journeys",
+      "planner": "Complete",
+      "actions": [],
+      "passCondition": "All required OS/onboarding journey contracts are declared; 15 incomplete role implementations remain delegated to explicit functional missions.",
+      "source": "",
+      "evidence": "Planner marks this source check complete. It does not certify the corresponding user experience.",
+      "prerequisites": [
+        44
+      ],
+      "waiting": [],
+      "recommendedOrder": [],
+      "dependents": [
+        1,
+        42,
+        43,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        62,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        77,
+        78,
+        79,
+        80,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        88,
+        89,
+        90,
+        91,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Every required role and OS has an ordered canonical journey contract with gaps represented explicitly."
+        ]
+      }
+    },
+    {
+      "n": 46,
+      "id": "048-canon-design",
+      "name": "Bind every visible Playbook route to approved design canon",
+      "planner": "Complete",
+      "actions": [],
+      "passCondition": "0 visible routes are unmapped and 0 mapped routes lack design-canon IDs.",
+      "source": "",
+      "evidence": "Planner marks this source check complete. It does not certify the corresponding user experience.",
+      "prerequisites": [
+        44
+      ],
+      "waiting": [],
+      "recommendedOrder": [],
+      "dependents": [
+        1,
+        42,
+        43,
+        62,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        77,
+        78,
+        79,
+        80,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        88,
+        89,
+        90,
+        91,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Every human-facing route and state is mapped to an approved responsive design target without inferring implementation."
+        ]
+      }
+    },
+    {
+      "n": 47,
+      "id": "048-phase-02",
+      "name": "Onboarding & Verification",
+      "planner": "Blocked",
+      "actions": [
+        "Complete each of the 15 public onboarding paths",
+        "Interrupt and resume without losing saved answers",
+        "Test verification, consent and routing after approval and rejection"
+      ],
+      "passCondition": "Demonstrate each listed outcome, record item-level results and resolve failures before claiming 100%.",
+      "source": "Current phase summary · IMPLEMENTED / CERTIFICATION OPEN. PBOS currently receives zero individual checklist rows for this phase.",
+      "evidence": "Canonical 15-role registry, governed role persistence/completion, role-specific verification evidence for authority-sensitive roles, and Founder/Admin review authority are implemented. Role-by-role browser/recovery acceptance remains open.",
+      "prerequisites": [
+        45,
+        1
+      ],
+      "waiting": [
+        1
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        48,
+        49,
+        54,
+        60,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [
+        "Scholar Onboarding",
+        "Scholar-Athlete Onboarding",
+        "Parent Guardian Onboarding",
+        "Teacher Educator Onboarding",
+        "High School Counselor Onboarding",
+        "Mentor Onboarding",
+        "High School Coach Onboarding",
+        "College Coach Recruiter Onboarding",
+        "College Admissions Onboarding",
+        "Brand Partner Onboarding",
+        "Transition-Aged Youth Onboarding",
+        "Athlete Abroad Enrollment",
+        "Dynamic User Agreement",
+        "Onboarding Autosave",
+        "Profile Creation Animation",
+        "Public Profile Generation",
+        "Onboarding OS Redirects"
+      ],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Onboarding & Verification satisfies every canonical checklist item and its calculated completion is 100%."
+        ]
+      }
+    },
+    {
+      "n": 48,
+      "id": "048-phase-03",
+      "name": "Public Profile",
+      "planner": "Blocked",
+      "actions": [
+        "Edit and reload a private profile",
+        "Compare anonymous and connected views with privacy choices",
+        "Withdraw visibility and verify cached links no longer disclose data"
+      ],
+      "passCondition": "Demonstrate each listed outcome, record item-level results and resolve failures before claiming 100%.",
+      "source": "Current phase summary · IMPLEMENTED / CERTIFICATION OPEN. PBOS currently receives zero individual checklist rows for this phase.",
+      "evidence": "Public Scholar/member reads use bounded projections; raw `profiles` remains owner-only. Browser/accessibility/privacy acceptance remains to be proven at the exact production revision.",
+      "prerequisites": [
+        45,
+        47
+      ],
+      "waiting": [
+        47
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        49,
+        50,
+        51,
+        55,
+        60,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [
+        "Avatar",
+        "Cover Photo",
+        "Username",
+        "Biography",
+        "Activities",
+        "Athletics",
+        "Transcript",
+        "Dream Schools",
+        "Top Colleges",
+        "Certificates",
+        "Badges",
+        "XP",
+        "Coins",
+        "Connections",
+        "Public Timeline",
+        "Privacy Settings",
+        "Private Profile Editing"
+      ],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Public Profile satisfies every canonical checklist item and its calculated completion is 100%."
+        ]
+      }
+    },
+    {
+      "n": 49,
+      "id": "048-phase-04",
+      "name": "Operating Systems",
+      "planner": "Blocked",
+      "actions": [
+        "Open each of the 17 role destinations",
+        "Verify navigation, shared identity and permission checks",
+        "Test a wrong-role URL and recovery after session loss"
+      ],
+      "passCondition": "Demonstrate each listed outcome, record item-level results and resolve failures before claiming 100%.",
+      "source": "Current phase summary · IMPLEMENTED / CERTIFICATION OPEN. PBOS currently receives zero individual checklist rows for this phase.",
+      "evidence": "All 15 canonical role destinations exist. `/university-os` is redirect-only compatibility to `/admissions-os`, not a separate role. Route existence does not certify every meaningful role action.",
+      "prerequisites": [
+        45,
+        47,
+        48
+      ],
+      "waiting": [
+        47,
+        48
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        50,
+        53,
+        58,
+        59,
+        60,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [
+        "Scholar OS",
+        "Scholar-Athlete OS",
+        "Parent Guardian OS",
+        "Teacher Educator OS",
+        "High School Counselor OS",
+        "Mentor OS",
+        "High School Coach OS",
+        "College Coach Recruiter OS",
+        "College Admissions OS",
+        "Brand Partner OS",
+        "Employer OS",
+        "Founder OS",
+        "Athletes Abroad Hub",
+        "Role-Aware Sidebar Navigation",
+        "Role Permissions"
+      ],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Operating Systems satisfies every canonical checklist item and its calculated completion is 100%."
+        ]
+      }
+    },
+    {
+      "n": 50,
+      "id": "048-phase-05",
+      "name": "Network & Feed",
+      "planner": "Blocked",
+      "actions": [
+        "Search and complete the connection lifecycle",
+        "Publish, edit and remove permitted media and comments",
+        "Recheck visibility, notifications and moderation after removal"
+      ],
+      "passCondition": "Demonstrate each listed outcome, record item-level results and resolve failures before claiming 100%.",
+      "source": "Current phase summary · IMPLEMENTED / CERTIFICATION OPEN. PBOS currently receives zero individual checklist rows for this phase.",
+      "evidence": "Bounded directory/member identity, connection lifecycle, persisted Feed categories/media/reactions/comments, and public news identity projection are wired. Full browser pagination/moderation/relationship journey acceptance remains open.",
+      "prerequisites": [
+        45,
+        48,
+        49
+      ],
+      "waiting": [
+        48,
+        49
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        51,
+        52,
+        55,
+        56,
+        57,
+        58,
+        60,
+        92
+      ],
+      "liveLinks": [
+        346
+      ],
+      "reference": [
+        "User Search",
+        "Suggested Users",
+        "Connection Requests",
+        "Accept Requests",
+        "Decline Requests",
+        "Cancel Requests",
+        "Remove Connections",
+        "Mutual Connections",
+        "Public Profile Links",
+        "Network Notifications",
+        "Network Messaging Integration",
+        "Real Author Identity",
+        "Create Post",
+        "Image Posts",
+        "Video Posts",
+        "Comments",
+        "Likes",
+        "Shares",
+        "Edit Post",
+        "Delete Post",
+        "Profile Links",
+        "Timeline Visibility",
+        "Infinite Scroll",
+        "Feed Moderation"
+      ],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Network & Feed satisfies every canonical checklist item and its calculated completion is 100%."
+        ]
+      }
+    },
+    {
+      "n": 51,
+      "id": "048-phase-06",
+      "name": "Messaging",
+      "planner": "Blocked",
+      "actions": [
+        "Send, receive and acknowledge messages",
+        "Verify attachment access, read state and notifications",
+        "Remove access, block contact and retry interrupted delivery"
+      ],
+      "passCondition": "Demonstrate each listed outcome, record item-level results and resolve failures before claiming 100%.",
+      "source": "Current phase summary · PARTIAL. PBOS currently receives zero individual checklist rows for this phase.",
+      "evidence": "Governed messaging foundations exist, but complete attachment/read-state/safety/removal/recovery and browser E2E remain open.",
+      "prerequisites": [
+        45,
+        48,
+        50
+      ],
+      "waiting": [
+        48,
+        50
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        60,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [
+        "Direct Messages",
+        "Group Messages",
+        "Conversation Search",
+        "Attachments",
+        "Read Receipts",
+        "Message Notifications",
+        "Block User",
+        "Report User",
+        "Meeting Links"
+      ],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Messaging satisfies every canonical checklist item and its calculated completion is 100%."
+        ]
+      }
+    },
+    {
+      "n": 52,
+      "id": "048-phase-07",
+      "name": "Learning / Credentials / Rewards / Store",
+      "planner": "Blocked",
+      "actions": [
+        "Resume a partially completed course",
+        "Complete a module and issue the credential and rewards once",
+        "Redeem safely and reconcile points, coins and inventory"
+      ],
+      "passCondition": "Demonstrate each listed outcome, record item-level results and resolve failures before claiming 100%.",
+      "source": "Current phase summary · IMPLEMENTED / CERTIFICATION OPEN. PBOS currently receives zero individual checklist rows for this phase.",
+      "evidence": "Durable course/modules/progress, governed completion, credentials, badges, XP/coin ledger, and atomic Store redemption are wired. Browser/recovery/fulfillment operations remain release gates.",
+      "prerequisites": [
+        45,
+        50
+      ],
+      "waiting": [
+        50
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        60,
+        92
+      ],
+      "liveLinks": [
+        336,
+        337,
+        340
+      ],
+      "reference": [
+        "Course Library",
+        "Course Search",
+        "Course Detail",
+        "Module Completion",
+        "Progress Tracking",
+        "Reflections",
+        "Quizzes",
+        "XP Rewards",
+        "Coin Rewards",
+        "Certificates",
+        "Community Safety Course",
+        "Athletes Abroad Course"
+      ],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Learning / Credentials / Rewards / Store satisfies every canonical checklist item and its calculated completion is 100%."
+        ]
+      }
+    },
+    {
+      "n": 53,
+      "id": "048-phase-08",
+      "name": "Academic",
+      "planner": "Blocked",
+      "actions": [
+        "Upload and correct a transcript",
+        "Trace grades into readiness, A–G and FAFSA",
+        "Carry a recommendation through an application to a saved outcome"
+      ],
+      "passCondition": "Demonstrate each listed outcome, record item-level results and resolve failures before claiming 100%.",
+      "source": "Current phase summary · PARTIAL. PBOS currently receives zero individual checklist rows for this phase.",
+      "evidence": "Transcript and academic/readiness foundations exist, but the complete transcript → A-G/readiness/FAFSA/application → Compass → durable outcome journey remains unproven end-to-end.",
+      "prerequisites": [
+        45,
+        49
+      ],
+      "waiting": [
+        49
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        54,
+        60,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [
+        "Transcript Upload",
+        "Transcript Parsing",
+        "A-G Tracker",
+        "FAFSA Tracker",
+        "Scholarships",
+        "College Search",
+        "Dream Schools",
+        "Top Schools",
+        "Application Deadlines",
+        "Application Tracker",
+        "Academic Readiness",
+        "Compass Recommendations"
+      ],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Academic satisfies every canonical checklist item and its calculated completion is 100%."
+        ]
+      }
+    },
+    {
+      "n": 54,
+      "id": "048-phase-09",
+      "name": "Opportunity / Applications",
+      "planner": "Blocked",
+      "actions": [
+        "Explain a match and open a workspace",
+        "Save documents and authorize support",
+        "Recover a failed workspace read, submit and record the outcome"
+      ],
+      "passCondition": "Demonstrate each listed outcome, record item-level results and resolve failures before claiming 100%.",
+      "source": "Current phase summary · IMPLEMENTED / CERTIFICATION OPEN. PBOS currently receives zero individual checklist rows for this phase.",
+      "evidence": "Explainable Opportunity matches now hand directly into learner-owned Application Workspaces. Full document/support/submission/outcome browser journey remains open.",
+      "prerequisites": [
+        45,
+        47,
+        53
+      ],
+      "waiting": [
+        47,
+        53
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        55,
+        57,
+        60,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [
+        "Organization Profiles",
+        "Campaign Builder",
+        "Rewards",
+        "Internships",
+        "Jobs",
+        "Sponsorships",
+        "NIL Opportunities",
+        "Scholarships",
+        "Mentorship",
+        "Opportunity Applicants",
+        "Opportunity Tracking",
+        "Compliance Review"
+      ],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Opportunity / Applications satisfies every canonical checklist item and its calculated completion is 100%."
+        ]
+      }
+    },
+    {
+      "n": 55,
+      "id": "048-phase-10",
+      "name": "Recruiting",
+      "planner": "Blocked",
+      "actions": [
+        "Verify eligibility, profile and film visibility",
+        "Record targets, visits and offers",
+        "Persist an outcome and enforce recruiting permissions"
+      ],
+      "passCondition": "Demonstrate each listed outcome, record item-level results and resolve failures before claiming 100%.",
+      "source": "Current phase summary · PARTIAL. PBOS currently receives zero individual checklist rows for this phase.",
+      "evidence": "Scholar-Athlete/recruiting surfaces and verified recruiting authority exist, but eligibility → targets/visits/offers → durable outcome remains incomplete or unproven end-to-end.",
+      "prerequisites": [
+        45,
+        48,
+        50,
+        54
+      ],
+      "waiting": [
+        48,
+        50,
+        54
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        58,
+        60,
+        92
+      ],
+      "liveLinks": [
+        347
+      ],
+      "reference": [
+        "Athlete Profile",
+        "Film",
+        "Measurements",
+        "Statistics",
+        "Eligibility",
+        "Coach Connections",
+        "Recruiter Search",
+        "College Targets",
+        "Visits",
+        "Offers",
+        "Recruiting Timeline",
+        "NIL Readiness"
+      ],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Recruiting satisfies every canonical checklist item and its calculated completion is 100%."
+        ]
+      }
+    },
+    {
+      "n": 56,
+      "id": "048-phase-11",
+      "name": "Events / Mentorship",
+      "planner": "Blocked",
+      "actions": [
+        "Test capacity, waitlist, reminders and calendar",
+        "Verify attendance and award credit once",
+        "Test mentor invitations, safety and ending a relationship"
+      ],
+      "passCondition": "Demonstrate each listed outcome, record item-level results and resolve failures before claiming 100%.",
+      "source": "Current phase summary · IMPLEMENTED / CERTIFICATION OPEN. PBOS currently receives zero individual checklist rows for this phase.",
+      "evidence": "Governed Events, capacity-safe RSVP, verified attendance rewards, Mentor Circles, membership/waitlist lifecycle, and bounded projections are durable. Calendar/reminder/networking and browser acceptance remain open.",
+      "prerequisites": [
+        45,
+        50
+      ],
+      "waiting": [
+        50
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        60,
+        92
+      ],
+      "liveLinks": [
+        338,
+        341,
+        342
+      ],
+      "reference": [
+        "Browse Events",
+        "Event Detail",
+        "RSVP",
+        "Calendar Integration",
+        "Reminders",
+        "QR Check-In",
+        "Event Networking",
+        "Replay Library",
+        "Summit Events"
+      ],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Events / Mentorship satisfies every canonical checklist item and its calculated completion is 100%."
+        ]
+      }
+    },
+    {
+      "n": 57,
+      "id": "048-phase-12",
+      "name": "Partner / Institution Authority",
+      "planner": "Blocked",
+      "actions": [
+        "Submit organization evidence for independent review",
+        "Check rejection, resubmission and approval with distinct accounts",
+        "Limit service access by relationship and revoke it"
+      ],
+      "passCondition": "Demonstrate each listed outcome, record item-level results and resolve failures before claiming 100%.",
+      "source": "Current phase summary · IMPLEMENTED / CERTIFICATION OPEN. PBOS currently receives zero individual checklist rows for this phase.",
+      "evidence": "Verification/review foundations exist for Educator, Counselor, Coach, District, Recruiter, Admissions, Employer, Brand Partner, Community Partner and Athlete Abroad readiness. Relationship/data scope remains independently permission-bound. Full meaningful-action browser journeys remain open.",
+      "prerequisites": [
+        45,
+        50,
+        54
+      ],
+      "waiting": [
+        50,
+        54
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        60,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Partner / Institution Authority satisfies every canonical checklist item and its calculated completion is 100%."
+        ]
+      }
+    },
+    {
+      "n": 58,
+      "id": "048-phase-13",
+      "name": "Notifications / Attention",
+      "planner": "Blocked",
+      "actions": [
+        "Trigger a notification from an authorized event",
+        "Verify preferences and delivery after interruption",
+        "Acknowledge once and check the unread total after reload"
+      ],
+      "passCondition": "Demonstrate each listed outcome, record item-level results and resolve failures before claiming 100%.",
+      "source": "Current phase summary · IMPLEMENTED / CERTIFICATION OPEN. PBOS currently receives zero individual checklist rows for this phase.",
+      "evidence": "Trusted notification producers, owner acknowledgement/preferences/retry, and Attention Center are wired. Browser delivery/recovery evidence remains open.",
+      "prerequisites": [
+        45,
+        49,
+        50,
+        55
+      ],
+      "waiting": [
+        49,
+        50,
+        55
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        60,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Notifications / Attention satisfies every canonical checklist item and its calculated completion is 100%."
+        ]
+      }
+    },
+    {
+      "n": 59,
+      "id": "048-phase-14",
+      "name": "Founder / Admin",
+      "planner": "Blocked",
+      "actions": [
+        "Limit operational data to authorized staff",
+        "Review verification and moderation with an audit trail",
+        "Test alerts, recovery and rollback of administrative changes"
+      ],
+      "passCondition": "Demonstrate each listed outcome, record item-level results and resolve failures before claiming 100%.",
+      "source": "Current phase summary · IMPLEMENTED / PARTIAL. PBOS currently receives zero individual checklist rows for this phase.",
+      "evidence": "Verification Review Center and bounded operator authority exist. Monitoring, analytics, release operations, and broader production administration remain incomplete.",
+      "prerequisites": [
+        45,
+        1,
+        49
+      ],
+      "waiting": [
+        1,
+        49
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        60,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [
+        "Project Intelligence",
+        "Analytics",
+        "User Management",
+        "Verification",
+        "Moderation",
+        "Feature Flags",
+        "Bug Tracking",
+        "Release Management",
+        "Architecture Viewer",
+        "Documentation Center",
+        "Content Review",
+        "System Health"
+      ],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Founder / Admin satisfies every canonical checklist item and its calculated completion is 100%."
+        ]
+      }
+    },
+    {
+      "n": 60,
+      "id": "048-phase-15",
+      "name": "Platform QA / Release",
+      "planner": "Blocked",
+      "actions": [
+        "Run full role and device acceptance on a single revision",
+        "Verify security, backup recovery, performance and database checks",
+        "Rehearse rollback and resolve beta findings before launch approval"
+      ],
+      "passCondition": "Demonstrate each listed outcome, record item-level results and resolve failures before claiming 100%.",
+      "source": "Current phase summary · PARTIAL. PBOS currently receives zero individual checklist rows for this phase.",
+      "evidence": "CI, dependency audit, full production build, from-zero DB certification, hosted migration promotion, and exact-revision Vercel production deployment are strong. Exact-revision browser E2E, accessibility/device matrix, remaining Supabase/Auth configuration, legacy performance debt, monitoring/analytics, compliance, soft launch and independent human approval remain open.",
+      "prerequisites": [
+        45,
+        1,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59
+      ],
+      "waiting": [
+        1,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [
+        "Scholar End-to-End QA",
+        "Scholar-Athlete End-to-End QA",
+        "Parent Guardian End-to-End QA",
+        "Teacher Educator End-to-End QA",
+        "Counselor End-to-End QA",
+        "Mentor End-to-End QA",
+        "High School Coach End-to-End QA",
+        "College Coach End-to-End QA",
+        "Admissions End-to-End QA",
+        "Brand Partner End-to-End QA",
+        "Employer End-to-End QA",
+        "Founder End-to-End QA",
+        "Athlete Abroad End-to-End QA",
+        "Desktop QA",
+        "Tablet QA",
+        "Mobile QA",
+        "Accessibility QA",
+        "Performance QA",
+        "Security QA",
+        "RLS Audit",
+        "Production Build",
+        "Soft Launch",
+        "Beta Feedback",
+        "Final Launch QA"
+      ],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Platform QA / Release satisfies every canonical checklist item and its calculated completion is 100%."
+        ]
+      }
+    },
+    {
+      "n": 61,
+      "id": "048-canon-requirements",
+      "name": "Compile all Playbook intelligence and human-agency requirements",
+      "planner": "Complete",
+      "actions": [],
+      "passCondition": "58 requirements are indexed; 40 remain partial or missing and are delegated to explicit functional missions.",
+      "source": "",
+      "evidence": "Planner marks this source check complete. It does not certify the corresponding user experience.",
+      "prerequisites": [
+        44
+      ],
+      "waiting": [],
+      "recommendedOrder": [],
+      "dependents": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "PLATFORM_ARTIFACT",
+        "requiredDimensions": [],
+        "acceptanceCriteria": [
+          "Every traced requirement has a stable ID, status, source, and explicit implementation mission when unresolved."
+        ]
+      }
+    },
+    {
+      "n": 62,
+      "id": "048-onboarding-scholar",
+      "name": "Scholar OS · onboarding",
+      "planner": "Blocked",
+      "actions": [
+        "Choose this role publicly and save its required answers and consent",
+        "Interrupt and resume onboarding, then check verification and restricted access",
+        "Sign in again and land at /dashboard with the correct saved identity"
+      ],
+      "passCondition": "Scholar onboarding completes from public role selection through durable role-specific record projection. Scholar onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance.",
+      "source": "Role destination · /dashboard",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        1
+      ],
+      "waiting": [
+        1
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        77,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Scholar onboarding completes from public role selection through durable role-specific record projection.",
+          "Scholar onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 63,
+      "id": "048-onboarding-scholar-athlete",
+      "name": "Scholar-Athlete OS · onboarding",
+      "planner": "Blocked",
+      "actions": [
+        "Choose this role publicly and save its required answers and consent",
+        "Interrupt and resume onboarding, then check verification and restricted access",
+        "Sign in again and land at /scholar-athlete-os with the correct saved identity"
+      ],
+      "passCondition": "Scholar-Athlete onboarding completes from public role selection through durable role-specific record projection. Scholar-Athlete onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance.",
+      "source": "Role destination · /scholar-athlete-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        1
+      ],
+      "waiting": [
+        1
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        78,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Scholar-Athlete onboarding completes from public role selection through durable role-specific record projection.",
+          "Scholar-Athlete onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 64,
+      "id": "048-onboarding-parent-guardian",
+      "name": "Parent Guardian OS · onboarding",
+      "planner": "Blocked",
+      "actions": [
+        "Choose this role publicly and save its required answers and consent",
+        "Interrupt and resume onboarding, then check verification and restricted access",
+        "Sign in again and land at /family-os with the correct saved identity"
+      ],
+      "passCondition": "Parent / Guardian onboarding completes from public role selection through durable role-specific record projection. Parent / Guardian onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance.",
+      "source": "Role destination · /family-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        1
+      ],
+      "waiting": [
+        1
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        79,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Parent / Guardian onboarding completes from public role selection through durable role-specific record projection.",
+          "Parent / Guardian onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 65,
+      "id": "048-onboarding-teacher-educator",
+      "name": "Teacher Educator OS · onboarding",
+      "planner": "Blocked",
+      "actions": [
+        "Choose this role publicly and save its required answers and consent",
+        "Interrupt and resume onboarding, then check verification and restricted access",
+        "Sign in again and land at /educator-os with the correct saved identity"
+      ],
+      "passCondition": "Teacher / Educator onboarding completes from public role selection through durable role-specific record projection. Teacher / Educator onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance.",
+      "source": "Role destination · /educator-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        1
+      ],
+      "waiting": [
+        1
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        80,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Teacher / Educator onboarding completes from public role selection through durable role-specific record projection.",
+          "Teacher / Educator onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 66,
+      "id": "048-onboarding-high-school-counselor",
+      "name": "High School Counselor OS · onboarding",
+      "planner": "Blocked",
+      "actions": [
+        "Choose this role publicly and save its required answers and consent",
+        "Interrupt and resume onboarding, then check verification and restricted access",
+        "Sign in again and land at /counselor-os with the correct saved identity"
+      ],
+      "passCondition": "High School Counselor onboarding completes from public role selection through durable role-specific record projection. High School Counselor onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance.",
+      "source": "Role destination · /counselor-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        1
+      ],
+      "waiting": [
+        1
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        81,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "High School Counselor onboarding completes from public role selection through durable role-specific record projection.",
+          "High School Counselor onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 67,
+      "id": "048-onboarding-mentor",
+      "name": "Mentor OS · onboarding",
+      "planner": "Blocked",
+      "actions": [
+        "Choose this role publicly and save its required answers and consent",
+        "Interrupt and resume onboarding, then check verification and restricted access",
+        "Sign in again and land at /mentor-os with the correct saved identity"
+      ],
+      "passCondition": "Mentor onboarding completes from public role selection through durable role-specific record projection. Mentor onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance.",
+      "source": "Role destination · /mentor-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        1
+      ],
+      "waiting": [
+        1
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        82,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Mentor onboarding completes from public role selection through durable role-specific record projection.",
+          "Mentor onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 68,
+      "id": "048-onboarding-high-school-coach",
+      "name": "High School Coach OS · onboarding",
+      "planner": "Blocked",
+      "actions": [
+        "Choose this role publicly and save its required answers and consent",
+        "Interrupt and resume onboarding, then check verification and restricted access",
+        "Sign in again and land at /coach-os with the correct saved identity"
+      ],
+      "passCondition": "High School Coach onboarding completes from public role selection through durable role-specific record projection. High School Coach onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance.",
+      "source": "Role destination · /coach-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        1
+      ],
+      "waiting": [
+        1
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        83,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "High School Coach onboarding completes from public role selection through durable role-specific record projection.",
+          "High School Coach onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 69,
+      "id": "048-onboarding-college-coach-recruiter",
+      "name": "College Coach Recruiter OS · onboarding",
+      "planner": "Blocked",
+      "actions": [
+        "Choose this role publicly and save its required answers and consent",
+        "Interrupt and resume onboarding, then check verification and restricted access",
+        "Sign in again and land at /recruiting-os with the correct saved identity"
+      ],
+      "passCondition": "College Coach / Recruiter onboarding completes from public role selection through durable role-specific record projection. College Coach / Recruiter onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance.",
+      "source": "Role destination · /recruiting-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        1
+      ],
+      "waiting": [
+        1
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        84,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "College Coach / Recruiter onboarding completes from public role selection through durable role-specific record projection.",
+          "College Coach / Recruiter onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 70,
+      "id": "048-onboarding-college-admissions",
+      "name": "College Admissions OS · onboarding",
+      "planner": "Blocked",
+      "actions": [
+        "Choose this role publicly and save its required answers and consent",
+        "Interrupt and resume onboarding, then check verification and restricted access",
+        "Sign in again and land at /admissions-os with the correct saved identity"
+      ],
+      "passCondition": "College Admissions onboarding completes from public role selection through durable role-specific record projection. College Admissions onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance.",
+      "source": "Role destination · /admissions-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        1
+      ],
+      "waiting": [
+        1
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        85,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "College Admissions onboarding completes from public role selection through durable role-specific record projection.",
+          "College Admissions onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 71,
+      "id": "048-onboarding-brand-partner",
+      "name": "Brand Partner OS · onboarding",
+      "planner": "Blocked",
+      "actions": [
+        "Choose this role publicly and save its required answers and consent",
+        "Interrupt and resume onboarding, then check verification and restricted access",
+        "Sign in again and land at /brand-partner-os with the correct saved identity"
+      ],
+      "passCondition": "Brand Partner onboarding completes from public role selection through durable role-specific record projection. Brand Partner onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance.",
+      "source": "Role destination · /brand-partner-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        1
+      ],
+      "waiting": [
+        1
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        86,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Brand Partner onboarding completes from public role selection through durable role-specific record projection.",
+          "Brand Partner onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 72,
+      "id": "048-onboarding-employer",
+      "name": "Employer OS · onboarding",
+      "planner": "Blocked",
+      "actions": [
+        "Choose this role publicly and save its required answers and consent",
+        "Interrupt and resume onboarding, then check verification and restricted access",
+        "Sign in again and land at /employer-os with the correct saved identity"
+      ],
+      "passCondition": "Employer / Workforce Partner onboarding completes from public role selection through durable role-specific record projection. Employer / Workforce Partner onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance.",
+      "source": "Role destination · /employer-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        1
+      ],
+      "waiting": [
+        1
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        87,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Employer / Workforce Partner onboarding completes from public role selection through durable role-specific record projection.",
+          "Employer / Workforce Partner onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 73,
+      "id": "048-onboarding-transition-aged-youth",
+      "name": "Transition-Aged Youth OS · onboarding",
+      "planner": "Blocked",
+      "actions": [
+        "Choose this role publicly and save its required answers and consent",
+        "Interrupt and resume onboarding, then check verification and restricted access",
+        "Sign in again and land at /transition-youth-os with the correct saved identity"
+      ],
+      "passCondition": "Transition-Aged Youth onboarding completes from public role selection through durable role-specific record projection. Transition-Aged Youth onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance.",
+      "source": "Role destination · /transition-youth-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        1
+      ],
+      "waiting": [
+        1
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        89,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Transition-Aged Youth onboarding completes from public role selection through durable role-specific record projection.",
+          "Transition-Aged Youth onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 74,
+      "id": "048-onboarding-athletes-abroad",
+      "name": "Athletes Abroad Hub · onboarding",
+      "planner": "Blocked",
+      "actions": [
+        "Choose this role publicly and save its required answers and consent",
+        "Interrupt and resume onboarding, then check verification and restricted access",
+        "Sign in again and land at /athlete-abroad-os with the correct saved identity"
+      ],
+      "passCondition": "Athlete Abroad enrollment completes from public role selection through durable role-specific record projection. Athlete Abroad enrollment enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance.",
+      "source": "Role destination · /athlete-abroad-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        1
+      ],
+      "waiting": [
+        1
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        88,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Athlete Abroad enrollment completes from public role selection through durable role-specific record projection.",
+          "Athlete Abroad enrollment enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 75,
+      "id": "048-onboarding-district-school-admin",
+      "name": "District / School Administrator OS · onboarding",
+      "planner": "Blocked",
+      "actions": [
+        "Choose this role publicly and save its required answers and consent",
+        "Interrupt and resume onboarding, then check verification and restricted access",
+        "Sign in again and land at /district-os with the correct saved identity"
+      ],
+      "passCondition": "District / School Administrator onboarding completes from public role selection through durable role-specific record projection. District / School Administrator onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance.",
+      "source": "Role destination · /district-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        1
+      ],
+      "waiting": [
+        1
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        90,
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "District / School Administrator onboarding completes from public role selection through durable role-specific record projection.",
+          "District / School Administrator onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 76,
+      "id": "048-onboarding-community-partner",
+      "name": "Community Partner OS · onboarding",
+      "planner": "Blocked",
+      "actions": [
+        "Choose this role publicly and save its required answers and consent",
+        "Interrupt and resume onboarding, then check verification and restricted access",
+        "Sign in again and land at /community-partner-os with the correct saved identity"
+      ],
+      "passCondition": "Community Partner onboarding completes from public role selection through durable role-specific record projection. Community Partner onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance.",
+      "source": "Role destination · /community-partner-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        1
+      ],
+      "waiting": [
+        1
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        91,
+        92
+      ],
+      "liveLinks": [
+        357
+      ],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Community Partner onboarding completes from public role selection through durable role-specific record projection.",
+          "Community Partner onboarding enforces verification, consent, least privilege, recovery, and exact-revision desktop/mobile acceptance."
+        ]
+      }
+    },
+    {
+      "n": 77,
+      "id": "048-os-scholar",
+      "name": "Scholar OS",
+      "planner": "Blocked",
+      "actions": [
+        "Save a learner goal and confirm it survives reload",
+        "Deny the same action to an unauthorized account",
+        "Recover from a failed read and compare the resulting data after reload"
+      ],
+      "passCondition": "Scholar OS renders role-specific navigation, data, actions, permissions, and recovery at /dashboard. Scholar OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision.",
+      "source": "Role destination · /dashboard",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        62
+      ],
+      "waiting": [
+        62
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Scholar OS renders role-specific navigation, data, actions, permissions, and recovery at /dashboard.",
+          "Scholar OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 78,
+      "id": "048-os-scholar-athlete",
+      "name": "Scholar-Athlete OS",
+      "planner": "Blocked",
+      "actions": [
+        "Verify sport and academic details and update a recruiting target",
+        "Deny the same action to an unauthorized account",
+        "Recover from a failed read and compare the resulting data after reload"
+      ],
+      "passCondition": "Scholar-Athlete OS renders role-specific navigation, data, actions, permissions, and recovery at /scholar-athlete-os. Scholar-Athlete OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision.",
+      "source": "Role destination · /scholar-athlete-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        63
+      ],
+      "waiting": [
+        63
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Scholar-Athlete OS renders role-specific navigation, data, actions, permissions, and recovery at /scholar-athlete-os.",
+          "Scholar-Athlete OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 79,
+      "id": "048-os-parent-guardian",
+      "name": "Parent Guardian OS",
+      "planner": "Blocked",
+      "actions": [
+        "Open a linked learner and reject an unrelated learner",
+        "Deny the same action to an unauthorized account",
+        "Recover from a failed read and compare the resulting data after reload"
+      ],
+      "passCondition": "Parent Guardian OS renders role-specific navigation, data, actions, permissions, and recovery at /family-os. Parent Guardian OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision.",
+      "source": "Role destination · /family-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        64
+      ],
+      "waiting": [
+        64
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Parent Guardian OS renders role-specific navigation, data, actions, permissions, and recovery at /family-os.",
+          "Parent Guardian OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 80,
+      "id": "048-os-teacher-educator",
+      "name": "Teacher Educator OS",
+      "planner": "Blocked",
+      "actions": [
+        "Record an authorized classroom support action",
+        "Deny the same action to an unauthorized account",
+        "Recover from a failed read and compare the resulting data after reload"
+      ],
+      "passCondition": "Teacher Educator OS renders role-specific navigation, data, actions, permissions, and recovery at /educator-os. Teacher Educator OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision.",
+      "source": "Role destination · /educator-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        65
+      ],
+      "waiting": [
+        65
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Teacher Educator OS renders role-specific navigation, data, actions, permissions, and recovery at /educator-os.",
+          "Teacher Educator OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 81,
+      "id": "048-os-high-school-counselor",
+      "name": "High School Counselor OS",
+      "planner": "Blocked",
+      "actions": [
+        "Review an assigned learner’s academic plan",
+        "Deny the same action to an unauthorized account",
+        "Recover from a failed read and compare the resulting data after reload"
+      ],
+      "passCondition": "High School Counselor OS renders role-specific navigation, data, actions, permissions, and recovery at /counselor-os. High School Counselor OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision.",
+      "source": "Role destination · /counselor-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        66
+      ],
+      "waiting": [
+        66
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "High School Counselor OS renders role-specific navigation, data, actions, permissions, and recovery at /counselor-os.",
+          "High School Counselor OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 82,
+      "id": "048-os-mentor",
+      "name": "Mentor OS",
+      "planner": "Blocked",
+      "actions": [
+        "Accept a permitted mentoring invitation and end it",
+        "Deny the same action to an unauthorized account",
+        "Recover from a failed read and compare the resulting data after reload"
+      ],
+      "passCondition": "Mentor OS renders role-specific navigation, data, actions, permissions, and recovery at /mentor-os. Mentor OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision.",
+      "source": "Role destination · /mentor-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        67
+      ],
+      "waiting": [
+        67
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Mentor OS renders role-specific navigation, data, actions, permissions, and recovery at /mentor-os.",
+          "Mentor OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 83,
+      "id": "048-os-high-school-coach",
+      "name": "High School Coach OS",
+      "planner": "Blocked",
+      "actions": [
+        "Review an authorized roster and update a permitted athlete action",
+        "Deny the same action to an unauthorized account",
+        "Recover from a failed read and compare the resulting data after reload"
+      ],
+      "passCondition": "High School Coach OS renders role-specific navigation, data, actions, permissions, and recovery at /coach-os. High School Coach OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision.",
+      "source": "Role destination · /coach-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        68
+      ],
+      "waiting": [
+        68
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "High School Coach OS renders role-specific navigation, data, actions, permissions, and recovery at /coach-os.",
+          "High School Coach OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 84,
+      "id": "048-os-college-coach-recruiter",
+      "name": "College Coach Recruiter OS",
+      "planner": "Blocked",
+      "actions": [
+        "Review a consented prospect and deny access after withdrawal",
+        "Deny the same action to an unauthorized account",
+        "Recover from a failed read and compare the resulting data after reload"
+      ],
+      "passCondition": "College Coach Recruiter OS renders role-specific navigation, data, actions, permissions, and recovery at /recruiting-os. College Coach Recruiter OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision.",
+      "source": "Role destination · /recruiting-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        69
+      ],
+      "waiting": [
+        69
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "College Coach Recruiter OS renders role-specific navigation, data, actions, permissions, and recovery at /recruiting-os.",
+          "College Coach Recruiter OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 85,
+      "id": "048-os-college-admissions",
+      "name": "College Admissions OS",
+      "planner": "Blocked",
+      "actions": [
+        "Review only the submitted admissions material shared with this institution",
+        "Deny the same action to an unauthorized account",
+        "Recover from a failed read and compare the resulting data after reload"
+      ],
+      "passCondition": "College Admissions OS renders role-specific navigation, data, actions, permissions, and recovery at /admissions-os. College Admissions OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision.",
+      "source": "Role destination · /admissions-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        70
+      ],
+      "waiting": [
+        70
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "College Admissions OS renders role-specific navigation, data, actions, permissions, and recovery at /admissions-os.",
+          "College Admissions OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 86,
+      "id": "048-os-brand-partner",
+      "name": "Brand Partner OS",
+      "planner": "Blocked",
+      "actions": [
+        "Manage an organization opportunity without accessing private learner answers",
+        "Deny the same action to an unauthorized account",
+        "Recover from a failed read and compare the resulting data after reload"
+      ],
+      "passCondition": "Brand Partner OS renders role-specific navigation, data, actions, permissions, and recovery at /brand-partner-os. Brand Partner OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision.",
+      "source": "Role destination · /brand-partner-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        71
+      ],
+      "waiting": [
+        71
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Brand Partner OS renders role-specific navigation, data, actions, permissions, and recovery at /brand-partner-os.",
+          "Brand Partner OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 87,
+      "id": "048-os-employer",
+      "name": "Employer OS",
+      "planner": "Blocked",
+      "actions": [
+        "Review permitted applicants for the employer’s own opportunity",
+        "Deny the same action to an unauthorized account",
+        "Recover from a failed read and compare the resulting data after reload"
+      ],
+      "passCondition": "Employer OS renders role-specific navigation, data, actions, permissions, and recovery at /employer-os. Employer OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision.",
+      "source": "Role destination · /employer-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        72
+      ],
+      "waiting": [
+        72
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Employer OS renders role-specific navigation, data, actions, permissions, and recovery at /employer-os.",
+          "Employer OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 88,
+      "id": "048-os-athletes-abroad",
+      "name": "Athletes Abroad Hub",
+      "planner": "Blocked",
+      "actions": [
+        "Open the correct international athlete resources and restore saved preferences",
+        "Deny the same action to an unauthorized account",
+        "Recover from a failed read and compare the resulting data after reload"
+      ],
+      "passCondition": "Athletes Abroad Hub renders role-specific navigation, data, actions, permissions, and recovery at /athlete-abroad-os. Athletes Abroad Hub passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision.",
+      "source": "Role destination · /athlete-abroad-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        74
+      ],
+      "waiting": [
+        74
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [
+        "Go Abroad",
+        "Living Abroad",
+        "Life After Sport",
+        "Global Athlete Profile",
+        "Career History",
+        "Country Channels",
+        "Sport Channels",
+        "Global Locker Room",
+        "Summit Integration",
+        "Summit Meetings",
+        "Meetups",
+        "Housing Resources",
+        "Healthcare Resources",
+        "Tax Resources",
+        "Contract Resources",
+        "Alumni Network"
+      ],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Athletes Abroad Hub renders role-specific navigation, data, actions, permissions, and recovery at /athlete-abroad-os.",
+          "Athletes Abroad Hub passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 89,
+      "id": "048-os-transition-aged-youth",
+      "name": "Transition-Aged Youth OS",
+      "planner": "Blocked",
+      "actions": [
+        "Save a transition goal and reconnect to an authorized resource",
+        "Deny the same action to an unauthorized account",
+        "Recover from a failed read and compare the resulting data after reload"
+      ],
+      "passCondition": "Transition-Aged Youth OS renders role-specific navigation, data, actions, permissions, and recovery at /transition-youth-os. Transition-Aged Youth OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision.",
+      "source": "Role destination · /transition-youth-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        73
+      ],
+      "waiting": [
+        73
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Transition-Aged Youth OS renders role-specific navigation, data, actions, permissions, and recovery at /transition-youth-os.",
+          "Transition-Aged Youth OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 90,
+      "id": "048-os-district-school-admin",
+      "name": "District / School Administrator OS",
+      "planner": "Blocked",
+      "actions": [
+        "Review district-scoped information and deny another district",
+        "Deny the same action to an unauthorized account",
+        "Recover from a failed read and compare the resulting data after reload"
+      ],
+      "passCondition": "District / School Administrator OS renders role-specific navigation, data, actions, permissions, and recovery at /district-os. District / School Administrator OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision.",
+      "source": "Role destination · /district-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        75
+      ],
+      "waiting": [
+        75
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "District / School Administrator OS renders role-specific navigation, data, actions, permissions, and recovery at /district-os.",
+          "District / School Administrator OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 91,
+      "id": "048-os-community-partner",
+      "name": "Community Partner OS",
+      "planner": "Blocked",
+      "actions": [
+        "Submit verification documents and restrict referrals until approval",
+        "Deny the same action to an unauthorized account",
+        "Recover from a failed read and compare the resulting data after reload"
+      ],
+      "passCondition": "Community Partner OS renders role-specific navigation, data, actions, permissions, and recovery at /community-partner-os. Community Partner OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision.",
+      "source": "Role destination · /community-partner-os",
+      "evidence": "Route is mapped and design-bound. This alone cannot establish the role’s permissions.",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        76
+      ],
+      "waiting": [
+        76
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        92
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "Community Partner OS renders role-specific navigation, data, actions, permissions, and recovery at /community-partner-os.",
+          "Community Partner OS passes durable-data, negative-authority, accessibility, security, desktop, and mobile acceptance on one exact revision."
+        ]
+      }
+    },
+    {
+      "n": 92,
+      "id": "048-product-journeys",
+      "name": "Product acceptance",
+      "planner": "Blocked",
+      "actions": [
+        "Reconcile all phase, requirement and role findings",
+        "Run seven connected journeys on a single candidate",
+        "Attach independent approval for the candidate digest"
+      ],
+      "passCondition": "The exact-revision canon graph contains no required missing, partial, stale, or unbound node.",
+      "source": "",
+      "evidence": "",
+      "prerequisites": [
+        44,
+        45,
+        46,
+        61,
+        1,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        3,
+        5,
+        6,
+        10,
+        11,
+        8,
+        2,
+        4,
+        7,
+        9,
+        18,
+        19,
+        20,
+        16,
+        21,
+        23,
+        22,
+        12,
+        13,
+        24,
+        25,
+        39,
+        14,
+        40,
+        15,
+        41,
+        26,
+        28,
+        29,
+        27,
+        30,
+        35,
+        37,
+        36,
+        38,
+        17,
+        31,
+        32,
+        33,
+        34,
+        62,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        77,
+        78,
+        79,
+        80,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        42,
+        88,
+        89,
+        90,
+        91,
+        43
+      ],
+      "waiting": [
+        1,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        3,
+        5,
+        6,
+        10,
+        11,
+        8,
+        2,
+        4,
+        7,
+        9,
+        18,
+        19,
+        20,
+        16,
+        21,
+        23,
+        22,
+        12,
+        13,
+        24,
+        25,
+        39,
+        14,
+        40,
+        15,
+        41,
+        26,
+        28,
+        29,
+        27,
+        30,
+        35,
+        37,
+        36,
+        38,
+        17,
+        31,
+        32,
+        33,
+        34,
+        62,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        77,
+        78,
+        79,
+        80,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        42,
+        88,
+        89,
+        90,
+        91,
+        43
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        93,
+        94
+      ],
+      "liveLinks": [],
+      "reference": [
+        "SCHOLAR-ONBOARDING-TO-DASHBOARD",
+        "TRANSCRIPT-TO-ACADEMIC-READINESS",
+        "READINESS-TO-OPPORTUNITY",
+        "OPPORTUNITY-TO-APPLICATION",
+        "APPLICATION-TO-AUTHORIZED-SUPPORT",
+        "AUTHORIZED-SUPPORT-MESSAGING",
+        "EVENT-TO-ACKNOWLEDGED-NOTIFICATION"
+      ],
+      "policy": {
+        "kind": "FUNCTIONAL_APPLICATION",
+        "requiredDimensions": [
+          "ROUTE",
+          "USER_INTERFACE",
+          "DURABLE_DATA",
+          "AUTHORITY",
+          "PBOS_INTEGRATION",
+          "ACCEPTANCE_TEST",
+          "ACCESSIBILITY",
+          "SECURITY",
+          "INDEPENDENT_VALIDATION"
+        ],
+        "acceptanceCriteria": [
+          "The exact-revision canon graph contains no required missing, partial, stale, or unbound node."
+        ]
+      }
+    },
+    {
+      "n": 93,
+      "id": "048-web-staging",
+      "name": "Web staging",
+      "planner": "Blocked",
+      "actions": [
+        "Deploy a pinned candidate to approved staging",
+        "Check migration and configuration parity without exposing secrets",
+        "Prove rollback and capture the same revision in acceptance evidence"
+      ],
+      "passCondition": "Proposed proof · attach the results of every action to the same candidate and reconcile them with the platform executor before approval.",
+      "source": "",
+      "evidence": "",
+      "prerequisites": [
+        92
+      ],
+      "waiting": [
+        92
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        97
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {}
+    },
+    {
+      "n": 94,
+      "id": "049-mobile-foundation",
+      "name": "Mobile foundation",
+      "planner": "Blocked",
+      "actions": [
+        "Bind native builds to the accepted product revision",
+        "Check navigation, authentication and session storage",
+        "Produce reproducible platform builds"
+      ],
+      "passCondition": "Proposed proof · attach the results of every action to the same candidate and reconcile them with the platform executor before approval.",
+      "source": "",
+      "evidence": "",
+      "prerequisites": [
+        92
+      ],
+      "waiting": [
+        92
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        95
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {}
+    },
+    {
+      "n": 95,
+      "id": "049-mobile-journeys",
+      "name": "Mobile journeys",
+      "planner": "Blocked",
+      "actions": [
+        "Run the connected journeys on supported mobile platforms",
+        "Exercise accessibility, offline recovery and permissions",
+        "Compare saved results with the web account"
+      ],
+      "passCondition": "Proposed proof · attach the results of every action to the same candidate and reconcile them with the platform executor before approval.",
+      "source": "",
+      "evidence": "",
+      "prerequisites": [
+        94
+      ],
+      "waiting": [
+        94
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        96
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {}
+    },
+    {
+      "n": 96,
+      "id": "049-store-readiness",
+      "name": "Store readiness",
+      "planner": "Blocked",
+      "actions": [
+        "Verify identifiers, signing and required release assets",
+        "Confirm privacy disclosures and store metadata",
+        "Check login, onboarding, dashboard, messaging, documents and notification screenshots"
+      ],
+      "passCondition": "Proposed proof · attach the results of every action to the same candidate and reconcile them with the platform executor before approval.",
+      "source": "",
+      "evidence": "",
+      "prerequisites": [
+        95
+      ],
+      "waiting": [
+        95
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        97
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {}
+    },
+    {
+      "n": 97,
+      "id": "049-certification",
+      "name": "Mobile certification",
+      "planner": "Blocked",
+      "actions": [
+        "Match web staging and native evidence to approved builds",
+        "Resolve outstanding device and policy failures",
+        "Obtain independent certification before publishing"
+      ],
+      "passCondition": "Proposed proof · attach the results of every action to the same candidate and reconcile them with the platform executor before approval.",
+      "source": "",
+      "evidence": "",
+      "prerequisites": [
+        96,
+        93
+      ],
+      "waiting": [
+        96,
+        93
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        98
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {}
+    },
+    {
+      "n": 98,
+      "id": "050-platform-evidence",
+      "name": "Platform evidence",
+      "planner": "Blocked",
+      "actions": [
+        "Identify Playbook and Bulletproof candidate revisions",
+        "Collect each system’s release and test evidence",
+        "Store a reproducible report bound to both revisions"
+      ],
+      "passCondition": "Proposed proof · attach the results of every action to the same candidate and reconcile them with the platform executor before approval.",
+      "source": "",
+      "evidence": "",
+      "prerequisites": [
+        97
+      ],
+      "waiting": [
+        97
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        99
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {}
+    },
+    {
+      "n": 99,
+      "id": "050-isolation",
+      "name": "System isolation",
+      "planner": "Blocked",
+      "actions": [
+        "Check both revisions still match the report",
+        "Verify account, data, secret and deployment boundaries",
+        "Test denied cross-system access and independent recovery"
+      ],
+      "passCondition": "Proposed proof · attach the results of every action to the same candidate and reconcile them with the platform executor before approval.",
+      "source": "",
+      "evidence": "",
+      "prerequisites": [
+        98
+      ],
+      "waiting": [
+        98
+      ],
+      "recommendedOrder": [],
+      "dependents": [
+        100
+      ],
+      "liveLinks": [],
+      "reference": [],
+      "policy": {}
+    },
+    {
+      "n": 100,
+      "id": "050-certification",
+      "name": "Ecosystem certification",
+      "planner": "Blocked",
+      "actions": [
+        "Recheck candidate digests and isolation results",
+        "Resolve outstanding findings and record independent acceptance"
+      ],
+      "passCondition": "Proposed proof · attach the results of every action to the same candidate and reconcile them with the platform executor before approval.",
+      "source": "",
+      "evidence": "",
+      "prerequisites": [
+        99
+      ],
+      "waiting": [
+        99
+      ],
+      "recommendedOrder": [],
+      "dependents": [],
+      "liveLinks": [],
+      "reference": [
+        "Desktop validation",
+        "Tablet validation",
+        "Mobile validation",
+        "Accessibility validation",
+        "Performance validation",
+        "Security and RLS validation",
+        "Production database validation",
+        "Storage and backup validation",
+        "Email and notification validation",
+        "Monitoring and error logging",
+        "Soft launch",
+        "Beta feedback resolved",
+        "Final production build",
+        "Public launch 🚀"
+      ],
+      "policy": {}
+    }
+  ]
+}

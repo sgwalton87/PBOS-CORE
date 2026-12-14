@@ -10,6 +10,8 @@
 | [58 architecture and product requirements](https://github.com/sgwalton87/playbook-platform/blob/c6e88915/docs/INTELLIGENCE/PLAYBOOK_TRACEABILITY_MATRIX.md) | The matrix labels 18 existing, 24 partial, 16 missing | Recorded classifications still need reconciliation after recent releases. |
 | [15 product phases](https://github.com/sgwalton87/playbook-platform/blob/c6e88915/docs/MASTER_CHECKLIST.md) | The engineering checklist defines completion across interface, storage, permissions, recovery and other checks. | Use for the whole product. Do not add phases, missions and requirements together. |
 
+[Open the completion criteria for all 100 entries](completion/README.md) · [Sign-in checklist](completion/identity.md)
+
 ## Release decisions
 
 The [October 21 baseline](https://github.com/sgwalton87/playbook-platform/blob/c6e88915/pbos/readiness/PLAYBOOK_CURRENT_STATE.json) listed 16 blockers. This is a reconciliation against the [recent release record](mission-plan/first-nine.md), not a fresh certification of all 16. “Unverified” means this review found insufficient proof to close the item.
