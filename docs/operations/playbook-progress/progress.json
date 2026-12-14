@@ -1,12 +1,12 @@
 {
-  "at": "2026-12-14T08:02:24.299Z",
+  "at": "2026-12-14T08:11:55.833Z",
   "main": "041ade36b28729f38c1421e3e2caf2a8e949a83e",
   "features": [
     {
       "number": 355,
       "name": "Scholar Record corrections and claim history (Codex)",
       "status": "In progress",
-      "reason": "Independent review pending · checks incomplete · draft",
+      "reason": "Independent review pending · applicable checks passed · draft",
       "commit": "8e8a5c180eee4fb39a31eb7639be5ad9295c69dc",
       "url": "https://github.com/sgwalton87/playbook-platform/pull/355/files",
       "missionId": "048-requirement-arch-05",

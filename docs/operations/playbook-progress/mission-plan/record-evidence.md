@@ -22,3 +22,7 @@ CHROMIUM_PATH=/usr/bin/chromium node scripts/genesis-local/record-check.mjs ../p
 ```
 
 In the Playbook checkout run `npm test -- record-summary` to exercise the seven component, adapter, API and database tests.
+
+## GitHub evidence for 8e8a5c1
+
+Six checks passed. [CI and dependency audit](https://github.com/sgwalton87/playbook-platform/actions/runs/49240066481), [public browser QA](https://github.com/sgwalton87/playbook-platform/actions/runs/49240066493), [database replay](https://github.com/sgwalton87/playbook-platform/actions/runs/49240066478), [marketplace boundary](https://github.com/sgwalton87/playbook-platform/actions/runs/49240066459) and [isolated profile recovery](https://github.com/sgwalton87/playbook-platform/actions/runs/49240066515) succeeded. The last job passed onboarding persistence and mobile and tablet journeys for 15 roles. Trusted localhost Scholar QA and archive were skipped. Independent review is pending.
