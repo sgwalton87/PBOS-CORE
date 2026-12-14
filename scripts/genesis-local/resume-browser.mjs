@@ -41,6 +41,33 @@ try{
     const file=page.waitForEvent("download");
     await download.click();
     assert.equal(readFileSync(await (await file).path(),"utf8"),await draft.textContent());
+    if(id==="edit-res-06"){
+      const messages=()=>region.getByRole("status").allTextContents();
+      const before=await messages();
+      await region.getByLabel("Headline").fill("Class of 2030");
+      await region.getByLabel("Leadership details").fill("Led 12 volunteers");
+      assert.deepEqual(await messages(),before,"Exclude hidden text and header");
+      await include.check();
+      const after=await messages();
+      const changed=after.filter(t=>!before.includes(t));
+      assert(changed.some(t=>/source|verif|evidence|accur|check|support/i.test(t)),JSON.stringify(changed));
+      await region.getByLabel("Leadership details").fill("Led volunteers");
+      const plain=await messages();
+      assert.equal(after.filter(t=>!plain.includes(t)).length,1,"Numeric content must change a single warning");
+      await region.getByLabel("Leadership details").fill("Led 12 volunteers");
+      assert.deepEqual(await messages(),after);
+      const saved=page.waitForEvent("download");
+      await download.click();
+      const contents=readFileSync(await (await saved).path(),"utf8");
+      assert.equal(contents,await draft.textContent());
+      assert.match(contents,/Led 12 volunteers/);
+      for(const text of after.filter(t=>!plain.includes(t)))assert(!contents.includes(text));
+      await region.screenshot({path:join(dir,"review-"+width+".png")});
+      await include.uncheck();
+      assert.deepEqual(await messages(),before);
+      await region.getByLabel("Headline").fill("");
+      await region.getByLabel("Leadership details").fill("Team captain");
+    }
     await include.check();
     assert.match(await draft.textContent(),/Team captain/);
     assert(await region.evaluate(el=>el.scrollWidth<=el.clientWidth+1));

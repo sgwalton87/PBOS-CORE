@@ -169,3 +169,24 @@ node --test scripts/genesis-local/*.test.mjs
 Publishing a new plan requires reconciling any change in the eligible ID set. The operator-run queue compiles the canonical planner against its current base and ranks recognized requirement tasks in plan order. The additional sequenceAfter fields apply to the full engineering deliverable. They do not prevent a small independent UI change. Collection and availability discovery are separate. Existing duplicate and file ownership checks still apply. The scheduled workflow remains disabled and has no new dependency on the local planner.
 
 Registered requirement work currently covers parts of ARCH-08, RES-04, CAR-04 and CAR-05. A registered capability still needs a matching source file and an unclaimed change. CAR-05 checks for the merged comparison UI, then asks the local model for an evidence predicate and two messages. The worker validates the expression and wording and inserts them at two known locations. This does not verify a credential, grant permission, or complete CAR-05. No unsupported mission is executed from prose.
+
+### Model-written edits to local draft editors
+
+This operator-run path asks the pinned local model to choose a mission and write a complete JSX paragraph. Discovery uses the canonical planner, matrix headings, actual text-export components and open PR paths. It excludes prior branches before proposing work. A matching domain is only a candidate. A human still checks whether the proposed behavior makes sense. Scheduled workers are unchanged.
+
+Run with absolute paths for PLAYBOOK (a disposable Playbook checkout at current public main), WEIGHTS and OUT (a new private directory outside that checkout). Use the installed dependencies in both repositories. Start in scripts/genesis-local.
+
+```sh
+node free-edit.mjs "$PLAYBOOK" "$OUT"
+env -i HOME="$OUT" PATH="$PATH" node propose.mjs "$OUT" "$WEIGHTS" free-edit
+node inspect-edit.mjs "$PLAYBOOK" "$OUT"
+```
+
+If inspection or behavior fails, keep the failed attempt. To reuse its selection, run `node retry-edit.mjs "$OUT" "$NEXT" "$FEEDBACK"` and repeat proposal and inspection using NEXT as OUT. Add `--keep-anchor` only if the insertion location was correct. Up to three guided corrections are supported. Inference receives no GitHub credentials. It has no shell or remote model tools. Static inspection only stages a file outside the repository. Check the complete candidate diff before using its SHA-256.
+
+```sh
+node check-edit.mjs "$PLAYBOOK" "$OUT" "$DIGEST"
+node draft-edit.mjs "$PLAYBOOK" "$OUT" "$DIGEST" --open-draft
+```
+
+The validator requires a registered browser suite. RES-06 is currently the only registered suite for this new path. A separate suite must cover new behavior before publication. Validation temporarily uses the inspected candidate, restores original source, and checks browser behavior, lint, tests and production build. The publisher rechecks eligibility, open claims, main, preview exclusions and the digest. It builds an isolated Git index containing one modified tracked file and requests a draft PR. Keep receipts private until checked. Never use an untrusted receipt directory. No merge, production credentials, hosted model or release is part of this path.

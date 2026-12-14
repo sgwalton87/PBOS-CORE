@@ -34,6 +34,7 @@ async function ask(stage,prompt,properties,maxTokens,seed) {
   return result;
 }
 async function propose(){
+  if(retry==="free-edit")return (await import("./write-edit.mjs")).write(ask,inbox,inbox.retry);
   if(retry==="collection"){
     const mission=(await import("./missions.mjs")).missions.get(inbox.task.kind);
     if(mission)return mission.propose(ask,inbox);

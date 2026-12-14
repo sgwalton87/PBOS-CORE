@@ -1,0 +1,52 @@
+// Publish an inspected, validated single-file change as a draft only.
+import {execFileSync} from "node:child_process";
+import {createHash} from "node:crypto";
+import {readFileSync,writeFileSync,existsSync} from "node:fs";
+import {resolve,join} from "node:path";
+import assert from "node:assert/strict";
+import {inventory} from "./free-edit.mjs";
+import {apply} from "./inspect-edit.mjs";
+const [app,directory,digest,flag]=process.argv.slice(2);
+assert(flag==="--open-draft"&&!process.env.CI&&!process.env.GITHUB_ACTIONS);
+const root=resolve(app),out=resolve(directory);
+const run=(cmd,args,extra={})=>execFileSync(cmd,args,{cwd:root,encoding:"utf8",timeout:120000,...extra}).trim();
+const git=(...args)=>run("git",args);
+const repo="sgwalton87/playbook-platform";
+assert.equal(git("remote","get-url","origin"),"https://github.com/"+repo+".git");
+assert.equal(run("gh",["api","repos/"+repo,"--jq",".visibility"]),"public");
+const read=file=>JSON.parse(readFileSync(join(out,file+".json")));
+const report=read("checks"),before=read("inbox"),fresh=inventory(root);
+assert.deepEqual(report.passed,["browser","lint","test","build"]);
+assert.equal(fresh.revision,report.revision);
+assert.equal(fresh.revision,before.revision);
+assert.equal(fresh.revision,git("rev-parse","HEAD"));
+assert.equal(JSON.parse(git("show","HEAD:vercel.json")).git.deploymentEnabled["agent/pbos-queue-*"],false);
+const choice=before.options.find(t=>t.key===read("selection").result.key);
+const task=fresh.options.find(t=>t.code===choice.code&&t.path===choice.path);
+assert(task&&task.source===choice.source&&task.path===report.path&&task.code===report.code,"Replan after changed selection or claim");
+const candidate=readFileSync(join(out,"candidate.tsx"),"utf8");
+assert.equal(candidate,apply(readFileSync(join(root,task.path),"utf8"),task,read("feature").result));
+assert.equal(report.sha256,digest);
+assert.equal(createHash("sha256").update(candidate).digest("hex"),digest);
+const ref="refs/heads/"+task.name;
+assert.equal(git("ls-remote","origin",ref),"");
+const index=join(out,"publish-index");
+assert(!existsSync(index));
+const idx=(...args)=>run("git",args,{env:{...process.env,GIT_INDEX_FILE:index}});
+idx("read-tree",fresh.revision);
+const blob=run("git",["hash-object","-w","--stdin"],{input:candidate});
+assert(git("ls-tree","HEAD","--",task.path).startsWith("100644 blob "));
+idx("update-index","--cacheinfo","100644",blob,task.path);
+assert.equal(idx("diff","--cached","--name-only",fresh.revision),task.path);
+idx("diff","--cached","--check",fresh.revision);
+const title=task.code+" · Add a draft review reminder before text export";
+const commit=git("commit-tree",idx("write-tree"),"-p",fresh.revision,"-m","feat: "+title);
+assert.equal(run("gh",["api","repos/"+repo+"/commits/main","--jq",".sha"]),fresh.revision);
+git("push","--force-with-lease="+ref+":","origin",commit+":"+ref);
+const body=["Operator-started PBOS draft for part of "+task.code+". Base "+fresh.revision+".",
+  "PBOS selected the requirement and wrote the JSX after guided retries. An operator inspected the candidate and supplied the behavior checks. This does not complete the mission.",
+  "Local browser checks, lint, unit tests and build passed. Independent review required. No production release or signed-in certification.",
+  task.path+" · SHA-256 "+digest].join("\n\n");
+const url=run("gh",["pr","create","--repo",repo,"--draft","--base","main","--head",task.name,"--title","[PBOS] "+title,"--body",body]);
+writeFileSync(join(out,"receipt.json"),JSON.stringify({...report,commit,url},null,2)+"\n",{flag:"wx"});
+console.log(commit,url);

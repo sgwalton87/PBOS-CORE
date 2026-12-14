@@ -4,6 +4,7 @@ import {pathToFileURL} from "node:url";
 import {missions} from "./missions.mjs";
 const repo="sgwalton87/playbook-platform";
 const specs=new Map([
+  ["edit-res-06",["components/opportunity-toolkit/OpportunityToolkitDashboard.tsx","The résumé editor should prompt for a number check only when an included section contains digits. Keep the exported text unchanged. This reminder cannot verify a claim."]],
   ["career-aspiration",["app/journey/page.tsx",missions.get("aspiration").scope]],
   ["albums",["app/albums/page.tsx","Search already-loaded albums by title, category or description. Clearing must restore the full list without changing album permissions."]],
   ["recruiting",["app/recruiting/page.tsx","Filter loaded recruiting targets by school, program, division or coach. Clearing must restore the original ranking."]],

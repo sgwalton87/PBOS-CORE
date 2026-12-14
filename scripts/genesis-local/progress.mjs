@@ -20,10 +20,11 @@ const releases=[
   [341,"Mentorship open seats","mentorship",["Only show circles with available seats","hasAvailability"]],
   [342,"Events with spare capacity","events",["Only show events with spare capacity","hasAvailability"]]
 ];
-const labels={"career-aspiration":"Career aspiration and evidence labels","albums":"Photo album search","recruiting":"Recruiting target search","choice-network-intelligence":"Network recommendation choices","choice-role-intelligence":"Role recommendation choices","resume-draft":"Résumé editor and text download","career-comparison":"Career comparison and goal history"};
+const labels={"edit-res-06":"Résumé number reminder","career-aspiration":"Career aspiration and evidence labels","albums":"Photo album search","recruiting":"Recruiting target search","choice-network-intelligence":"Network recommendation choices","choice-role-intelligence":"Role recommendation choices","resume-draft":"Résumé editor and text download","career-comparison":"Career comparison and goal history"};
 const run=(bin,args)=>execFileSync(bin,args,{encoding:"utf8",timeout:65000,maxBuffer:16777216}).trim();
 const get=url=>execFileSync("curl",["--max-time","15","--retry","1","--fail","-sS",url],{maxBuffer:16777216});
 const pendingReleases=new Map([
+  ["edit-res-06",["opportunity-toolkit",["Please verify numbers in your draft.","This is a draft.","resume-draft.txt"]]],
   ["career-aspiration",["journey",["No verified skill claimed.","data-career-evidence"]]],
   ["albums",["albums",["Search Albums","Search by title, category, or description"]]],
   ["recruiting",["recruiting",["Search Targets","School, Program, Division, Coach"]]],
