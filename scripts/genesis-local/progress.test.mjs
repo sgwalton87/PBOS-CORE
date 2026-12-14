@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {feature,published} from "./progress.mjs";
+import {feature,published,firstNine} from "./progress.mjs";
 const pr={number:346,headRefName:"agent/pbos-queue-albums",headRefOid:"a".repeat(40),isDraft:true,state:"OPEN",files:[{path:"app/albums/page.tsx"}],statusCheckRollup:[],latestReviews:[],reviews:[]};
 const assets=url=>Buffer.from(url.endsWith(".js")?"Search Albums Search by title, category, or description":'<div data-dpl-id="dpl_example"><script src="/_next/static/chunks/app/albums/page.js"></script>');
 test("approval alone cannot change a draft to live",()=>{
@@ -44,4 +44,13 @@ test("a matching reviewed commit cannot carry over if the deployment changes",()
   const row=feature({...pr,number:369,state:"MERGED",isDraft:false,
     headRefName:"agent/pbos-queue-proposal-controls",headRefOid:"b2ccf52eb914a76e6093d3df4e1199038a711361"},assets);
   assert.equal(row.status,"In progress");
+});
+test("a shared release contributes to multiple missions without multiplying releases",()=>{
+  const source=Array.from({length:9},(_,i)=>"| 🟡 "+(i+1)+" · Work | [#372](https://example.org) #373 | Checked | Pending |").join("\n");
+  const rows=firstNine(source,[{number:372,status:"Live"},{number:373,status:"In progress"}]);
+  assert.equal(rows.length,9);
+  assert.equal(rows[6].id,"CSR-05");
+  assert.equal(new Set(rows.flatMap(row=>row.live)).size,1);
+  assert.ok(rows.every(row=>row.status==="In progress"&&row.live[0]===372));
+  assert.throws(()=>firstNine(source.split("\n")[0],[]));
 });

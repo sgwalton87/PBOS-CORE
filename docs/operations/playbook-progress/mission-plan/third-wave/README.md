@@ -2,7 +2,7 @@
 
 [Mission checklist](../first-nine.md) · [GitHub approvals, checks and file hashes](merged.json)
 
-All five merge commits are ancestors of [main at 33adadad](https://github.com/sgwalton87/playbook-platform/commit/33adadad529138a69ec7b349cef4eaab33818a55). Its Git tree matches the combined local checkout. The diff covers 46 files. The proposed production scope contains 30 application files and two migrations. No production deployment or migration was performed.
+All five merge commits are ancestors of [main at 33adadad](https://github.com/sgwalton87/playbook-platform/commit/33adadad529138a69ec7b349cef4eaab33818a55). Its Git tree matches the combined local checkout. The diff covers 46 files. The deployed production scope contains 30 application files and two migrations. Both migrations and the isolated production deployment are now [verified](live.json).
 
 | PR | PlaybookNoReply | Merge | Passed checks |
 |---|---|---|---|

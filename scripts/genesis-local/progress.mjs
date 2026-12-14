@@ -46,7 +46,7 @@ const pendingReleases=new Map([
   ["career-aspiration",["journey",["No verified skill claimed.","data-career-evidence"]]],
   ["albums",["albums",["Search Albums","Search by title, category, or description"]]],
   ["recruiting",["recruiting",["Search Targets","School, Program, Division, Coach"]]],
-  ["choice-network-intelligence",["network-intelligence",["Choice for ","Press again to undo.","Demo data."]]],
+  ["choice-network-intelligence",["network-intelligence",["Choice for ","Press again to undo.","Refresh network"]]],
   ["choice-role-intelligence",["role-intelligence",["Choice for ","Press again to undo."]]],
   ["resume-draft",["opportunity-toolkit",["Download text draft","resume-draft.txt"]]],
   ["career-comparison",["journey",["Compare career paths","career-goal.txt"]]]
@@ -79,7 +79,7 @@ const releaseNine = new Map([
   [359,["f101d82dd7bf0530f26a8963ac4bfe02277611a9","reset-password",["error_code","invalid or has expired"],"8d45e9e11785d996dc055c76fdda00fdce3e448584e6b16cb365fbc2fbeff06c"]],
   [358,["b34d25056a9eb1a0cdbbd0773fc3a16a96972e37","record",["My saved achievements","playbook-achievements.json"],"f09f2b537c4396399b288c81a92a2fa09707b45287d96af0b9af3b013b1f42a8"]]
 ]);
-const wave=JSON.parse(readFileSync(join(here,"../../docs/operations/playbook-progress/mission-plan/second-wave/live.json"),"utf8"));
+const wave=JSON.parse(readFileSync(join(here,"../../docs/operations/playbook-progress/mission-plan/third-wave/live.json"),"utf8"));
 function confirmedWave(pr,id,read) {
   const entry=wave.changes[pr.number];
   if(!entry || pr.state!=="MERGED" || entry.commit!==pr.headRefOid) return;
@@ -140,12 +140,24 @@ export function feature(pr,read=get){
     [approved?"PlaybookNoReply approved":"Independent review pending",green?"applicable checks passed":"checks incomplete",pr.isDraft?"draft":"open"].join(" · ");
   return {number:pr.number,name:labels[id]??("Queue change #"+pr.number),status:blocked?"Blocked":"In progress",reason,commit:pr.headRefOid,url:github+"/pull/"+pr.number+"/files"};
 }
+export function firstNine(source,features){
+  const rows=source.split("\n").filter(line=>/^\| [🔴🟡🟢] /u.test(line)).slice(0,9);
+  if(!rows.length)return [];
+  if(rows.length!==9)throw Error("Expected nine mission evidence rows");
+  return rows.map((line,i)=>{
+    const [title,work,proof,gap]=line.split("|").slice(1,5).map(x=>x.trim().replace(/\[([^\]]+)\]\([^)]+\)/g,"$1"));
+    const refs=[...new Set([...work.matchAll(/#(\d+)/g)].map(m=>Number(m[1])))];
+    const live=refs.filter(n=>features.some(f=>f.number===n&&f.status==="Live"));
+    const status=title.startsWith("🔴")?"Blocked":title.startsWith("🟢")&&live.length===refs.length?"Complete":"In progress";
+    return {name:title.slice(3),id:["PHASE-01","ARCH-10","ARCH-02","CSR-04","ARCH-03","ARCH-05","CSR-05","ARCH-09","CSR-06"][i],status,reason:work,proof,gap,live,refs};
+  });
+}
 export function markdown(data){
   const stamp={"Complete":"🟢","Live":"🟢","Blocked":"🔴","In progress":"🟡","Eligible":"⚪"};
   const escape=s=>s.replaceAll("|"," / ").replaceAll("\n"," ");
   const counts=rows=>[...new Set(rows.map(r=>r.status))].map(key=>stamp[key]+" "+rows.filter(r=>r.status===key).length+" "+key).join(" · ");
   return ["# Playbook progress","",data.at+" · [Playbook main]("+github+"/commit/"+data.main+")","",
-    "[43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)","","## Tracked feature changes","",counts(data.features),"",
+    "[Missions 1–9 · What shipped and what remains](mission-plan/first-nine.md) · [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)","","## Tracked feature changes","",counts(data.features),"",
     "Green means code was found on the production domain. Signed-in behavior remains unverified. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.","",
     "A feature is one change. A mission can span many changes and needs separate acceptance evidence. Suggested areas group searches and filters by product area. These links do not award completion credit.","",
     "| Status | Feature | Mission and remaining work | Evidence |","|---|---|---|---|",
@@ -170,7 +182,9 @@ export function refresh(root,output,report){
     features.push({name:labels[job.id]??job.id,status:failed?"Blocked":"In progress",reason:failed?"Run stopped during "+report.failedDuring:"Local build only. No PR yet.",url:github+"/tree/"+main});
   }
   const plan=compile(missions).filter(r=>r.status==="Eligible");
-  const data={at:new Date().toISOString(),main,features,missions,plan};
+  const evidence=join(here,"../../docs/operations/playbook-progress/mission-plan/first-nine.md");
+  const nine=firstNine(readFileSync(evidence,"utf8"),features);
+  const data={at:new Date().toISOString(),main,features,missions,plan,nine};
   if(run("gh",["api","repos/"+repo+"/commits/main","--jq",".sha"])!==main)throw Error("Main changed during snapshot");
   const reviews=prs.filter(p=>p.state==="OPEN").map(summarize).join("\n\n")||"No open PBOS feature reviews in this snapshot.";
   const html=readFileSync(join(here,"progress.html"),"utf8").replace("/*SNAPSHOT*/",()=>JSON.stringify(data).replaceAll("<","\\u003c"));

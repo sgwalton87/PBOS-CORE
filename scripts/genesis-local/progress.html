@@ -23,7 +23,7 @@ p{color:#364861;max-width:82ch}
 </style>
 <header><div><b>PLAYBOOK / PBOS</b><a href="./index.html">Try features</a><h1>Launch checklist</h1><small id="stamp"></small></div></header>
 <main>
-<nav><button id="features">Feature changes</button><button id="missions">Launch missions</button><button id="plan">Delivery plan</button></nav>
+<nav><button id="nine">Missions 1–9</button><button id="features">Feature changes</button><button id="missions">Launch missions</button><button id="plan">Delivery plan</button></nav>
 <div id="filters"></div>
 <p id="note"></p><input type="search" id="q" placeholder="Find a feature, PR or mission" aria-label="Search checklist">
 <div id="total" role="status"></div><div id="rows"></div>
@@ -33,20 +33,25 @@ const data=/*SNAPSHOT*/;
 const el=id=>document.getElementById(id);
 el("stamp").textContent="Checked "+new Date(data.at).toLocaleString()+" · main "+data.main.slice(0,8);
 const tags={"Live":"g","Complete":"g","In progress":"y","Blocked":"r","Eligible":"n"};
-let tab=location.hash==="#plan"?"plan":"features",filter="All";
+let tab=location.hash==="#plan"?"plan":location.hash==="#nine"?"nine":"features",filter="All";
 function item(tag,text,cls){const t=document.createElement(tag);t.textContent=text;if(cls)t.className=cls;return t}
 function render(){
  const all=data[tab],product=tab==="features";
- for(const name of ["features","missions","plan"])el(name).setAttribute("aria-pressed",String(name===tab));
+ for(const name of ["nine","features","missions","plan"])el(name).setAttribute("aria-pressed",String(name===tab));
  el("note").textContent=product?"Live means code was verified on the production domain. Signed-in behavior remains unverified. Drafts stay yellow through approval and merge until release verification.":"The planner tracks mission dependencies separately. Eligible work has not necessarily started. One feature can advance part of a larger mission.";
  if(tab==="plan")el("note").textContent="Proposed order for eligible work. Expand a mission to see what to build and how to verify it. Scheduling and deployment require separate authorization.";
+ if(tab==="nine"){
+   const live=data.features.filter(f=>f.status==="Live");
+   const here=new Set(data.nine.flatMap(x=>x.live));
+   el("note").textContent=here.size+" of "+live.length+" live changes support these nine missions. A change can help several missions and counts once here. Each row separates what shipped, what passed and what remains.";
+ }
  el("filters").replaceChildren();
- for(const key of ["All",...(tab==="plan"?[1,2,3,4,5,6]:product?["Live","In progress","Blocked"]:["Complete","Eligible","Blocked"])]){
+ for(const key of ["All",...(tab==="plan"?[1,2,3,4,5,6]:tab==="nine"?["Complete","In progress","Blocked"]:product?["Live","In progress","Blocked"]:["Complete","Eligible","Blocked"])]){
   const count=all.filter(x=>key==="All"||(tab==="plan"?x.wave:x.status)===key).length;
   const b=item("button",(typeof key==="number"?"Wave "+key:key)+" · "+count);b.setAttribute("aria-pressed",String(filter===key));b.onclick=()=>{filter=key;render()};el("filters").append(b);
  }
  const q=el("q").value.trim().toLowerCase();
- const selected=all.filter(x=>(filter==="All"||(tab==="plan"?x.wave:x.status)===filter)&&[x.name,x.id,x.contribution,x.remaining,x.missionId,x.reason,x.code,x.implementation?.scope,x.implementation?"#"+x.implementation.pr:"",x.deliverable,x.acceptance,x.number?"#"+x.number:""].join(" ").toLowerCase().includes(q));
+ const selected=all.filter(x=>(filter==="All"||(tab==="plan"?x.wave:x.status)===filter)&&[x.name,x.id,x.proof,x.gap,x.contribution,x.remaining,x.missionId,x.reason,x.code,x.implementation?.scope,x.implementation?"#"+x.implementation.pr:"",x.deliverable,x.acceptance,x.number?"#"+x.number:""].join(" ").toLowerCase().includes(q));
  el("total").textContent=selected.length+" of "+all.length+" shown";
  el("rows").replaceChildren();
  for(const r of selected){
@@ -61,7 +66,15 @@ function render(){
     link.href="https://github.com/sgwalton87/playbook-platform/pull/"+r.implementation.pr;
     link.target="_blank";link.rel="noopener noreferrer";name.append(link);
   }
-  if(r.deliverable){
+  if(tab==="nine"){
+    name.append(item("p",r.reason));
+    for(const n of r.live){
+      const a=item("a","#"+n+" ");
+      a.href="https://github.com/sgwalton87/playbook-platform/pull/"+n;
+      name.append(a);
+    }
+    reason.append(item("strong","Verified"),item("p",r.proof),item("strong","Still needed"),item("p",r.gap));
+  }else if(r.deliverable){
     const d=item("details","");
     d.append(item("summary","Wave "+r.wave+" · Build and verify"),item("p",r.deliverable),item("strong","Acceptance check"),item("p",r.acceptance),item("strong","Suggested prerequisites"),item("p",r.sequenceAfter.join(", ")||"Independent"),item("small",r.reason));
     reason.append(d);
@@ -75,7 +88,7 @@ function render(){
   a.append(item("span",r.status,"tag "+tags[r.status]),name,reason);el("rows").append(a);
  }
 }
-for(const name of ["features","missions","plan"])el(name).onclick=()=>{tab=name;filter="All";el("q").value="";render()};
+for(const name of ["nine","features","missions","plan"])el(name).onclick=()=>{tab=name;filter="All";el("q").value="";render()};
 el("q").oninput=render;render();
 </script>
 </html>

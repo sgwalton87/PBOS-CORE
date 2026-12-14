@@ -31,6 +31,18 @@ const uuid=()=>crypto.randomUUID(),owner=uuid(),key=uuid();
  for(const x of [b,c]) await x.query('set role authenticated');
  const edit=(x,id,value)=>x.query("select public.confirm_profile_changes($1,null,$2,'role',$3,true) result",
    [owner,id,{onboarding_data:{name:value}}]);
+ const trySave=(actor,patch,consent)=>c.query("select public.confirm_profile_changes($1,null,$2,'role',$3,$4)",
+   [actor,uuid(),patch,consent]);
+ for (const consent of [false,null]) {
+   await assert.rejects(trySave(owner,{onboarding_data:{}},consent),{code:'22023'});
+ }
+ await assert.rejects(trySave(uuid(),{onboarding_data:{}},true),{code:'42501'});
+ await assert.rejects(trySave(owner,{onboarding_data:[],role:'admin'},true),{code:'22023'});
+ await assert.rejects(trySave(owner,{onboarding_data:{},role:'admin'},true),{code:'22023'});
+ assert.deepEqual((await a.query('select role,onboarding_data,editor_revision from profiles')).rows,
+   [{role:'scholar',onboarding_data:{},editor_revision:null}]);
+ assert.equal((await a.query('select count(*) from private.profile_edit_receipts')).rows[0].count,'0');
+ console.log('False and null consent, wrong owner, malformed answers and restricted field rejected. No writes.');
  await b.query('begin');
  const first=(await edit(b,key,'First')).rows[0].result;
  assert.ok(first.saved && first.revision);
@@ -44,5 +56,15 @@ const uuid=()=>crypto.randomUUID(),owner=uuid(),key=uuid();
  await assert.rejects(edit(c,key,'Other'),/Conflicting retry/);
  assert.deepEqual((await c.query('select onboarding_data from profiles')).rows,[{onboarding_data:{name:'First'}}]);
  assert.equal((await a.query('select count(*) from private.profile_edit_receipts')).rows[0].count,'1');
+ const fresh=client();
+ await fresh.connect();
+ try {
+   await fresh.query('set role authenticated');
+   assert.deepEqual((await fresh.query('select onboarding_data,editor_revision from profiles')).rows,
+     [{onboarding_data:{name:'First'},editor_revision:first.revision}]);
+   assert.deepEqual((await edit(fresh,key,'First')).rows[0].result,first);
+   assert.equal((await fresh.query('select count(*) from private.profile_edit_receipts')).rows[0].count,'1');
+   console.log('New connection confirmed original answers and revision. Replay still returned one receipt.');
+ } finally {await fresh.end();}
  console.log((await a.query('show server_version')).rows,'Competing edit blocked then rejected. Original retained. One receipt after replay. Changed retry rejected.');
 })().catch(e=>{console.error(e.message);process.exitCode=1}).finally(()=>Promise.all([a.end(),b.end(),c.end()]));
