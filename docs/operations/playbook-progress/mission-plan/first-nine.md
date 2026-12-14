@@ -15,3 +15,39 @@
 | 9 | CSR-06 · Export and deletion | Summary export and removal, link controls and deletion safeguards. | Complete portability and retention coverage. [#358](https://github.com/sgwalton87/playbook-platform/pull/358) is a separate proposal for searchable achievement downloads. |
 
 [Community Partner document resubmission](../partner-documents/README.md) is a separate onboarding repair. It does not close a Scholar Record mission. [Full 43-mission plan and completion rules](README.md).
+
+
+## Review queue for the next release
+
+These Codex changes are separate from the deployed features above. [Current check and release snapshot](../README.md). A passing build or approval alone does not close a mission.
+
+| Request | Rows | Change to verify |
+|---|---|---|
+| [#358](https://github.com/sgwalton87/playbook-platform/pull/358) | 2, 9 | Search and download matching saved achievements across pages, excluding deleted and unrelated rows. |
+| [#359](https://github.com/sgwalton87/playbook-platform/pull/359) | 1 | Reject expired or reused recovery links and verify private access after logout. |
+| [#360](https://github.com/sgwalton87/playbook-platform/pull/360) | 2, 5, 6, 7 | Review, edit or discard a draft. Record consent and save the achievement, evidence and timeline atomically. Check learner authority against database permissions across all 15 registered roles. |
+| [#361](https://github.com/sgwalton87/playbook-platform/pull/361) | 3, 4, 8, 9 | Limit engine inputs, preserve source identifiers, export personal learning progress and prevent inferred verification. |
+| [#362](https://github.com/sgwalton87/playbook-platform/pull/362) | 8 | Check the issuer assignment, expiry, evidence revision and withdrawal. No assignments are provisioned. |
+
+## Combined release evidence · December 14
+
+The isolated candidate includes the 39 changed files from #358–362 on top of [the last published release](https://github.com/sgwalton87/playbook-platform/commit/19d03e8f1fc5262639cb4a7cc5dff2e20db5008b). It excludes 37 other files on main. The production-mode build passed with the prior release lockfile. The focused test suite passed 133 tests on this candidate and 145 on the combined development branch. These counts overlap. They are separate from the GitHub checks on each request.
+
+[PBOS browser check](../../../../scripts/genesis-local/achievement-check.mjs) · Run against a trusted local checkout using Node, Chromium and the Playbook dependencies. The test uses a synthetic learner, local HTTP fixtures, the actual form, saved list, download and isolated PostgreSQL transaction. It deliberately loses the first response after commit. It checks the same receipt on retry, a single saved achievement after reload and absence of private evidence links and reflection text in the downloaded file. It does not access a signed-in production account.
+
+| Chromium width | Before save | After retry and reload | Filtered JSON |
+|---|---|---|---|
+| 390 px | [Review](review-390.png) | [Saved](saved-390.png) | One matching achievement |
+| 1280 px | [Review](review-1280.png) | [Saved](saved-1280.png) | One matching achievement |
+
+## Production prerequisites
+
+A read-only schema check found the learner helper and claim event table. The live database lacked the atomic achievement command and receipt table from 20261021023624. Clean CI databases already include them. The new reviewed command and issuer scope changes are also pending. Applying #360 alone to this schema would fail.
+
+For a separately authorized release, recheck the schema and apply the exact files below together in one transaction so the old command never becomes available on its own.
+
+1. [Atomic achievement command](https://github.com/sgwalton87/playbook-platform/blob/19d03e8f1fc5262639cb4a7cc5dff2e20db5008b/supabase/migrations/20261021023624_achievement_atomic_command.sql)
+2. [Consent and direct-write protections](https://github.com/sgwalton87/playbook-platform/blob/3f8ca194/supabase/migrations/20261214190000_reviewed_achievement.sql)
+3. [Issuer scope and withdrawal protections](https://github.com/sgwalton87/playbook-platform/blob/02bb82ce/supabase/migrations/20261214200000_record_evidence_authority.sql)
+
+Combined SQL SHA-256 with a newline between files is `29f90cfe5d7497536da8d081a068af43fda9ee0edc29ea7bd40857700125ceb6`. An isolated rollback removed both new tables. A subsequent isolated commit passed the database preflight. This demonstrates pre-commit rollback only. After commit, the previous app's direct inserts would be denied. Coordinate the cutover, preserve receipts and issuer protections, and prepare a compatible fallback before publishing. No issuer assignments were created.

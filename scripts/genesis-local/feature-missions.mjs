@@ -1,5 +1,9 @@
 // Evidence links only. Never write a mission status from a production bundle match.
 const links=[
+  ["PHASE-01",["Account recovery and expired links"],"Confirm recovery and private-route denial on both device sizes."],
+  ["CSR-05",["Reviewed achievement saves"],"Verify the transaction and access rules together with the remaining profile workflows."],
+  ["CSR-04",["Learning download and trust limits"],"Verify field access at each consumer and full export coverage."],
+  ["ARCH-09",["Evidence issuer authority"],"Independently authorize issuer assignments and connect current decisions to every trust consumer."],
   ["ONBOARDING-COMMUNITY-PARTNER",["Community Partner document resubmission"],"Independent review and student access controls remain separate."],
   ["CSR-06",["Saved achievement search and download"],"The download is limited to personal achievement fields. Full portability remains open."],
   ["CSR-06",["Record history privacy and authenticated verification (Codex)"],"Validate lifecycle behavior for deleted profiles. Full portability and time-based retention remain open."],
