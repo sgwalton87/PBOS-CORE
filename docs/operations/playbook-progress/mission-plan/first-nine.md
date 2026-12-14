@@ -2,7 +2,7 @@
 
 **🟢 0 complete · 🟡 7 in progress · 🔴 2 blocked**. Green requires the [mission acceptance evidence](README.md) at the same revision. A passing PR is one contribution. Production publishing is tracked separately.
 
-| Mission | Evidence from development | Open requirement |
+| Mission | Implemented work | Open requirement |
 |---|---|---|
 | 🔴 1 · PHASE-01 · Identity | #359 handles expired links. #363 verifies users before private screens mount and clears state when switching accounts. | Certify production recovery mail and finish the identity checklist. Supabase reports leaked-password screening disabled. The [hosted feature requires Pro](https://supabase.com/docs/guides/auth/password-security). No upgrade authorized. |
 | 🟡 2 · ARCH-10 · Permissions | #360 and #365 compare API and database permissions across 15 roles for selected Record operations. #367 restricts direct writes. | Cover the remaining resource and role combinations including tables outside the Record. |
@@ -16,9 +16,17 @@
 
 [Review and release tracker](../README.md) · [Full plan](README.md) · [Community Partner resubmission](../partner-documents/README.md) is a separate onboarding repair.
 
-## Candidate evidence for #363 through #369
+## Production release #363–369 · December 14, 2026
 
-[Isolated 36-file release](https://github.com/sgwalton87/playbook-platform/compare/f44290d9c72761f2b109cb0eb231ba2310379ba0...86645365f37fac2a0a66918d8206dfa4fce49fd5) · [Review production scope on #369](https://github.com/sgwalton87/playbook-platform/pull/369#issuecomment-new) · **Pending release**. These changes were authored by Codex. PBOS ran local evidence checks. The scheduler remains outside this work.
+[Isolated 36-file release](https://github.com/sgwalton87/playbook-platform/compare/f44290d9c72761f2b109cb0eb231ba2310379ba0...86645365f37fac2a0a66918d8206dfa4fce49fd5) · [Production approval](https://github.com/sgwalton87/playbook-platform/pull/369#issuecomment-7709634430) · **Live**. These changes were authored by Codex. PBOS ran local evidence checks. The scheduler remains outside this work.
+
+[Vercel deployment](https://vercel.com/pbos-genesis/the-playbook/FcFoSMQzGkcxDoivmtZxLvvLU1vt) · [Production evidence, hashes and endpoints](second-wave/live.json)
+
+Vercel reported READY and resolved app.playbookseriesinc.org to commit `86645365f37fac2a0a66918d8206dfa4fce49fd5`. Chromium verified redirects to login at 390 and 1280 pixels for [My Record](https://app.playbookseriesinc.org/record), [Transcript](https://app.playbookseriesinc.org/transcript), [Role Intelligence](https://app.playbookseriesinc.org/role-intelligence) and [Network Intelligence](https://app.playbookseriesinc.org/network-intelligence). Explore preserved the return destination. An expired recovery link showed no password input. Seven signed-out requests on each viewport returned HTTP 401 with private, no-store caching. Signed-in testing used isolated accounts.
+
+Supabase recorded the two files together as migration `20261214183207`. The stored SQL matched the local SHA-256. All six policies were present, the new commands denied anonymous access and the private receipts denied direct client access. Zero issuer assignments were found. The prior deployment remains the rollback target. Retain receipts and access protections during rollback.
+
+Supabase remained on Free. Vercel reported no increase in billed costs and zero billed build CPU charges at the time of verification. Its reporting period ended before the release, so final incremental charges remain unconfirmed.
 
 | Pull request | Reviewed head | Coverage |
 |---|---|---|
@@ -45,9 +53,8 @@
 | Network action | [390 px](second-wave/network-390.png) | [1280 px](second-wave/network-1280.png) |
 | Removal confirmation | [390 px](second-wave/remove-390.png) | [1280 px](second-wave/remove-1280.png) |
 
-**Database evidence.** The [concurrency check](../../../../scripts/genesis-local/achievement-race.cjs) on a disposable PostgreSQL 17.12 server used distinct sessions. Concurrent creation with one request ID produced one insert and one replay. A second writer waited for the first transaction, failed with a stale revision and left the first edit intact. The server was shut down. On production, read-only catalog checks confirmed the existing issuer function, revision trigger, row security on seven relevant tables, zero policy name collisions and neither new function installed.
+**Database evidence.** The [concurrency check](../../../../scripts/genesis-local/achievement-race.cjs) on a disposable PostgreSQL 17.12 server used distinct sessions. Concurrent creation with one request ID produced one insert and one replay. A second writer waited for the first transaction, failed with a stale revision and left the first edit intact. The server was shut down. Before migration, production catalog checks confirmed the existing issuer function, revision trigger, row security on seven relevant tables, zero policy name collisions and neither new function installed.
 
-Apply the two proposed migrations together only after separate deployment authorization. Verify the owner and non-owner cases and recheck current evidence before opening the release. Preserve audit receipts. Revert the application to the prior release and revoke the new entry points if rollback is needed. Never restore unrestricted learner writes.
 
 | SQL migration | SHA-256 |
 |---|---|

@@ -40,3 +40,8 @@ test("first-nine review branches remain pending without same-release proof",()=>
     assert.ok(!row.name.startsWith("Queue change"));
   }
 });
+test("a matching reviewed commit cannot carry over if the deployment changes",()=>{
+  const row=feature({...pr,number:369,state:"MERGED",isDraft:false,
+    headRefName:"agent/pbos-queue-proposal-controls",headRefOid:"b2ccf52eb914a76e6093d3df4e1199038a711361"},assets);
+  assert.equal(row.status,"In progress");
+});

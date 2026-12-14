@@ -1,14 +1,42 @@
 {
-  "at": "2026-12-14T18:26:36.363Z",
+  "at": "2026-12-14T18:35:02.987Z",
   "main": "f4c3f7f81a71e8c1c87209dec9cf80548de14547",
   "features": [
     {
       "number": 367,
       "name": "Achievement revisions and removal",
-      "status": "In progress",
-      "reason": "Merged. Production verification pending.",
+      "route": "record",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+      "markers": [
+        "Suggest wording from an achievement",
+        "Check evidence",
+        "Edit achievement",
+        "Confirm edits",
+        "Take a copy of your Record",
+        "/api/record/export"
+      ],
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+          "markers": [
+            "Suggest wording from an achievement",
+            "Check evidence",
+            "Edit achievement",
+            "Confirm edits",
+            "Take a copy of your Record",
+            "/api/record/export"
+          ]
+        }
+      ],
       "commit": "de6ad21347930bedf4e3b9e27a8b5139b6f8b10b",
-      "url": "https://github.com/sgwalton87/playbook-platform/pull/367/files",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "url": "https://app.playbookseriesinc.org/record",
+      "status": "Live",
+      "migration": "20261214183207",
+      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
       "missionId": "048-requirement-arch-05",
       "contribution": "ARCH-05 · Partial requirement",
       "remaining": "Check profile writes and revisions across active sessions."
@@ -16,10 +44,33 @@
     {
       "number": 366,
       "name": "Record sources and portfolio projections",
-      "status": "In progress",
-      "reason": "Merged. Production verification pending.",
+      "route": "transcript",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/2511-9d8d658f2bf55d9c.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "26679a6771f5acde8334c48230176e3de386a3615362021577b16e57258f0075",
+      "markers": [
+        "semesterHistory",
+        "academicHonors",
+        "dualEnrollment",
+        "creditsEarned"
+      ],
+      "assets": [
+        {
+          "route": "transcript",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/2511-9d8d658f2bf55d9c.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "26679a6771f5acde8334c48230176e3de386a3615362021577b16e57258f0075",
+          "markers": [
+            "semesterHistory",
+            "academicHonors",
+            "dualEnrollment",
+            "creditsEarned"
+          ]
+        }
+      ],
       "commit": "236de232db046dbdf5473f770fc0d708ff2e9d64",
-      "url": "https://github.com/sgwalton87/playbook-platform/pull/366/files",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "url": "https://app.playbookseriesinc.org/transcript",
+      "status": "Live",
+      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
       "missionId": "048-requirement-csr-04",
       "contribution": "CSR-04 · Partial requirement",
       "remaining": "Verify saved source coverage through each engine."
@@ -27,10 +78,38 @@
     {
       "number": 365,
       "name": "Current issuer evidence",
-      "status": "In progress",
-      "reason": "Merged. Production verification pending.",
+      "route": "record",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+      "markers": [
+        "Suggest wording from an achievement",
+        "Check evidence",
+        "Edit achievement",
+        "Confirm edits",
+        "Take a copy of your Record",
+        "/api/record/export"
+      ],
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+          "markers": [
+            "Suggest wording from an achievement",
+            "Check evidence",
+            "Edit achievement",
+            "Confirm edits",
+            "Take a copy of your Record",
+            "/api/record/export"
+          ]
+        }
+      ],
       "commit": "60deca26e2159f77db2cacef3cc0e842fae991de",
-      "url": "https://github.com/sgwalton87/playbook-platform/pull/365/files",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "url": "https://app.playbookseriesinc.org/record",
+      "status": "Live",
+      "migration": "20261214183207",
+      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
       "missionId": "048-requirement-arch-09",
       "contribution": "ARCH-09 · Partial requirement",
       "remaining": "Confirm withdrawals and expired decisions in all trust consumers."
@@ -38,10 +117,37 @@
     {
       "number": 364,
       "name": "Achievement summary suggestions",
-      "status": "In progress",
-      "reason": "Merged. Production verification pending.",
+      "route": "record",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+      "markers": [
+        "Suggest wording from an achievement",
+        "Check evidence",
+        "Edit achievement",
+        "Confirm edits",
+        "Take a copy of your Record",
+        "/api/record/export"
+      ],
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+          "markers": [
+            "Suggest wording from an achievement",
+            "Check evidence",
+            "Edit achievement",
+            "Confirm edits",
+            "Take a copy of your Record",
+            "/api/record/export"
+          ]
+        }
+      ],
       "commit": "76281ac2d1f0a5ccd44a789bdc6cbfd2085d5981",
-      "url": "https://github.com/sgwalton87/playbook-platform/pull/364/files",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "url": "https://app.playbookseriesinc.org/record",
+      "status": "Live",
+      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
       "missionId": "048-requirement-arch-03",
       "contribution": "ARCH-03 · Partial requirement",
       "remaining": "Check fact preservation across suggestion entry points."
@@ -49,10 +155,27 @@
     {
       "number": 363,
       "name": "Private session guard",
-      "status": "In progress",
-      "reason": "Merged. Production verification pending.",
+      "route": "record",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/layout-6f39b778cc32f250.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "3ea57e0eff82fc4d342de98c848d41394cea2d0caa530b71334d9ea06de74806",
+      "markers": [
+        "Checking your session"
+      ],
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/layout-6f39b778cc32f250.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "3ea57e0eff82fc4d342de98c848d41394cea2d0caa530b71334d9ea06de74806",
+          "markers": [
+            "Checking your session"
+          ]
+        }
+      ],
       "commit": "a674a3a93b30659b86574f43e1b9473b0e2c6ce5",
-      "url": "https://github.com/sgwalton87/playbook-platform/pull/363/files",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "url": "https://app.playbookseriesinc.org/record",
+      "status": "Live",
+      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
       "missionId": "048-phase-01",
       "contribution": "PHASE-01 · Suggested area",
       "remaining": "Confirm recovery and session transitions across private pages."
@@ -61,14 +184,21 @@
       "number": 362,
       "name": "Evidence issuer authority",
       "route": "record",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508"
+        }
+      ],
+      "commit": "02bb82ce34e0827d7afabcd6d217bcd20a77242c",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "url": "https://app.playbookseriesinc.org/record",
       "status": "Live",
-      "reason": "Production migration 20261214175608 and permissions verified December 14. No issuers assigned.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-71aa0ce27b090e01.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "hash": "f09f2b537c4396399b288c81a92a2fa09707b45287d96af0b9af3b013b1f42a8",
-      "commit": "02bb82ce34e0827d7afabcd6d217bcd20a77242c",
       "migration": "20261214175608",
+      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
       "missionId": "048-requirement-arch-09",
       "contribution": "ARCH-09 · Partial requirement",
       "remaining": "Independently authorize issuer assignments and connect current decisions to every trust consumer."
@@ -77,13 +207,20 @@
       "number": 361,
       "name": "Learning download and trust limits",
       "route": "transcript",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/transcript/page-5151a873eb41dd72.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "41c81a0184b128437d4a3cd37aff7c83f0fbd8c239fbd512990b5e2afd8bfae8",
+      "assets": [
+        {
+          "route": "transcript",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/transcript/page-5151a873eb41dd72.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "41c81a0184b128437d4a3cd37aff7c83f0fbd8c239fbd512990b5e2afd8bfae8"
+        }
+      ],
+      "commit": "88a19f46b9b17265f39d720c5008bb07658aef45",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "url": "https://app.playbookseriesinc.org/transcript",
       "status": "Live",
-      "reason": "Live bundle and signed-out browser checks passed. Signed-in tests used isolated accounts.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/transcript/page-5401b044c030ccdf.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "hash": "bc5d02c0b2647ad9595008bba60992694eefd3b5a812fc7fbe238f9dcaaf0c60",
-      "commit": "88a19f46b9b17265f39d720c5008bb07658aef45",
+      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
       "missionId": "048-requirement-csr-04",
       "contribution": "CSR-04 · Partial requirement",
       "remaining": "Verify field access at each consumer and full export coverage."
@@ -92,14 +229,21 @@
       "number": 360,
       "name": "Reviewed achievement saves",
       "route": "record",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508"
+        }
+      ],
+      "commit": "3f8ca1945e5b7bb136c7d8f826a0bc0f092e93b9",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "url": "https://app.playbookseriesinc.org/record",
       "status": "Live",
-      "reason": "Production migration 20261214175608 and permissions verified December 14. No issuers assigned.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-71aa0ce27b090e01.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "hash": "f09f2b537c4396399b288c81a92a2fa09707b45287d96af0b9af3b013b1f42a8",
-      "commit": "3f8ca1945e5b7bb136c7d8f826a0bc0f092e93b9",
       "migration": "20261214175608",
+      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
       "missionId": "048-requirement-csr-05",
       "contribution": "CSR-05 · Partial requirement",
       "remaining": "Verify the transaction and access rules together with the remaining profile workflows."
@@ -108,13 +252,20 @@
       "number": 359,
       "name": "Account recovery and expired links",
       "route": "reset-password",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/reset-password/page-e04686db13e502d0.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "8d45e9e11785d996dc055c76fdda00fdce3e448584e6b16cb365fbc2fbeff06c",
+      "assets": [
+        {
+          "route": "reset-password",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/reset-password/page-e04686db13e502d0.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "8d45e9e11785d996dc055c76fdda00fdce3e448584e6b16cb365fbc2fbeff06c"
+        }
+      ],
+      "commit": "f101d82dd7bf0530f26a8963ac4bfe02277611a9",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "url": "https://app.playbookseriesinc.org/reset-password",
       "status": "Live",
-      "reason": "Live bundle and signed-out browser checks passed. Signed-in tests used isolated accounts.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/reset-password/page-e04686db13e502d0.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "hash": "8d45e9e11785d996dc055c76fdda00fdce3e448584e6b16cb365fbc2fbeff06c",
-      "commit": "f101d82dd7bf0530f26a8963ac4bfe02277611a9",
+      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
       "missionId": "048-phase-01",
       "contribution": "PHASE-01 · Suggested area",
       "remaining": "Confirm recovery and private-route denial on both device sizes."
@@ -123,13 +274,20 @@
       "number": 358,
       "name": "Saved achievement search and download",
       "route": "record",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508"
+        }
+      ],
+      "commit": "b34d25056a9eb1a0cdbbd0773fc3a16a96972e37",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "url": "https://app.playbookseriesinc.org/record",
       "status": "Live",
-      "reason": "Live bundle and signed-out browser checks passed. Signed-in tests used isolated accounts.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-71aa0ce27b090e01.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "hash": "f09f2b537c4396399b288c81a92a2fa09707b45287d96af0b9af3b013b1f42a8",
-      "commit": "b34d25056a9eb1a0cdbbd0773fc3a16a96972e37",
+      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
       "missionId": "048-requirement-csr-06",
       "contribution": "CSR-06 · Partial requirement",
       "remaining": "The download is limited to personal achievement fields. Full portability remains open."
@@ -138,14 +296,21 @@
       "number": 357,
       "name": "Community Partner document resubmission",
       "route": "community-partner-os",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/community-partner-os/page-d6b2b021e2a1f491.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "31e5158cb46ed58aec21341c9a850b896e2e2738601087bf55766f06bed13bf1",
+      "assets": [
+        {
+          "route": "community-partner-os",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/community-partner-os/page-d6b2b021e2a1f491.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "31e5158cb46ed58aec21341c9a850b896e2e2738601087bf55766f06bed13bf1"
+        }
+      ],
+      "commit": "610db689cbecfbecf9149e87a203b5af1fe9a6a3",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "url": "https://app.playbookseriesinc.org/community-partner-os",
       "status": "Live",
-      "reason": "Production upload controls, private storage and anonymous denials verified. A disposable account passed signed-in resubmission in isolation.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/community-partner-os/page-d6b2b021e2a1f491.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "hash": "31e5158cb46ed58aec21341c9a850b896e2e2738601087bf55766f06bed13bf1",
-      "commit": "610db689cbecfbecf9149e87a203b5af1fe9a6a3",
       "migration": "20261214170905",
+      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
       "missionId": "048-onboarding-community-partner",
       "contribution": "ONBOARDING-COMMUNITY-PARTNER · Partial requirement",
       "remaining": "Independent review and student access controls remain separate."
@@ -154,14 +319,21 @@
       "number": 356,
       "name": "Record history privacy and authenticated verification (Codex)",
       "route": "record",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508"
+        }
+      ],
+      "commit": "3c2c74f19156bd924680b197f40f561f7bed6152",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "url": "https://app.playbookseriesinc.org/record",
       "status": "Live",
-      "reason": "Combined release #355 and #356 verified on December 14. Production schema and signed-out boundary checked. Signed-in testing used isolated accounts.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-71aa0ce27b090e01.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "hash": "f09f2b537c4396399b288c81a92a2fa09707b45287d96af0b9af3b013b1f42a8",
-      "commit": "3c2c74f19156bd924680b197f40f561f7bed6152",
       "migration": "20261214162220",
+      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
       "missionId": "048-requirement-csr-06",
       "contribution": "CSR-06 · Partial requirement",
       "remaining": "Validate lifecycle behavior for deleted profiles. Full portability and time-based retention remain open."
@@ -170,14 +342,21 @@
       "number": 355,
       "name": "Scholar Record corrections and claim history (Codex)",
       "route": "record",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508"
+        }
+      ],
+      "commit": "8e8a5c180eee4fb39a31eb7639be5ad9295c69dc",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "url": "https://app.playbookseriesinc.org/record",
       "status": "Live",
-      "reason": "Combined release #355 and #356 verified on December 14. Production schema and signed-out boundary checked. Signed-in testing used isolated accounts.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-71aa0ce27b090e01.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "hash": "f09f2b537c4396399b288c81a92a2fa09707b45287d96af0b9af3b013b1f42a8",
-      "commit": "8e8a5c180eee4fb39a31eb7639be5ad9295c69dc",
       "migration": "20261214162220",
+      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
       "missionId": "048-requirement-arch-05",
       "contribution": "ARCH-05 · Partial requirement",
       "remaining": "Partial work for plan rows 1–9. Verify signed-in corrections, issuer authority and data retention before release."
@@ -189,8 +368,8 @@
       "url": "https://app.playbookseriesinc.org/opportunity-toolkit",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/opportunity-toolkit/page-e84f270a29347057.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/opportunity-toolkit/page-e84f270a29347057.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "hash": "a8c42e15b119f56d1693dfaccb3c674b041a93e9f7296c9aa9cd8d402428f5f7",
       "commit": "0ac7e1b35788176d9e1aa44bed38d5b31d917a31",
       "missionId": "048-requirement-res-06",
@@ -204,8 +383,8 @@
       "url": "https://app.playbookseriesinc.org/journey",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/journey/page-45e2ade8d3f5960a.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/journey/page-45e2ade8d3f5960a.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "hash": "b12ee1e07b057b93196997e289bf0354cb5d725712f140edd527d607275c9ec6",
       "commit": "de8e81601def54f700689a669451f5f7bd8b75db",
       "missionId": "048-requirement-car-05",
@@ -219,8 +398,8 @@
       "url": "https://app.playbookseriesinc.org/journey",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/journey/page-45e2ade8d3f5960a.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/journey/page-45e2ade8d3f5960a.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "hash": "b12ee1e07b057b93196997e289bf0354cb5d725712f140edd527d607275c9ec6",
       "commit": "1e9aa2cbac17d19190de487356d6ea35cc40e527",
       "missionId": "048-requirement-car-04",
@@ -234,8 +413,8 @@
       "url": "https://app.playbookseriesinc.org/opportunity-toolkit",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/opportunity-toolkit/page-e84f270a29347057.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/opportunity-toolkit/page-e84f270a29347057.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "hash": "a8c42e15b119f56d1693dfaccb3c674b041a93e9f7296c9aa9cd8d402428f5f7",
       "commit": "f354e12182af7275d321dde3a18fdca5bc4ee29d",
       "missionId": "048-requirement-res-04",
@@ -249,9 +428,9 @@
       "url": "https://app.playbookseriesinc.org/role-intelligence",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/role-intelligence/page-8ca5cdf5e3d6b6cc.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "hash": "21464546ef7bfe37b6e3e2d9e9d5c0419356ac7b588da3f6beebfdfcc26c0ee7",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/role-intelligence/page-13c9a60ee1bf31e1.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "a67d5750e4546a5597166f6d3455773bfc597819ab49feb095223005a9d74c92",
       "commit": "5f32db2e6dbe3a77e1aa9b064894959bfce38071",
       "missionId": "048-requirement-arch-08",
       "contribution": "ARCH-08 · Partial requirement",
@@ -264,9 +443,9 @@
       "url": "https://app.playbookseriesinc.org/network-intelligence",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/network-intelligence/page-97655e9c675a1369.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "hash": "120c8034bebec8a073c6fbde00e9b6e8ec84d23df30bea951f6f322522608760",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/network-intelligence/page-7f7942134eee1951.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "25744123dc492313740d8ef45f51fbc9724f2e7eb4b51e08c28b0b8bfc09db4f",
       "commit": "1aa7cc8386c32dc80ef4963661ee4435466071ea",
       "missionId": "048-requirement-arch-08",
       "contribution": "ARCH-08 · Partial requirement",
@@ -279,8 +458,8 @@
       "url": "https://app.playbookseriesinc.org/recruiting",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/recruiting/page-2f8eb7065b0856dd.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/recruiting/page-2f8eb7065b0856dd.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "hash": "3c8a7a2746f9e1aa880ae688ab069e46cdf4f67b6d5e3bd29d4e4593e4bacb03",
       "commit": "9fe47e177aa65b4763bcbd3952695223b53f1ce3",
       "missionId": "048-phase-10",
@@ -294,8 +473,8 @@
       "url": "https://app.playbookseriesinc.org/albums",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/albums/page-00cb5b3f4deb22d3.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/albums/page-00cb5b3f4deb22d3.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "hash": "9885fc5c09b5728656b971d132e8056a678a2037c621da80bd735726d73bbfbf",
       "commit": "ceb3fbecf7fb45162b8e34f1c368fdbe05396abe",
       "missionId": "048-phase-05",
@@ -305,10 +484,37 @@
     {
       "number": 368,
       "name": "Six-section Record download",
-      "status": "In progress",
-      "reason": "Merged. Production verification pending.",
+      "route": "record",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+      "markers": [
+        "Suggest wording from an achievement",
+        "Check evidence",
+        "Edit achievement",
+        "Confirm edits",
+        "Take a copy of your Record",
+        "/api/record/export"
+      ],
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+          "markers": [
+            "Suggest wording from an achievement",
+            "Check evidence",
+            "Edit achievement",
+            "Confirm edits",
+            "Take a copy of your Record",
+            "/api/record/export"
+          ]
+        }
+      ],
       "commit": "79aac176b83351609b27a348832c3278dc190692",
-      "url": "https://github.com/sgwalton87/playbook-platform/pull/368/files",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "url": "https://app.playbookseriesinc.org/record",
+      "status": "Live",
+      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
       "missionId": "048-requirement-csr-06",
       "contribution": "CSR-06 · Partial requirement",
       "remaining": "Verify authenticated downloads and the retention policy."
@@ -316,10 +522,38 @@
     {
       "number": 369,
       "name": "Editable role and network recommendations",
-      "status": "In progress",
-      "reason": "Merged. Production verification pending.",
+      "route": "role-intelligence",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/role-intelligence/page-13c9a60ee1bf31e1.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "hash": "a67d5750e4546a5597166f6d3455773bfc597819ab49feb095223005a9d74c92",
+      "markers": [
+        "Edit suggested action",
+        "No action is sent"
+      ],
+      "assets": [
+        {
+          "route": "role-intelligence",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/role-intelligence/page-13c9a60ee1bf31e1.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "a67d5750e4546a5597166f6d3455773bfc597819ab49feb095223005a9d74c92",
+          "markers": [
+            "Edit suggested action",
+            "No action is sent"
+          ]
+        },
+        {
+          "route": "network-intelligence",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/network-intelligence/page-7f7942134eee1951.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "25744123dc492313740d8ef45f51fbc9724f2e7eb4b51e08c28b0b8bfc09db4f",
+          "markers": [
+            "Edit suggested action",
+            "No action is sent"
+          ]
+        }
+      ],
       "commit": "b2ccf52eb914a76e6093d3df4e1199038a711361",
-      "url": "https://github.com/sgwalton87/playbook-platform/pull/369/files",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "url": "https://app.playbookseriesinc.org/role-intelligence",
+      "status": "Live",
+      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
       "missionId": "048-requirement-arch-03",
       "contribution": "ARCH-03 · Partial requirement",
       "remaining": "Check proposal decisions without record changes across devices."
@@ -331,8 +565,8 @@
       "url": "https://app.playbookseriesinc.org/intelligence-platform",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/intelligence-platform/page-2985b33b5eb1c53d.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/intelligence-platform/page-2985b33b5eb1c53d.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "hash": "faf858e13abd25efb9c7079104c0ace93d663e3dda7414d3937ce3cd0627e018",
       "missionId": "048-requirement-arch-08",
       "contribution": "ARCH-08 · Partial requirement",
@@ -345,8 +579,8 @@
       "url": "https://app.playbookseriesinc.org/intelligence-platform",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/intelligence-platform/page-2985b33b5eb1c53d.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/intelligence-platform/page-2985b33b5eb1c53d.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "hash": "faf858e13abd25efb9c7079104c0ace93d663e3dda7414d3937ce3cd0627e018",
       "missionId": "048-requirement-fin-06",
       "contribution": "FIN-06 · Partial requirement",
@@ -359,8 +593,8 @@
       "url": "https://app.playbookseriesinc.org/scholarships",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/scholarships/page-65a774350081ce13.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/scholarships/page-65a774350081ce13.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "hash": "8a65d98426edc77c70024d0d3dfc8e6b123b521ac6f354a7dad927096c672c08",
       "missionId": "048-requirement-sch-06",
       "contribution": "SCH-06 · Partial requirement",
@@ -373,8 +607,8 @@
       "url": "https://app.playbookseriesinc.org/mentor-connect",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/mentor-connect/page-54f1e54630803b36.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/mentor-connect/page-54f1e54630803b36.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "hash": "8ff8d181a056e14a4e27e581137be5e7231b9f8a4a5639fe642082ad98995499",
       "missionId": "048-requirement-men-03",
       "contribution": "MEN-03 · Partial requirement",
@@ -387,8 +621,8 @@
       "url": "https://app.playbookseriesinc.org/badges",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/badges/page-211b3fd0a39942f0.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/badges/page-211b3fd0a39942f0.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "hash": "4458155f05e72fb298dc7afbbd012597162f661ec19b17d73925d3d5149f29ec",
       "missionId": "048-phase-07",
       "contribution": "PHASE-07 · Suggested area",
@@ -401,8 +635,8 @@
       "url": "https://app.playbookseriesinc.org/certificates",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/certificates/page-9a0e6ab6b51243fa.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/certificates/page-9a0e6ab6b51243fa.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "hash": "057d0f57e303561669d359b4629bc8895d2e4c51001de1e3b5962377f68dc9b2",
       "missionId": "048-phase-07",
       "contribution": "PHASE-07 · Suggested area",
@@ -415,8 +649,8 @@
       "url": "https://app.playbookseriesinc.org/community-events",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/community-events/page-9a38b44d134f3510.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/community-events/page-9a38b44d134f3510.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "hash": "3f77a533d947b025330dc1781a8a6a1d67aa980c4f0bcbb3f7db739504673656",
       "missionId": "048-phase-11",
       "contribution": "PHASE-11 · Suggested area",
@@ -429,8 +663,8 @@
       "url": "https://app.playbookseriesinc.org/store",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/store/page-dbff4ef4c1ebf072.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/store/page-dbff4ef4c1ebf072.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "hash": "c4387fff25c3a2abc2db5918de2a5bac95d41ce2b88aea06d667d5ff500a76c0",
       "missionId": "048-phase-07",
       "contribution": "PHASE-07 · Suggested area",
@@ -443,8 +677,8 @@
       "url": "https://app.playbookseriesinc.org/mentorship",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/mentorship/page-1bf70e61844e2459.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/mentorship/page-1bf70e61844e2459.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "hash": "5142990743748460f6cd93a077b1c74122ff4c4c89c941f7bc49368e169b400c",
       "missionId": "048-phase-11",
       "contribution": "PHASE-11 · Suggested area",
@@ -457,8 +691,8 @@
       "url": "https://app.playbookseriesinc.org/events",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547V2rZeN9ap7887ygcmPKr796ry",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/events/page-93f136bbb97ee645.js?dpl=dpl_547V2rZeN9ap7887ygcmPKr796ry",
+      "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/events/page-93f136bbb97ee645.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
       "hash": "3d3ce1a36c6127cbbcbd0c62afe1f6246e1ccb4a1c17efddf389d734913e7f1d",
       "missionId": "048-phase-11",
       "contribution": "PHASE-11 · Suggested area",

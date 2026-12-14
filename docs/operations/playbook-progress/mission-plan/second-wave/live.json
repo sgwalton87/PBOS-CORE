@@ -1,0 +1,241 @@
+{
+  "checkedAt": "2026-12-14T18:34:36.882343+00:00",
+  "deployment": "dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+  "candidate": "86645365f37fac2a0a66918d8206dfa4fce49fd5",
+  "approval": "https://github.com/sgwalton87/playbook-platform/pull/369#issuecomment-7709634430",
+  "migration": "20261214183207",
+  "storedSqlSha256": "6d9052c6d38d1231b94ffcb78ca856186b2287130a8275a602a1386dd68be9e3",
+  "signedInProductionTested": false,
+  "signedOutBrowserWidths": [
+    390,
+    1280
+  ],
+  "privateRoutesRedirected": [
+    "record",
+    "transcript",
+    "network-intelligence",
+    "role-intelligence"
+  ],
+  "record401PrivateNoStore": [
+    "GET achievements",
+    "PATCH achievements",
+    "GET export",
+    "GET evidence",
+    "POST achievement-command",
+    "GET learning",
+    "GET summary"
+  ],
+  "changes": {
+    "355": {
+      "commit": "8e8a5c180eee4fb39a31eb7639be5ad9295c69dc",
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508"
+        }
+      ],
+      "migration": "20261214162220"
+    },
+    "356": {
+      "commit": "3c2c74f19156bd924680b197f40f561f7bed6152",
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508"
+        }
+      ],
+      "migration": "20261214162220"
+    },
+    "357": {
+      "commit": "610db689cbecfbecf9149e87a203b5af1fe9a6a3",
+      "assets": [
+        {
+          "route": "community-partner-os",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/community-partner-os/page-d6b2b021e2a1f491.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "31e5158cb46ed58aec21341c9a850b896e2e2738601087bf55766f06bed13bf1"
+        }
+      ],
+      "migration": "20261214170905"
+    },
+    "358": {
+      "commit": "b34d25056a9eb1a0cdbbd0773fc3a16a96972e37",
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508"
+        }
+      ]
+    },
+    "359": {
+      "commit": "f101d82dd7bf0530f26a8963ac4bfe02277611a9",
+      "assets": [
+        {
+          "route": "reset-password",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/reset-password/page-e04686db13e502d0.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "8d45e9e11785d996dc055c76fdda00fdce3e448584e6b16cb365fbc2fbeff06c"
+        }
+      ]
+    },
+    "360": {
+      "commit": "3f8ca1945e5b7bb136c7d8f826a0bc0f092e93b9",
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508"
+        }
+      ],
+      "migration": "20261214175608"
+    },
+    "361": {
+      "commit": "88a19f46b9b17265f39d720c5008bb07658aef45",
+      "assets": [
+        {
+          "route": "transcript",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/transcript/page-5151a873eb41dd72.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "41c81a0184b128437d4a3cd37aff7c83f0fbd8c239fbd512990b5e2afd8bfae8"
+        }
+      ]
+    },
+    "362": {
+      "commit": "02bb82ce34e0827d7afabcd6d217bcd20a77242c",
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508"
+        }
+      ],
+      "migration": "20261214175608"
+    },
+    "363": {
+      "commit": "a674a3a93b30659b86574f43e1b9473b0e2c6ce5",
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/layout-6f39b778cc32f250.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "3ea57e0eff82fc4d342de98c848d41394cea2d0caa530b71334d9ea06de74806",
+          "markers": [
+            "Checking your session"
+          ]
+        }
+      ]
+    },
+    "364": {
+      "commit": "76281ac2d1f0a5ccd44a789bdc6cbfd2085d5981",
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+          "markers": [
+            "Suggest wording from an achievement",
+            "Check evidence",
+            "Edit achievement",
+            "Confirm edits",
+            "Take a copy of your Record",
+            "/api/record/export"
+          ]
+        }
+      ]
+    },
+    "365": {
+      "commit": "60deca26e2159f77db2cacef3cc0e842fae991de",
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+          "markers": [
+            "Suggest wording from an achievement",
+            "Check evidence",
+            "Edit achievement",
+            "Confirm edits",
+            "Take a copy of your Record",
+            "/api/record/export"
+          ]
+        }
+      ],
+      "migration": "20261214183207"
+    },
+    "366": {
+      "commit": "236de232db046dbdf5473f770fc0d708ff2e9d64",
+      "assets": [
+        {
+          "route": "transcript",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/2511-9d8d658f2bf55d9c.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "26679a6771f5acde8334c48230176e3de386a3615362021577b16e57258f0075",
+          "markers": [
+            "semesterHistory",
+            "academicHonors",
+            "dualEnrollment",
+            "creditsEarned"
+          ]
+        }
+      ]
+    },
+    "367": {
+      "commit": "de6ad21347930bedf4e3b9e27a8b5139b6f8b10b",
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+          "markers": [
+            "Suggest wording from an achievement",
+            "Check evidence",
+            "Edit achievement",
+            "Confirm edits",
+            "Take a copy of your Record",
+            "/api/record/export"
+          ]
+        }
+      ],
+      "migration": "20261214183207"
+    },
+    "368": {
+      "commit": "79aac176b83351609b27a348832c3278dc190692",
+      "assets": [
+        {
+          "route": "record",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-52d11c37cd5150c8.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "9adedceead908a081e692cd4c0e1726b3b7bfe7a449f80c0d150a1ddb1cf3508",
+          "markers": [
+            "Suggest wording from an achievement",
+            "Check evidence",
+            "Edit achievement",
+            "Confirm edits",
+            "Take a copy of your Record",
+            "/api/record/export"
+          ]
+        }
+      ]
+    },
+    "369": {
+      "commit": "b2ccf52eb914a76e6093d3df4e1199038a711361",
+      "assets": [
+        {
+          "route": "role-intelligence",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/role-intelligence/page-13c9a60ee1bf31e1.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "a67d5750e4546a5597166f6d3455773bfc597819ab49feb095223005a9d74c92",
+          "markers": [
+            "Edit suggested action",
+            "No action is sent"
+          ]
+        },
+        {
+          "route": "network-intelligence",
+          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/network-intelligence/page-7f7942134eee1951.js?dpl=dpl_FcFoSMQzGkcxDoivmtZxLvvLU1vt",
+          "hash": "25744123dc492313740d8ef45f51fbc9724f2e7eb4b51e08c28b0b8bfc09db4f",
+          "markers": [
+            "Edit suggested action",
+            "No action is sent"
+          ]
+        }
+      ]
+    }
+  }
+}

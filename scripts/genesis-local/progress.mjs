@@ -74,8 +74,27 @@ const releaseNine = new Map([
   [359,["f101d82dd7bf0530f26a8963ac4bfe02277611a9","reset-password",["error_code","invalid or has expired"],"8d45e9e11785d996dc055c76fdda00fdce3e448584e6b16cb365fbc2fbeff06c"]],
   [358,["b34d25056a9eb1a0cdbbd0773fc3a16a96972e37","record",["My saved achievements","playbook-achievements.json"],"f09f2b537c4396399b288c81a92a2fa09707b45287d96af0b9af3b013b1f42a8"]]
 ]);
+const wave=JSON.parse(readFileSync(join(here,"../../docs/operations/playbook-progress/mission-plan/second-wave/live.json"),"utf8"));
+function confirmedWave(pr,id,read) {
+  const entry=wave.changes[pr.number];
+  if(!entry || pr.state!=="MERGED" || entry.commit!==pr.headRefOid) return;
+  try {
+    for(const proof of entry.assets){
+      const page=read(site+"/"+proof.route).toString();
+      if(!page.includes('data-dpl-id="'+wave.deployment+'"') || !proof.asset.startsWith(site+"/_next/static/chunks/") ||
+         !page.includes(proof.asset.slice(site.length)) || createHash("sha256").update(read(proof.asset)).digest("hex")!==proof.hash) return;
+    }
+    if(!entry.assets.length)return;
+    const first=entry.assets[0];
+    return {number:pr.number,name:labels[id],...first,assets:entry.assets,commit:entry.commit,deployment:wave.deployment,
+      url:site+"/"+first.route,status:"Live",...(entry.migration?{migration:entry.migration}:{}),
+      reason:"Verified production deployment and asset hashes. Signed-in testing remains isolated."};
+  }catch{return;}
+}
 export function feature(pr,read=get){
   const {approved,green,id}=reviewState(pr);
+  const current=confirmedWave(pr,id,read);
+  if(current)return current;
   const proof=releaseNine.get(pr.number);
   if(proof && pr.state==="MERGED" && pr.headRefOid===proof[0]){
     const [row]=published(read,[[pr.number,labels[id],proof[1],proof[2]]]);
@@ -137,7 +156,9 @@ export function refresh(root,output,report){
   const snapshot=join(output,"progress.json");
   const previous=existsSync(snapshot)?JSON.parse(readFileSync(snapshot,"utf8")).features.filter(f=>f.commit).map(f=>f.number):[];
   const prs=queuePRs([...previous,363,364,365,366,367,368,369]);
-  const features=linkFeatures([...prs.map(pr=>feature(pr)),...published()],missions);
+  const cache=new Map();
+  const read=url=>{if(!cache.has(url))cache.set(url,get(url));return cache.get(url);};
+  const features=linkFeatures([...prs.map(pr=>feature(pr,read)),...published(read)],missions);
   for(const job of report?.jobs??[]){
     if(job.url||prs.some(p=>p.headRefName==="agent/pbos-queue-"+job.id))continue;
     const failed=report.status==="failed";
