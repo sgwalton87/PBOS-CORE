@@ -33,3 +33,19 @@ test("disallow active markup, external links and non-checkbox inputs",()=>{
     assert.throws(()=>inspect("<details>"+snippet+"</details>",{topics:[]}),/Unexpected tag|attributes|external references|checkbox inputs|literal JSX/);
   }
 });
+
+test("scenario profile rejects unapproved fields and code",()=>{
+  for(const snippet of ["{scenario.private}","{impact.other}","{fetch()}","{scenario.title.trim()}","{...scenario}","{scenario['title']}"]){
+    assert.throws(()=>inspect("<details><summary>Estimate</summary><p>"+snippet+"</p></details>",{kind:"scenario",topics:[]}),/literal JSX/);
+  }
+});
+
+test("scenario validation requires live data and financial safeguards",()=>{
+  const check=text=>inspect("<details><summary>Estimate</summary><p>"+text+"</p></details>",{kind:"scenario",topics:[]});
+  const fields="{scenario.title} {impact.scholarshipImpact}";
+  assert.throws(()=>check("{scenario.title}"),/impact.scholarshipImpact/);
+  assert.throws(()=>check(fields),/guaranteed/);
+  assert.throws(()=>check(fields+" not a guaranteed award"),/advice/);
+  assert.throws(()=>check(fields+" not a guaranteed award, not financial advice"),/financial aid office/);
+  assert.throws(()=>check(fields+" not a guaranteed award, not financial advice, financial aid office $300"),/hard-coded/);
+});

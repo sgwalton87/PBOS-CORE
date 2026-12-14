@@ -1,0 +1,12 @@
+{
+  "id": "048-requirement-fin-06",
+  "path": "components/intelligence-platform/ScenarioLab.tsx",
+  "attempt": 1,
+  "history": [
+    "Previous failure: Body must show the selected scenario title and exact live estimate inside paragraphs"
+  ],
+  "widths": [
+    390,
+    1100
+  ]
+}

@@ -80,3 +80,11 @@ Use draft instead of prepare only for authorized publication. That mode creates 
 The backlog mode does not use the earlier two preset profiles. It matches requirement matrix section names to paths, scans JSX structure for a unique insertion point, and restricts proposals to student self-checks in suitable components. It evaluates eligible functional items, not every engineering task. Inspect coverage.json for skipped work. Domain matching and content checks are heuristic. They do not establish factual accuracy or requirement closure. Only literal, constrained elements are accepted. Targeted lint, keyboard and pointer checks run before local commit. Unit tests, full lint and build gate publication.
 
 For a hosted run, cycle.mjs prepare and hosted.mjs pack execute with read permissions. Only a small candidate record crosses jobs. A fresh job runs hosted.mjs publish, rechecks eligibility and duplicate claims, reconstructs the source from the approved base and verifies the exact file hash. It requires a scheduled main-branch event to publish. Branch and manual runs cannot publish through that entry point. No model or application code runs in the publisher. Avoid adding credentials to either the prompt or the model environment.
+
+## Scenario disclosures
+
+The development branch also supports a narrow type of context-dependent student guidance. If a compatible scenario requirement and an unclaimed ScenarioLab are present, the selector prioritizes that capability over more checklists. Only the current scenario title and the scholarship estimate are allowed as literal JSX property expressions. The model writes the panel itself. No new calculations, URLs, handlers or custom scripts are permitted.
+
+The candidate must bind both values, avoid hard-coded amounts, and tell students that estimates are not guaranteed awards or financial advice. Automated text checks cannot certify expert review. The browser exercises the existing scenario controls with pointer and keyboard input and compares panel text with the visible metric and selected title. These checks run in isolation and do not establish production readiness.
+
+Hosted execution remains pinned to its workflow revision. Publishing PBOS-CORE code on the development branch does not automatically update the scheduled worker.

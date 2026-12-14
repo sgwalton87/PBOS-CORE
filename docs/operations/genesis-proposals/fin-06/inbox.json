@@ -1,0 +1,275 @@
+{
+  "repo": "sgwalton87/playbook-platform",
+  "revision": "3caef4cd4ec22c25cb66b3506c967f9b941fb139",
+  "excluded": [
+    "048-requirement-sch-05",
+    "048-requirement-men-03",
+    "048-requirement-sch-06",
+    "048-requirement-arch-08"
+  ],
+  "tasks": [
+    {
+      "id": "048-requirement-arch-02",
+      "title": "Complete ARCH-02: Engines consume minimum-necessary authorized projections"
+    },
+    {
+      "id": "048-requirement-arch-03",
+      "title": "Complete ARCH-03: Proposed intelligence never silently becomes fact"
+    },
+    {
+      "id": "048-requirement-arch-05",
+      "title": "Complete ARCH-05: Updates use validation, permission and established workflows"
+    },
+    {
+      "id": "048-requirement-arch-07",
+      "title": "Complete ARCH-07: Outputs carry source, generation time and engine version"
+    },
+    {
+      "id": "048-requirement-arch-09",
+      "title": "Complete ARCH-09: Evidence verification captures actor, claim, time, status, provenance/revocation"
+    },
+    {
+      "id": "048-requirement-arch-10",
+      "title": "Complete ARCH-10: RLS/application permissions agree"
+    },
+    {
+      "id": "048-requirement-csr-04",
+      "title": "Complete CSR-04: One typed read projection"
+    },
+    {
+      "id": "048-requirement-csr-05",
+      "title": "Complete CSR-05: Explicit proposed-write commands with actor/source/consent/idempotency"
+    },
+    {
+      "id": "048-requirement-csr-06",
+      "title": "Complete CSR-06: Correction/deletion/revocation/portability lifecycle"
+    },
+    {
+      "id": "048-requirement-cmp-04",
+      "title": "Complete CMP-04: Consume authorized full Record projection"
+    },
+    {
+      "id": "048-requirement-cmp-05",
+      "title": "Complete CMP-05: Include evidence links, missing-data disclosure, time/version/confidence"
+    },
+    {
+      "id": "048-requirement-cmp-06",
+      "title": "Complete CMP-06: Scholar controls lifecycle and network escalation"
+    },
+    {
+      "id": "048-requirement-res-03",
+      "title": "Complete RES-03: Preserve IDs, verification, dates, issuer, outcomes"
+    },
+    {
+      "id": "048-requirement-res-04",
+      "title": "Complete RES-04: Scholar selection/order/edit and explained tailoring"
+    },
+    {
+      "id": "048-requirement-res-05",
+      "title": "Complete RES-05: Accessible structured/PDF snapshot and expiry enforcement"
+    },
+    {
+      "id": "048-requirement-res-06",
+      "title": "Complete RES-06: Generated language is draft; no fabricated metrics"
+    },
+    {
+      "id": "048-requirement-sch-02",
+      "title": "Complete SCH-02: Read academic/leadership/service/certificate/badge signals"
+    },
+    {
+      "id": "048-requirement-sch-04",
+      "title": "Complete SCH-04: Typed eligibility, sponsor/source/freshness/deadline/award/renewal"
+    },
+    {
+      "id": "048-requirement-fin-02",
+      "title": "Complete FIN-02: General versioned competency/curriculum/milestone graph"
+    },
+    {
+      "id": "048-requirement-fin-03",
+      "title": "Complete FIN-03: Keep real financial data distinct from coins/rewards"
+    },
+    {
+      "id": "048-requirement-fin-04",
+      "title": "Complete FIN-04: Record completion as existing achievement/evidence"
+    },
+    {
+      "id": "048-requirement-fin-05",
+      "title": "Complete FIN-05: Sensitive values private; support sharing is explicit"
+    },
+    {
+      "id": "048-requirement-fin-06",
+      "title": "Complete FIN-06: Education-not-advice scenarios with expert/safety review"
+    },
+    {
+      "id": "048-requirement-men-02",
+      "title": "Complete MEN-02: Role-aware least-privilege permissions"
+    },
+    {
+      "id": "048-requirement-men-04",
+      "title": "Complete MEN-04: Scholar invitation/accept/decline/end controls"
+    },
+    {
+      "id": "048-requirement-men-05",
+      "title": "Complete MEN-05: Easy block/report and safeguarding"
+    },
+    {
+      "id": "048-requirement-men-06",
+      "title": "Complete MEN-06: Prefer/strengthen existing trusted relationships"
+    },
+    {
+      "id": "048-requirement-car-03",
+      "title": "Complete CAR-03: Versioned career/pathway concepts with evidence requirements"
+    },
+    {
+      "id": "048-requirement-car-04",
+      "title": "Complete CAR-04: Multiple alternatives and reversible goal revision/history"
+    },
+    {
+      "id": "048-requirement-car-05",
+      "title": "Complete CAR-05: Separate aspiration from verified competency"
+    },
+    {
+      "id": "048-requirement-car-06",
+      "title": "Complete CAR-06: External labor data is sourced and dated"
+    },
+    {
+      "id": "048-requirement-rec-02",
+      "title": "Complete REC-02: Consented evidence preview/reference; no copied truth"
+    },
+    {
+      "id": "048-requirement-rec-03",
+      "title": "Complete REC-03: Recommender identity and independent letter control"
+    },
+    {
+      "id": "048-requirement-rec-04",
+      "title": "Complete REC-04: Accept/decline/reminder preference/draft/upload/submit lifecycle"
+    },
+    {
+      "id": "048-requirement-rec-05",
+      "title": "Complete REC-05: Immutable snapshot, withdrawal/expiry, audit/retention"
+    },
+    {
+      "id": "048-requirement-rec-06",
+      "title": "Complete REC-06: Assisted drafting cites evidence, discloses help, never auto-submits"
+    }
+  ],
+  "files": [
+    "app/albums/page.tsx",
+    "app/athlete-abroad-os/page.tsx",
+    "app/badges/page.tsx",
+    "app/brand-partner-os/applicants/page.tsx",
+    "app/certificates/page.tsx",
+    "app/check-email/page.tsx",
+    "app/community-events/page.tsx",
+    "app/compass/page.tsx",
+    "app/dashboard/page.tsx",
+    "app/events/replays/page.tsx",
+    "app/fafsa/page.tsx",
+    "app/invitations/received/page.tsx",
+    "app/mentor-connect/page.tsx",
+    "app/messages/meeting-links/page.tsx",
+    "app/profile/privacy/page.tsx",
+    "app/record/page.tsx",
+    "app/recruiting/timeline/page.tsx",
+    "app/scholar-athlete-os/page.tsx",
+    "app/scholarships/page.tsx",
+    "app/store/page.tsx",
+    "app/studio/beta-33/page.tsx",
+    "app/studio/beta-34-audit/page.tsx",
+    "app/studio/connected-journey-qa/page.tsx",
+    "app/studio/design-schema-audit/page.tsx",
+    "app/studio/visual-qa/page.tsx",
+    "components/CollegeSearch.tsx",
+    "components/ProfileAvatar.tsx",
+    "components/ThemeProvider.tsx",
+    "components/ThemeToggle.tsx",
+    "components/academic-intelligence/AcademicIntelligenceSummary.tsx",
+    "components/academic/CollegePriorityManager.tsx",
+    "components/action-routing/ActionRoutingCenter.tsx",
+    "components/application-workspace/ApplicationSupportRequestPanel.tsx",
+    "components/athlete-abroad/AthleteAbroadReadinessGate.tsx",
+    "components/beta34/Beta34Dashboard.tsx",
+    "components/brand/BrandEvidenceReviewPanel.tsx",
+    "components/brand/BrandRegistrationFields.tsx",
+    "components/brand/SosEvidenceSnapshot.tsx",
+    "components/collaboration/CollaborationLayer.tsx",
+    "components/college/CollegeSearch.tsx",
+    "components/community/CommunityEvidenceReviewPanel.tsx",
+    "components/community/CommunityPartnerEvidenceUpload.tsx",
+    "components/compass/CompassCoreCard.tsx",
+    "components/core-journey/CoreJourneyDashboard.tsx",
+    "components/courses/CourseDetailHeader.tsx",
+    "components/dashboard/ScholarDashboardExperience.tsx",
+    "components/economy/EconomyCommandCenter.tsx",
+    "components/experience/ExperienceModeBanner.tsx",
+    "components/feed/ReportStoryControl.tsx",
+    "components/gamification/GamificationCenter.tsx",
+    "components/guided/ScholarJourneyModules.tsx",
+    "components/intelligence-platform/IntelligencePlatformDashboard.tsx",
+    "components/intelligence-platform/RecommendationCenter.tsx",
+    "components/intelligence-platform/ScenarioLab.tsx",
+    "components/living-scholar/AcademicDNAVisualizer.tsx",
+    "components/living-scholar/LivingScholar.tsx",
+    "components/living-scholar/MorningBrief.tsx",
+    "components/living-scholar/OpportunityGalaxy.tsx",
+    "components/living-scholar/OracleCopilot.tsx",
+    "components/living-scholar/ScholarTimeline.tsx",
+    "components/messages/PlaybookInbox.tsx",
+    "components/network-intelligence/NetworkIntelligenceDashboard.tsx",
+    "components/network/ConnectionButton.tsx",
+    "components/opportunities/OpportunityFeed.tsx",
+    "components/opportunity-graph/OpportunityGraphCard.tsx",
+    "components/opportunity-toolkit/OpportunityToolkitDashboard.tsx",
+    "components/playbook-record/CreateAchievementForm.tsx",
+    "components/portfolio/OpportunityMeter.tsx",
+    "components/portfolio/PortfolioCompletion.tsx",
+    "components/portfolio/PortfolioDNA.tsx",
+    "components/portfolio/PortfolioEngine.tsx",
+    "components/portfolio/PortfolioHero.tsx",
+    "components/portfolio/PortfolioStats.tsx",
+    "components/profile/AboutCard.tsx",
+    "components/profile/ActivityProfileField.tsx",
+    "components/profile/BrandPartnerLogoControl.tsx",
+    "components/profile/ProfileHero.tsx",
+    "components/profile/ProfileStats.tsx",
+    "components/profile/SportPositionField.tsx",
+    "components/recommenders/RecommenderWorkflowDashboard.tsx",
+    "components/reward-economy/RewardEconomyDashboard.tsx",
+    "components/role-intelligence/RoleIntelligenceCenter.tsx",
+    "components/role-os/CanonicalRoleIdentityBoundary.tsx",
+    "components/role-os/RoleOSDashboard.tsx",
+    "components/role-os/RoleSelect.tsx",
+    "components/role-os/VerifiedRoleActivationBridge.tsx",
+    "components/role-os/dashboards/RoleDashboardExperience.tsx",
+    "components/scholar-network/ScholarNetworkDashboard.tsx",
+    "components/scholar/ScholarOpportunityGraphSection.tsx",
+    "components/scholar/ScholarRecordDashboard.tsx",
+    "components/scholar/ScholarRecordSummary.tsx",
+    "components/shell/ActiveScholarContextSelector.tsx",
+    "components/store-v2/StoreV2.tsx",
+    "components/studio/StudioDashboard.tsx",
+    "components/studio/StudioHeader.tsx",
+    "components/studio/StudioSidebar.tsx",
+    "components/studio/architecture/ArchitectureViewer.tsx",
+    "components/studio/docs/DocumentationCenter.tsx",
+    "components/studio/release/ReleaseManager.tsx",
+    "components/studio/sdk/SDKExplorer.tsx",
+    "components/studio/system-map/SystemMap.tsx",
+    "components/studio/themes/ThemeManager.tsx",
+    "components/studio/tools/EventMonitor.tsx",
+    "components/studio/tools/IntelligenceInspector.tsx",
+    "components/studio/tools/LearnerSimulator.tsx",
+    "components/studio/tools/OracleConsole.tsx",
+    "components/support-network-live/SupportNetworkLiveCenter.tsx",
+    "components/support-network/LiveSupportRelationships.tsx",
+    "components/support-network/SupportNetworkMap.tsx",
+    "components/timeline/ScholarTimeline.tsx",
+    "components/trust/CommunityVettingJourney.tsx",
+    "components/trust/ContentSafetyMenu.tsx",
+    "components/trust/TrustScoreCard.tsx",
+    "components/ui/PlaybookPage.tsx",
+    "components/ui/actions/IconButton.tsx",
+    "components/ui/providers/ThemeProvider.tsx",
+    "components/workflows/SupportWorkflowTracker.tsx"
+  ]
+}

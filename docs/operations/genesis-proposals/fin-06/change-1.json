@@ -1,0 +1,17 @@
+{
+  "model": "Qwen2.5-Coder-7B-Instruct-Q4_K_M",
+  "modelSha": "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c",
+  "revision": "3caef4cd4ec22c25cb66b3506c967f9b941fb139",
+  "inputSha256": "56441a9f90e8eb1cec2c5287d7ca6fb3be5e3a8bb17fd023fedaa9680ab190db",
+  "responseSha256": "9c3b6617965fa84cefcc5e6b1a40d042eed44a2eed984707ea2ca39cffbe4094",
+  "seed": 80,
+  "result": {
+    "title": "Scholarship Estimate Disclosure",
+    "edits": [
+      {
+        "search": "      <ExplanationPanel explanation={explanation} />",
+        "replacement": "<details><summary>Scenario Lab Scholarship Estimate</summary><p>The estimate shown for {scenario.title} is based on the current engine parameters and does not guarantee a scholarship award. This is not financial advice. For the most accurate and up-to-date information, please check with the financial aid office.</p><p>The estimated scholarship impact for {scenario.title} is {impact.scholarshipImpact}. This amount is a simulation and may vary based on additional factors not considered in the current model.</p></details>\n      <ExplanationPanel explanation={explanation} />"
+      }
+    ]
+  }
+}

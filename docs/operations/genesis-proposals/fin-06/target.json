@@ -1,0 +1,7 @@
+{
+  "kind": "scenario",
+  "path": "components/intelligence-platform/ScenarioLab.tsx",
+  "anchor": "      <ExplanationPanel explanation={explanation} />",
+  "context": "Education-not-advice scenarios with expert/safety review",
+  "topics": []
+}

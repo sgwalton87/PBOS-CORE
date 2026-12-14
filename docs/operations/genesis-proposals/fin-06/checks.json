@@ -1,0 +1,5 @@
+{
+  "commit": "7010a2178f41d680e2b4cc18fe4fd0dcc842299c",
+  "summary": "Students can open an explanation of the current simulated scholarship impact. It follows the selected scenario without changing the calculation. Scoped unit tests, lint and production build passed. Chromium checked the live label and estimate across all five scenarios, keyboard and pointer controls, and collapse/reopen at 390 and 1100 px. No accounts or remote data used. This is a partial requirement. Content governance and expert review remain open.",
+  "proof": "[Pinned worker](https://github.com/sgwalton87/PBOS-CORE/tree/9b4de1eefe4384db4fc29af2202ff26f12155391/scripts/genesis-local) · Model response SHA-256 `9c3b6617965fa84cefcc5e6b1a40d042eed44a2eed984707ea2ca39cffbe4094`"
+}

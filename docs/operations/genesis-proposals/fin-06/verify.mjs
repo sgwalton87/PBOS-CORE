@@ -1,0 +1,28 @@
+import {readFileSync} from "node:fs";
+import {execFileSync} from "node:child_process";
+import {createHash} from "node:crypto";
+import assert from "node:assert/strict";
+
+const read=name=>JSON.parse(readFileSync(new URL(name+".json",import.meta.url),"utf8"));
+const git=(...args)=>execFileSync("git",args,{encoding:"utf8"});
+const {head,sha256}=read("run");
+const {revision,tasks}=read("inbox");
+const {id,path,attempt}=read("verified");
+assert(tasks.some(t=>t.id===id));
+assert.equal(read("decision").result.id,id);
+assert.equal(git("rev-parse",head+"^").trim(),revision);
+const original=git("show",revision+":"+path);
+const proposal=read("proposal-"+attempt);
+assert.equal(proposal.revision,revision);
+const change=read("change-"+attempt);
+const [edit]=change.result.edits;
+assert.equal(original.split(edit.search).length,2);
+assert.equal(edit.replacement,proposal.result.jsx+"\n"+edit.search);
+const actual=git("show",head+":"+path);
+assert.equal(original.replace(edit.search,()=>edit.replacement),actual);
+assert.equal(createHash("sha256").update(actual).digest("hex"),sha256);
+const config=JSON.parse(git("show",revision+":vercel.json"));
+config.git.deploymentEnabled["agent/genesis-"+id+"-"+revision.slice(0,10)]=false;
+assert.deepEqual(config,JSON.parse(git("show",head+":vercel.json")));
+assert.deepEqual(git("diff","--name-only",revision,head).trim().split("\n"),[path,"docs/INTELLIGENCE/FIN-06_SELF_CHECK.md","vercel.json"]);
+console.log("PASS",head,sha256);
