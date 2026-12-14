@@ -59,15 +59,32 @@ export function published(read=get,inventory=releases){
   });
   return rows;
 }
+// Pinned observations for the December 14 deployment. A new release needs fresh database evidence.
+const releaseNine = new Map([
+  [362,["02bb82ce34e0827d7afabcd6d217bcd20a77242c","record",["My saved achievements","playbook-achievements.json"],"f09f2b537c4396399b288c81a92a2fa09707b45287d96af0b9af3b013b1f42a8"]],
+  [361,["88a19f46b9b17265f39d720c5008bb07658aef45","transcript",["/api/record/learning","credentials and badges"],"bc5d02c0b2647ad9595008bba60992694eefd3b5a812fc7fbe238f9dcaaf0c60"]],
+  [360,["3f8ca1945e5b7bb136c7d8f826a0bc0f092e93b9","record",["Confirm and save achievement","/api/record/achievement-command"],"f09f2b537c4396399b288c81a92a2fa09707b45287d96af0b9af3b013b1f42a8"]],
+  [359,["f101d82dd7bf0530f26a8963ac4bfe02277611a9","reset-password",["error_code","invalid or has expired"],"8d45e9e11785d996dc055c76fdda00fdce3e448584e6b16cb365fbc2fbeff06c"]],
+  [358,["b34d25056a9eb1a0cdbbd0773fc3a16a96972e37","record",["My saved achievements","playbook-achievements.json"],"f09f2b537c4396399b288c81a92a2fa09707b45287d96af0b9af3b013b1f42a8"]]
+]);
 export function feature(pr,read=get){
   const {approved,green,id}=reviewState(pr);
+  const proof=releaseNine.get(pr.number);
+  if(proof && pr.state==="MERGED" && pr.headRefOid===proof[0]){
+    const [row]=published(read,[[pr.number,labels[id],proof[1],proof[2]]]);
+    if(row.deployment==="dpl_547V2rZeN9ap7887ygcmPKr796ry" && row.hash===proof[3]){
+      const database=[360,362].includes(pr.number);
+      return {...row,commit:pr.headRefOid,...(database?{migration:"20261214175608"}:{}),
+        reason:database?"Production migration 20261214175608 and permissions verified December 14. No issuers assigned.":"Live bundle and signed-out browser checks passed. Signed-in tests used isolated accounts."};
+    }
+  }
   if(pr.state==="MERGED"&&pendingReleases.has(id)){
     const [live]=published(read,[[pr.number,labels[id],...pendingReleases.get(id)]]);
     if(live.status==="Live")return {...live,commit:pr.headRefOid};
   }
   if (pr.state==="MERGED" && pr.number===357 && pr.headRefOid==="610db689cbecfbecf9149e87a203b5af1fe9a6a3") {
     const [row]=published(read,[[357,labels[id],"community-partner-os",["Submit for another review","Upload verification documents","x-verification-revision"]]]);
-    if(row.deployment==="dpl_EKMz7tsjupmmmCMQFtgXUAmdtcdZ" &&
+    if(["dpl_EKMz7tsjupmmmCMQFtgXUAmdtcdZ","dpl_547V2rZeN9ap7887ygcmPKr796ry"].includes(row.deployment) &&
       row.hash==="31e5158cb46ed58aec21341c9a850b896e2e2738601087bf55766f06bed13bf1") {
       return {...row,commit:pr.headRefOid,migration:"20261214170905",
         reason:"Production upload controls, private storage and anonymous denials verified. A disposable account passed signed-in resubmission in isolation."};
@@ -80,7 +97,7 @@ export function feature(pr,read=get){
   ]);
   if (pr.state==="MERGED" && recordHeads.has(pr.number) && recordHeads.get(pr.number)===pr.headRefOid) {
     const [row]=published(read,[[pr.number,labels[id],"record",["My record summary","/api/record/summary","Confirm removal","playbook-summary.json"]]]);
-    const verified=["dpl_36T14sme98oUUz541FYyKsxzqdPS","dpl_EKMz7tsjupmmmCMQFtgXUAmdtcdZ"].includes(row.deployment) &&
+    const verified=(row.deployment==="dpl_547V2rZeN9ap7887ygcmPKr796ry" && row.hash==="f09f2b537c4396399b288c81a92a2fa09707b45287d96af0b9af3b013b1f42a8") || ["dpl_36T14sme98oUUz541FYyKsxzqdPS","dpl_EKMz7tsjupmmmCMQFtgXUAmdtcdZ"].includes(row.deployment) &&
       row.hash==="ae95659fef41c7311fa191bd0536d5beafeebf6fcf0c766d832be077c24530fd";
     if(verified)return {...row,commit:pr.headRefOid,migration:"20261214162220",
       reason:"Combined release #355 and #356 verified on December 14. Production schema and signed-out boundary checked. Signed-in testing used isolated accounts."};
