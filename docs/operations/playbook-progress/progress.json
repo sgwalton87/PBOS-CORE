@@ -1,7 +1,62 @@
 {
-  "at": "2026-12-14T18:35:02.987Z",
+  "at": "2026-12-14T18:52:12.091Z",
   "main": "f4c3f7f81a71e8c1c87209dec9cf80548de14547",
   "features": [
+    {
+      "number": 374,
+      "name": "Expiring portfolio links",
+      "status": "In progress",
+      "reason": "Independent review pending · checks incomplete · draft",
+      "commit": "66a9c5e8f9dad74de2007c59e8fbeffb6f6e3b7b",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/374/files",
+      "missionId": "048-requirement-csr-06",
+      "contribution": "CSR-06 · Partial requirement",
+      "remaining": "Verify signed-out links and retention rules."
+    },
+    {
+      "number": 373,
+      "name": "Assigned issuer decisions",
+      "status": "In progress",
+      "reason": "Independent review pending · checks incomplete · draft",
+      "commit": "1166e7ffffc39e7a8c71196f2f1050266aac5a76",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/373/files",
+      "missionId": "048-requirement-arch-09",
+      "contribution": "ARCH-09 · Partial requirement",
+      "remaining": "Verify withdrawal with an independently assigned issuer."
+    },
+    {
+      "number": 372,
+      "name": "Confirmed profile edits",
+      "status": "In progress",
+      "reason": "Independent review pending · checks incomplete · draft",
+      "commit": "b0cea7e60264acdf7318532fdcbb1856df2b971a",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/372/files",
+      "missionId": "048-requirement-arch-05",
+      "contribution": "ARCH-05 · Partial requirement",
+      "remaining": "Verify deployed revisions, retries and competing sessions."
+    },
+    {
+      "number": 371,
+      "name": "Preserve unknown credits and A–G totals",
+      "status": "In progress",
+      "reason": "Independent review pending · applicable checks passed · draft",
+      "commit": "910c8d9d5c1993d92405add95dc8662410840ace",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/371/files",
+      "missionId": "048-requirement-csr-04",
+      "contribution": "CSR-04 · Partial requirement",
+      "remaining": "Verify all academic consumers with incomplete transcripts."
+    },
+    {
+      "number": 370,
+      "name": "Authorized network suggestions",
+      "status": "In progress",
+      "reason": "Independent review pending · applicable checks passed · draft",
+      "commit": "d47c9026e1c1b41575de1b621e3988f2944c8d95",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/370/files",
+      "missionId": "048-requirement-arch-03",
+      "contribution": "ARCH-03 · Partial requirement",
+      "remaining": "Confirm real account counts and scope changes across devices."
+    },
     {
       "number": 367,
       "name": "Achievement revisions and removal",

@@ -1,5 +1,10 @@
 // Evidence links only. Never write a mission status from a production bundle match.
 const links=[
+  ["ARCH-03", ["Authorized network suggestions"], "Confirm real account counts and scope changes across devices."],
+  ["CSR-04", ["Preserve unknown credits and A–G totals"], "Verify all academic consumers with incomplete transcripts."],
+  ["ARCH-05", ["Confirmed profile edits"], "Verify deployed revisions, retries and competing sessions."],
+  ["ARCH-09", ["Assigned issuer decisions"], "Verify withdrawal with an independently assigned issuer."],
+  ["CSR-06", ["Expiring portfolio links"], "Verify signed-out links and retention rules."],
   ["CSR-06",["Six-section Record download"],"Verify authenticated downloads and the retention policy."],
   ["ARCH-03",["Editable role and network recommendations"],"Check proposal decisions without record changes across devices."],
   ["PHASE-01",["Private session guard"],"Confirm recovery and session transitions across private pages."],

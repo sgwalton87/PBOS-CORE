@@ -16,6 +16,10 @@
 
 [Review and release tracker](../README.md) · [Full plan](README.md) · [Community Partner resubmission](../partner-documents/README.md) is a separate onboarding repair.
 
+## Pending work for missions 1–9
+
+[Individual review links and comments for #370–374](third-wave/README.md) · Five drafts. No production changes in this group.
+
 ## Production release #363–369 · December 14, 2026
 
 [Isolated 36-file release](https://github.com/sgwalton87/playbook-platform/compare/f44290d9c72761f2b109cb0eb231ba2310379ba0...86645365f37fac2a0a66918d8206dfa4fce49fd5) · [Production approval](https://github.com/sgwalton87/playbook-platform/pull/369#issuecomment-7709634430) · **Live**. These changes were authored by Codex. PBOS ran local evidence checks. The scheduler remains outside this work.

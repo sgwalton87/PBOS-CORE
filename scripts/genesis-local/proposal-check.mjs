@@ -29,6 +29,7 @@ try {
       const req=route.request(),url=new URL(req.url());
       if(req.method()!=="GET"||url.origin!=="http://localhost"){unexpected.push(req.method());return route.abort();}
       if(req.isNavigationRequest())return route.fulfill({contentType:"text/html",body:'<!doctype html><style>'+tokens+' *{box-sizing:border-box}body{font:16px system-ui}'+code(".css")+'</style><div id="root"></div>'});
+      if(url.pathname==="/api/support-network/summary")return route.fulfill({json:{version:1,active:2,pending:0,helpers:1}});
       if(url.pathname==="/api/record/summary")return route.fulfill({json:{record:{id:"r",summary:"Original",revision:"v"}}});
       if(url.pathname==="/api/record/achievements")return route.fulfill({json:{version:1,items:[{sourceId:"a",title:"Garden"}],next:null}});
       unexpected.push(url.pathname);return route.abort();

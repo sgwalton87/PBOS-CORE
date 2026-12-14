@@ -22,6 +22,11 @@ const releases=[
   [342,"Events with spare capacity","events",["Only show events with spare capacity","hasAvailability"]]
 ];
 const labels={
+  "authorized-suggestions":"Authorized network suggestions",
+  "academic-unknowns":"Preserve unknown credits and A–G totals",
+  "profile-revision":"Confirmed profile edits",
+  "issuer-decisions":"Assigned issuer decisions",
+  "record-link-controls":"Expiring portfolio links",
   "portable-record":"Six-section Record download",
   "proposal-controls":"Editable role and network recommendations",
   "identity-boundary":"Private session guard",
@@ -155,7 +160,7 @@ export function refresh(root,output,report){
   const missions=JSON.parse(run(join(here,"../../node_modules/.bin/tsx"),[join(here,"progress-plan.ts"),resolve(root),main]));
   const snapshot=join(output,"progress.json");
   const previous=existsSync(snapshot)?JSON.parse(readFileSync(snapshot,"utf8")).features.filter(f=>f.commit).map(f=>f.number):[];
-  const prs=queuePRs([...previous,363,364,365,366,367,368,369]);
+  const prs=queuePRs([...previous,363,364,365,366,367,368,369,370,371,372,373,374]);
   const cache=new Map();
   const read=url=>{if(!cache.has(url))cache.set(url,get(url));return cache.get(url);};
   const features=linkFeatures([...prs.map(pr=>feature(pr,read)),...published(read)],missions);
