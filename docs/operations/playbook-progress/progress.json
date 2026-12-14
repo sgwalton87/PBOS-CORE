@@ -1,7 +1,15 @@
 {
-  "at": "2026-12-14T06:58:27.231Z",
+  "at": "2026-12-14T07:03:12.008Z",
   "main": "3484a0cc80a45ee0bcde7c671d731e6939f3aaff",
   "features": [
+    {
+      "number": 353,
+      "name": "Career aspiration and evidence labels",
+      "status": "In progress",
+      "reason": "Independent review pending · checks incomplete · draft",
+      "commit": "de8e81601def54f700689a669451f5f7bd8b75db",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/353/files"
+    },
     {
       "number": 352,
       "name": "Career comparison and goal history",

@@ -1,0 +1,20 @@
+{
+  "base": "3484a0cc80a45ee0bcde7c671d731e6939f3aaff",
+  "mode": "operator-drafts",
+  "status": "drafted",
+  "jobs": [
+    {
+      "id": "career-aspiration",
+      "paths": [
+        "app/journey/page.tsx"
+      ],
+      "hashes": [
+        "82fb156acdfd8f6df42c8bedfea427747fa668c1e0d428d8828ff45c79c01c44"
+      ],
+      "suite": "aspiration",
+      "commit": "de8e81601def54f700689a669451f5f7bd8b75db",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/353"
+    }
+  ],
+  "progressAt": "2026-12-14T07:01:51.102Z"
+}
