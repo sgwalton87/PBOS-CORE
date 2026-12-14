@@ -9,3 +9,5 @@ Playbook OS Engineering · December 14, 2026
 The isolated browser checks used mocked data. The checklist prompts students to examine a reference, copying and accuracy. It neither obtains consent nor provides a reference preview. REC-02 remains partial. The student choices reset on reload.
 
 [Build, lint and unit test summary](checks.txt)
+
+[Queue snapshot after PR 334](queue.json) applies the pinned discovery function to the remaining inbox and excludes claimed screens. The count describes this worker and this inbox only. It does not measure project completion.

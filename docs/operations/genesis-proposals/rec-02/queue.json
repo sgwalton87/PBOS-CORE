@@ -1,0 +1,189 @@
+{
+  "source": "99e8b58305172eadb9cd6386be9163f4cbb44265",
+  "runtime": "6adba05418451cb97e26d48ca31f36da9518d778",
+  "excludedPRs": [
+    328,
+    329,
+    331,
+    332,
+    334
+  ],
+  "remaining": 34,
+  "compatible": 0,
+  "reasons": {
+    "Requires a different implementation capability": 23,
+    "No matching interactive screen": 11
+  },
+  "audit": [
+    {
+      "id": "048-requirement-arch-02",
+      "section": "Cross-Cutting Architecture Requirements",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-arch-03",
+      "section": "Cross-Cutting Architecture Requirements",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-arch-05",
+      "section": "Cross-Cutting Architecture Requirements",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-arch-07",
+      "section": "Cross-Cutting Architecture Requirements",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-arch-09",
+      "section": "Cross-Cutting Architecture Requirements",
+      "reason": "No matching interactive screen"
+    },
+    {
+      "id": "048-requirement-arch-10",
+      "section": "Cross-Cutting Architecture Requirements",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-csr-04",
+      "section": "Canonical Student Record",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-csr-05",
+      "section": "Canonical Student Record",
+      "reason": "No matching interactive screen"
+    },
+    {
+      "id": "048-requirement-csr-06",
+      "section": "Canonical Student Record",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-cmp-04",
+      "section": "Compass",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-cmp-05",
+      "section": "Compass",
+      "reason": "No matching interactive screen"
+    },
+    {
+      "id": "048-requirement-cmp-06",
+      "section": "Compass",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-res-03",
+      "section": "Resume Intelligence",
+      "reason": "No matching interactive screen"
+    },
+    {
+      "id": "048-requirement-res-04",
+      "section": "Resume Intelligence",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-res-05",
+      "section": "Resume Intelligence",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-res-06",
+      "section": "Resume Intelligence",
+      "reason": "No matching interactive screen"
+    },
+    {
+      "id": "048-requirement-sch-02",
+      "section": "Scholarship Intelligence",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-sch-04",
+      "section": "Scholarship Intelligence",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-fin-02",
+      "section": "Financial Literacy Journey",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-fin-03",
+      "section": "Financial Literacy Journey",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-fin-04",
+      "section": "Financial Literacy Journey",
+      "reason": "No matching interactive screen"
+    },
+    {
+      "id": "048-requirement-fin-05",
+      "section": "Financial Literacy Journey",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-men-02",
+      "section": "Mentor Intelligence",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-men-04",
+      "section": "Mentor Intelligence",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-men-05",
+      "section": "Mentor Intelligence",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-men-06",
+      "section": "Mentor Intelligence",
+      "reason": "No matching interactive screen"
+    },
+    {
+      "id": "048-requirement-car-03",
+      "section": "Career Journey",
+      "reason": "No matching interactive screen"
+    },
+    {
+      "id": "048-requirement-car-04",
+      "section": "Career Journey",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-car-05",
+      "section": "Career Journey",
+      "reason": "No matching interactive screen"
+    },
+    {
+      "id": "048-requirement-car-06",
+      "section": "Career Journey",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-rec-03",
+      "section": "Recommendation Letters",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-rec-04",
+      "section": "Recommendation Letters",
+      "reason": "No matching interactive screen"
+    },
+    {
+      "id": "048-requirement-rec-05",
+      "section": "Recommendation Letters",
+      "reason": "Requires a different implementation capability"
+    },
+    {
+      "id": "048-requirement-rec-06",
+      "section": "Recommendation Letters",
+      "reason": "No matching interactive screen"
+    }
+  ]
+}
