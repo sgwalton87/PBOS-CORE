@@ -20,9 +20,9 @@ A change is a specific improvement, such as rejecting a duplicate save. A missio
 
 [All tracked changes](../README.md) · [Acceptance criteria](README.md) · [Earlier Record tests](record-evidence.md)
 
-## Awaiting review · #380–387
+## Approved for merge · #380–387
 
-These eight drafts contribute no live or completion credit. A local integration branch combined all eight without conflicts. The production build and 346 selected tests passed. Lint reported six warnings and no errors. Chromium saved matching automatic and manual Record downloads at 390 and 1280 pixels with synthetic data. Signed-in production checks remain open.
+PlaybookNoReply approved all eight current commits. GitHub reported 25 passing jobs, with signed-in Scholar QA and archive jobs skipped. These eight drafts await merge and separate release authorization. They contribute no live or completion credit. A local integration branch combined all eight without conflicts. The production build and 346 selected tests passed. Lint reported six warnings and no errors. Chromium saved matching automatic and manual Record downloads at 390 and 1280 pixels with synthetic data. Signed-in production checks remain open.
 
 | Change | Missions | Remaining verification |
 |---|---|---|
