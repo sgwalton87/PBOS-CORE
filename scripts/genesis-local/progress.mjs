@@ -1,3 +1,4 @@
+import {linkFeatures} from "./feature-missions.mjs";
 import {compile} from "./mission-plan.mjs";
 import {execFileSync} from "node:child_process";
 import {dirname,join,resolve} from "node:path";
@@ -72,8 +73,9 @@ export function markdown(data){
   return ["# Playbook progress","",data.at+" · [Playbook main]("+github+"/commit/"+data.main+")","",
     "[43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)","","## Tracked feature changes","",counts(data.features),"",
     "Green means code was found on the production domain. Signed-in behavior remains unverified. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.","",
-    "| Status | Feature | Evidence |","|---|---|---|",
-    ...data.features.map(r=>"| "+stamp[r.status]+" "+r.status+" | ["+r.name+"]("+r.url+") | "+(r.number?"[#"+r.number+"]("+github+"/pull/"+r.number+") · ":"")+r.reason+" |"),
+    "A feature is one change. A mission can span many changes and needs separate acceptance evidence. Suggested areas group searches and filters by product area. These links do not award completion credit.","",
+    "| Status | Feature | Mission and remaining work | Evidence |","|---|---|---|---|",
+    ...data.features.map(r=>"| "+stamp[r.status]+" "+r.status+" | ["+r.name+"]("+r.url+") | "+(r.contribution?r.contribution+". "+r.remaining:"Unmapped")+" | "+(r.number?"[#"+r.number+"]("+github+"/pull/"+r.number+") · ":"")+r.reason+" |"),
     "","## Launch missions","",counts(data.missions),"",
     "The PBOS planner evaluates dependencies separately. Eligible means available for consideration. A partial feature does not complete a mission. This is a fresh plan based on main, not a percentage of app readiness.","",
     "| Status | Mission | Criteria or dependency |","|---|---|---|",
@@ -85,7 +87,7 @@ export function refresh(root,output,report){
   const snapshot=join(output,"progress.json");
   const previous=existsSync(snapshot)?JSON.parse(readFileSync(snapshot,"utf8")).features.filter(f=>f.commit).map(f=>f.number):[];
   const prs=queuePRs(previous);
-  const features=[...prs.map(pr=>feature(pr)),...published()];
+  const features=linkFeatures([...prs.map(pr=>feature(pr)),...published()],missions);
   for(const job of report?.jobs??[]){
     if(job.url||prs.some(p=>p.headRefName==="agent/pbos-queue-"+job.id))continue;
     const failed=report.status==="failed";

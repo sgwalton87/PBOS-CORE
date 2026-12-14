@@ -1,0 +1,10 @@
+f867df0f4a3b4a921516b03cc2cf2f594a3ab26e
+✖ 6 problems (0 errors, 6 warnings)
+ Test Files  277 passed (277)
+      Tests  1168 passed (1168)
+✓ Compiled successfully in 14.6s
+✓ Generating static pages using 4 workers (218/218) in 2.9s
+PASS career-aspiration 390
+PASS career-aspiration 1100
+PASS edit-res-06 390
+PASS edit-res-06 1100

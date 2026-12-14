@@ -1,35 +1,37 @@
 # Playbook progress
 
-2026-12-14T07:39:00.159Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/041ade36b28729f38c1421e3e2caf2a8e949a83e)
+2026-12-14T07:44:54.961Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/041ade36b28729f38c1421e3e2caf2a8e949a83e)
 
 [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
 ## Tracked feature changes
 
-🟡 2 In progress · 🟢 16 Live
+🟢 18 Live
 
 Green means code was found on the production domain. Signed-in behavior remains unverified. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.
 
-| Status | Feature | Evidence |
-|---|---|---|
-| 🟡 In progress | [Résumé number reminder](https://github.com/sgwalton87/playbook-platform/pull/354/files) | [#354](https://github.com/sgwalton87/playbook-platform/pull/354) · Merged. Production verification pending. |
-| 🟡 In progress | [Career aspiration and evidence labels](https://github.com/sgwalton87/playbook-platform/pull/353/files) | [#353](https://github.com/sgwalton87/playbook-platform/pull/353) · Merged. Production verification pending. |
-| 🟢 Live | [Career comparison and goal history](https://app.playbookseriesinc.org/journey) | [#352](https://github.com/sgwalton87/playbook-platform/pull/352) · Production bundle verified. Signed-in behavior unverified. |
-| 🟢 Live | [Résumé editor and text download](https://app.playbookseriesinc.org/opportunity-toolkit) | [#351](https://github.com/sgwalton87/playbook-platform/pull/351) · Production bundle verified. Signed-in behavior unverified. |
-| 🟢 Live | [Role recommendation choices](https://app.playbookseriesinc.org/role-intelligence) | [#350](https://github.com/sgwalton87/playbook-platform/pull/350) · Production bundle verified. Signed-in behavior unverified. |
-| 🟢 Live | [Network recommendation choices](https://app.playbookseriesinc.org/network-intelligence) | [#349](https://github.com/sgwalton87/playbook-platform/pull/349) · Production bundle verified. Signed-in behavior unverified. |
-| 🟢 Live | [Recruiting target search](https://app.playbookseriesinc.org/recruiting) | [#347](https://github.com/sgwalton87/playbook-platform/pull/347) · Production bundle verified. Signed-in behavior unverified. |
-| 🟢 Live | [Photo album search](https://app.playbookseriesinc.org/albums) | [#346](https://github.com/sgwalton87/playbook-platform/pull/346) · Production bundle verified. Signed-in behavior unverified. |
-| 🟢 Live | [Recommendation acceptance and undo](https://app.playbookseriesinc.org/intelligence-platform) | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |
-| 🟢 Live | [Scenario Lab estimate explanation](https://app.playbookseriesinc.org/intelligence-platform) | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |
-| 🟢 Live | [Scholarship safety checklist](https://app.playbookseriesinc.org/scholarships) | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |
-| 🟢 Live | [Mentor fit checklist](https://app.playbookseriesinc.org/mentor-connect) | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |
-| 🟢 Live | [Badge search](https://app.playbookseriesinc.org/badges) | [#336](https://github.com/sgwalton87/playbook-platform/pull/336) · Production bundle verified. Signed-in behavior unverified. |
-| 🟢 Live | [Certificate search](https://app.playbookseriesinc.org/certificates) | [#337](https://github.com/sgwalton87/playbook-platform/pull/337) · Production bundle verified. Signed-in behavior unverified. |
-| 🟢 Live | [Community event search](https://app.playbookseriesinc.org/community-events) | [#338](https://github.com/sgwalton87/playbook-platform/pull/338) · Production bundle verified. Signed-in behavior unverified. |
-| 🟢 Live | [Affordable in-stock rewards](https://app.playbookseriesinc.org/store) | [#340](https://github.com/sgwalton87/playbook-platform/pull/340) · Production bundle verified. Signed-in behavior unverified. |
-| 🟢 Live | [Mentorship open seats](https://app.playbookseriesinc.org/mentorship) | [#341](https://github.com/sgwalton87/playbook-platform/pull/341) · Production bundle verified. Signed-in behavior unverified. |
-| 🟢 Live | [Events with spare capacity](https://app.playbookseriesinc.org/events) | [#342](https://github.com/sgwalton87/playbook-platform/pull/342) · Production bundle verified. Signed-in behavior unverified. |
+A feature is one change. A mission can span many changes and needs separate acceptance evidence. Suggested areas group searches and filters by product area. These links do not award completion credit.
+
+| Status | Feature | Mission and remaining work | Evidence |
+|---|---|---|---|
+| 🟢 Live | [Résumé number reminder](https://app.playbookseriesinc.org/opportunity-toolkit) | RES-06 · Partial requirement. Trace generated claims to evidence and prevent unsupported metrics. The reminder only detects digits. | [#354](https://github.com/sgwalton87/playbook-platform/pull/354) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Career aspiration and evidence labels](https://app.playbookseriesinc.org/journey) | CAR-05 · Partial requirement. Link authorized credentials and handle revoked evidence. | [#353](https://github.com/sgwalton87/playbook-platform/pull/353) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Career comparison and goal history](https://app.playbookseriesinc.org/journey) | CAR-04 · Partial requirement. Save a goal with consent and restore versions after signing in again. | [#352](https://github.com/sgwalton87/playbook-platform/pull/352) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Résumé editor and text download](https://app.playbookseriesinc.org/opportunity-toolkit) | RES-04 · Partial requirement. Save edits, order and selections across sessions and explain tailoring. | [#351](https://github.com/sgwalton87/playbook-platform/pull/351) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Role recommendation choices](https://app.playbookseriesinc.org/role-intelligence) | ARCH-08 · Partial requirement. Save decisions across sessions and verify editing, deferral and consent before sharing. | [#350](https://github.com/sgwalton87/playbook-platform/pull/350) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Network recommendation choices](https://app.playbookseriesinc.org/network-intelligence) | ARCH-08 · Partial requirement. Save decisions across sessions and verify editing, deferral and consent before sharing. | [#349](https://github.com/sgwalton87/playbook-platform/pull/349) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Recruiting target search](https://app.playbookseriesinc.org/recruiting) | PHASE-10 · Suggested area. Recruiting. Verify permitted target management and follow-up. | [#347](https://github.com/sgwalton87/playbook-platform/pull/347) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Photo album search](https://app.playbookseriesinc.org/albums) | PHASE-05 · Suggested area. Network and feed is the closest suggested area. Confirm album visibility and sharing permissions. | [#346](https://github.com/sgwalton87/playbook-platform/pull/346) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Recommendation acceptance and undo](https://app.playbookseriesinc.org/intelligence-platform) | ARCH-08 · Partial requirement. Save decisions across sessions and verify editing, deferral and consent before sharing. | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Scenario Lab estimate explanation](https://app.playbookseriesinc.org/intelligence-platform) | FIN-06 · Partial requirement. Show assumptions and demonstrate reviewed educational content without using private financial data. | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Scholarship safety checklist](https://app.playbookseriesinc.org/scholarships) | SCH-06 · Partial requirement. Add protected reporting and track the application outcome. | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Mentor fit checklist](https://app.playbookseriesinc.org/mentor-connect) | MEN-03 · Partial requirement. Explain actual matches using expertise, availability, capacity and safety constraints. | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Badge search](https://app.playbookseriesinc.org/badges) | PHASE-07 · Suggested area. Learning, credentials and rewards. Verify earning, ownership and redemption end to end. | [#336](https://github.com/sgwalton87/playbook-platform/pull/336) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Certificate search](https://app.playbookseriesinc.org/certificates) | PHASE-07 · Suggested area. Learning, credentials and rewards. Verify earning, ownership and redemption end to end. | [#337](https://github.com/sgwalton87/playbook-platform/pull/337) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Community event search](https://app.playbookseriesinc.org/community-events) | PHASE-11 · Suggested area. Events and mentorship. Verify registration, cancellation and capacity changes. | [#338](https://github.com/sgwalton87/playbook-platform/pull/338) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Affordable in-stock rewards](https://app.playbookseriesinc.org/store) | PHASE-07 · Suggested area. Learning, credentials and rewards. Verify earning, ownership and redemption end to end. | [#340](https://github.com/sgwalton87/playbook-platform/pull/340) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Mentorship open seats](https://app.playbookseriesinc.org/mentorship) | PHASE-11 · Suggested area. Events and mentorship. Verify registration, cancellation and capacity changes. | [#341](https://github.com/sgwalton87/playbook-platform/pull/341) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Events with spare capacity](https://app.playbookseriesinc.org/events) | PHASE-11 · Suggested area. Events and mentorship. Verify registration, cancellation and capacity changes. | [#342](https://github.com/sgwalton87/playbook-platform/pull/342) · Production bundle verified. Signed-in behavior unverified. |
 
 ## Launch missions
 

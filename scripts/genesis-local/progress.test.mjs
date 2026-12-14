@@ -17,3 +17,13 @@ test("no green release status without marker matches and a deployment",()=>{
   assert(published(()=>{throw Error("offline")}).every(row=>row.status==="Blocked"));
   assert(published(assets).every(row=>row.status==="Blocked"));
 });
+
+import {linkFeatures} from "./feature-missions.mjs";
+test("requirement and suggested area links never award launch credit",()=>{
+  const ids=[{id:"048-requirement-arch-08",status:"Eligible"},{id:"048-phase-07",status:"Blocked"}];
+  const rows=linkFeatures(["Recommendation acceptance and undo","Role recommendation choices","Badge search","Unknown"].map(name=>({name,status:"Live"})),ids);
+  assert.equal(rows[0].missionId,rows[1].missionId);
+  assert.match(rows[2].contribution,/Suggested area/);
+  assert.equal(rows[3].missionId,undefined);
+  assert.deepEqual(ids.map(x=>x.status),["Eligible","Blocked"]);
+});

@@ -1,0 +1,30 @@
+[
+  {
+    "page": "https://app.playbookseriesinc.org/journey",
+    "commit": "f867df0f4a3b4a921516b03cc2cf2f594a3ab26e",
+    "deployment": "dpl_BuUhQE6aBoq6DUfbZAXQ7BHeZWFq",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/journey/page-45e2ade8d3f5960a.js?dpl=dpl_BuUhQE6aBoq6DUfbZAXQ7BHeZWFq",
+    "sha256": "b12ee1e07b057b93196997e289bf0354cb5d725712f140edd527d607275c9ec6",
+    "matches": [
+      "Compare career paths",
+      "No verified skill claimed.",
+      "data-career-evidence",
+      "Evidence gathering is planned.",
+      "career-goal.txt"
+    ],
+    "checked": "2026-12-14T07:44:29.925934+00:00"
+  },
+  {
+    "page": "https://app.playbookseriesinc.org/opportunity-toolkit",
+    "commit": "f867df0f4a3b4a921516b03cc2cf2f594a3ab26e",
+    "deployment": "dpl_BuUhQE6aBoq6DUfbZAXQ7BHeZWFq",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/opportunity-toolkit/page-e84f270a29347057.js?dpl=dpl_BuUhQE6aBoq6DUfbZAXQ7BHeZWFq",
+    "sha256": "a8c42e15b119f56d1693dfaccb3c674b041a93e9f7296c9aa9cd8d402428f5f7",
+    "matches": [
+      "Please verify numbers in your draft.",
+      "This is a draft.",
+      "resume-draft.txt"
+    ],
+    "checked": "2026-12-14T07:44:30.559937+00:00"
+  }
+]

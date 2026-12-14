@@ -1,0 +1,27 @@
+// Evidence links only. Never write a mission status from a production bundle match.
+const links=[
+  ["ARCH-08",["Recommendation acceptance and undo","Role recommendation choices","Network recommendation choices"],"Save decisions across sessions and verify editing, deferral and consent before sharing."],
+  ["FIN-06",["Scenario Lab estimate explanation"],"Show assumptions and demonstrate reviewed educational content without using private financial data."],
+  ["SCH-06",["Scholarship safety checklist"],"Add protected reporting and track the application outcome."],
+  ["MEN-03",["Mentor fit checklist"],"Explain actual matches using expertise, availability, capacity and safety constraints."],
+  ["CAR-04",["Career comparison and goal history"],"Save a goal with consent and restore versions after signing in again."],
+  ["CAR-05",["Career aspiration and evidence labels"],"Link authorized credentials and handle revoked evidence."],
+  ["RES-04",["Résumé editor and text download"],"Save edits, order and selections across sessions and explain tailoring."],
+  ["RES-06",["Résumé number reminder"],"Trace generated claims to evidence and prevent unsupported metrics. The reminder only detects digits."],
+  ["PHASE-07",["Badge search","Certificate search","Affordable in-stock rewards"],"Learning, credentials and rewards. Verify earning, ownership and redemption end to end."],
+  ["PHASE-11",["Community event search","Mentorship open seats","Events with spare capacity"],"Events and mentorship. Verify registration, cancellation and capacity changes."],
+  ["PHASE-10",["Recruiting target search"],"Recruiting. Verify permitted target management and follow-up."],
+  ["PHASE-05",["Photo album search"],"Network and feed is the closest suggested area. Confirm album visibility and sharing permissions."]
+];
+export function linkFeatures(features,missions){
+  const ids=new Set(missions.map(m=>m.id));
+  return features.map(f=>{
+    const match=links.find(([,names])=>names.includes(f.name));
+    if(!match)return f;
+    const [code,,remaining]=match;
+    const phase=code.startsWith("PHASE-");
+    const missionId="048-"+(phase?"":"requirement-")+code.toLowerCase();
+    if(!ids.has(missionId))return f;
+    return {...f,missionId,contribution:code+(phase?" · Suggested area":" · Partial requirement"),remaining};
+  });
+}

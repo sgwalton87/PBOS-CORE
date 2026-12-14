@@ -46,7 +46,7 @@ function render(){
   const b=item("button",(typeof key==="number"?"Wave "+key:key)+" · "+count);b.setAttribute("aria-pressed",String(filter===key));b.onclick=()=>{filter=key;render()};el("filters").append(b);
  }
  const q=el("q").value.trim().toLowerCase();
- const selected=all.filter(x=>(filter==="All"||(tab==="plan"?x.wave:x.status)===filter)&&[x.name,x.id,x.reason,x.code,x.deliverable,x.acceptance,x.number?"#"+x.number:""].join(" ").toLowerCase().includes(q));
+ const selected=all.filter(x=>(filter==="All"||(tab==="plan"?x.wave:x.status)===filter)&&[x.name,x.id,x.contribution,x.remaining,x.missionId,x.reason,x.code,x.deliverable,x.acceptance,x.number?"#"+x.number:""].join(" ").toLowerCase().includes(q));
  el("total").textContent=selected.length+" of "+all.length+" shown";
  el("rows").replaceChildren();
  for(const r of selected){
@@ -62,6 +62,11 @@ function render(){
     reason.append(d);
   }else if(r.reason.length>240){const d=item("details","");d.append(item("summary","Show dependencies or criteria"),item("p",r.reason));reason.append(d)}
   else reason.textContent=r.reason;
+  if(r.contribution){
+    const d=item("details","");
+    d.append(item("summary",r.contribution),item("p",r.remaining),item("small","A live change does not complete this mission."));
+    reason.append(d);
+  }
   a.append(item("span",r.status,"tag "+tags[r.status]),name,reason);el("rows").append(a);
  }
 }
