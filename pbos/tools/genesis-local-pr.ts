@@ -2,7 +2,7 @@
 // publish only the explicitly pinned commit after separate checks, never merge.
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {readFileSync,writeFileSync,realpathSync} from "node:fs";
+import {existsSync,readFileSync,writeFileSync,realpathSync} from "node:fs";
 import {join,resolve} from "node:path";
 import {GitHubRepositoryGateway,NodeCommandRunner} from "../platform";
 import {GenesisStateRepository} from "../genesis-state";
@@ -55,6 +55,27 @@ async function main(){
     // Suppress Vercel Git deployments for this exact draft only.
     config.git.deploymentEnabled[branch]=false;
     const changes=[{path,content},{path:"vercel.json",content:JSON.stringify(config,null,2)+"\n"}];
+    const checklist=existsSync(join(root,"verified.json"));
+    if(checklist){
+        const proof=read("verified.json");
+        if(proof.id!==id||proof.attempt!==Number(attempt)||proof.path!==path||
+           !/^048-requirement-(sch|fin)-06$/.test(id)) throw Error("Wrong checklist evidence");
+        const code=id.slice(-6).toUpperCase();
+        const doc="docs/INTELLIGENCE/"+code+"_SELF_CHECK.md";
+        if(realpathSync(join(cwd,"docs/INTELLIGENCE"))!==join(cwd,"docs/INTELLIGENCE")||
+           git("ls-tree",base,"--",doc)||(mode==="prepare"&&existsSync(join(cwd,doc)))) throw Error("Unexpected documentation path");
+        changes.push({path:doc,content:[
+            "# "+code+" student self-check",
+            "Playbook OS Engineering · Updated "+receipt.generatedAt.slice(0,10),
+            "## Purpose",
+            code==="SCH-06" ? "Help students spot scholarship scam risks in Scholarship Finder before applying. Checking items does not certify a listing." :
+            "Help students interpret the educational estimates in Scenario Lab. Checking items does not validate a financial aid award.",
+            "## Behavior",
+            "Open the checklist with Enter and toggle individual items with Space. Collapsing the checklist keeps the current selections while the component stays mounted. Playbook does not save or submit these choices.",
+            "## Related documents",
+            "[Requirement matrix](PLAYBOOK_TRACEABILITY_MATRIX.md) · [Implementation](../../"+path+")",""
+        ].join("\n")});
+    }
     if(mode==="prepare"){
         if(git("rev-parse","HEAD")!==base || git("status","--porcelain")) throw Error("Dirty checkout");
         await gateway.createBranch(ref,branch,base);
@@ -65,7 +86,7 @@ async function main(){
         return;
     }
     if(!/^[0-9a-f]{40}$/.test(pin) || git("rev-parse","HEAD")!==pin || git("rev-parse","HEAD^")!==base ||
-       git("branch","--show-current")!==branch || git("diff","--name-only",base,pin)!==[path,"vercel.json"].sort().join("\n") ||
+       git("branch","--show-current")!==branch || git("diff","--name-only",base,pin)!==changes.map(c=>c.path).sort().join("\n") ||
        git("ls-remote","origin","refs/heads/"+branch)) throw Error("Publication boundary changed");
     for(const change of changes) if(await gateway.readFileAtRevision(ref,change.path,pin)!==change.content)
         throw Error("Commit differs from worker output");
@@ -76,7 +97,7 @@ async function main(){
         "Genesis selected this eligible requirement for a bounded implementation with a local "+selection.model+" worker. This draft carries no certification or release authority.",
         "### Validation and scope",checks.summary,
         "### Release notes",
-        "Only the selected UI file and the Vercel deployment exclusion for this branch change. No migration or production deployment. Remove the branch exclusion before merge. Documentation impact is limited to the behavior described here.",
+        checklist ? "Includes UI behavior documentation and a branch-only deployment exclusion. Remove the exclusion before merge. No migration. Revert this commit to roll back." : "Only the selected UI file and the Vercel deployment exclusion for this branch change. No migration or production deployment. Remove the branch exclusion before merge. Documentation impact is limited to the behavior described here.",
         "### Evidence",checks.proof,
         "Base `"+base+"` · head `"+pin+"`",
         "Generated file SHA-256 `"+digest(content)+"`"
