@@ -46,6 +46,16 @@ try{
       assert.deepEqual(errors,[]);
       console.log("PASS",width,id);
     }
+    if(await page.locator('option[value="resume"]').count()){
+      await page.locator("#bar select").selectOption("resume");
+      await page.getByText("Edit Experience",{exact:true}).click();
+      await page.getByLabel("Experience details").fill("Volunteer tutor");
+      const result=page.waitForEvent("download");
+      await page.getByRole("button",{name:"Download text draft"}).click();
+      assert.equal(readFileSync(await (await result).path(),"utf8"),"Experience\nVolunteer tutor");
+      assert.deepEqual(errors,[]);
+      console.log("PASS",width,"resume");
+    }
     await page.close();
   }
 }finally{await browser.close()}

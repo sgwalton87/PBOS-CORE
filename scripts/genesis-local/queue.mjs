@@ -1,3 +1,4 @@
+import {resumeTasks,implementResume} from "./resume.mjs";
 // No npm dependencies in the writer. Rebuild each patch from trusted main.
 import {recentBatch} from "./cadence.mjs";
 import {choices,implementChoice} from "./choices.mjs";
@@ -18,7 +19,7 @@ const digest=s=>createHash("sha256").update(s).digest("hex");
 const base=git("rev-parse","HEAD");
 const branch="agent/pbos-queue-"+id;
 const task=(mode==="pack" ? JSON.parse(readFileSync(join(dir,"inbox.json"))).task :
-  [...catalog,...choices(root),...scan(root)].find(t=>t.id===id));
+  [...catalog,...resumeTasks(root),...choices(root),...scan(root)].find(t=>t.id===id));
 const paths=task?.route?[task.path,task.route,testPath(task)]:[task?.path];
 const fingerprint=()=>digest(JSON.stringify(paths.map(p=>[p,digest(readFileSync(join(root,p)))])));
 const emit=(name,value)=>appendFileSync(env.GITHUB_OUTPUT,name+"="+value+"\n");
@@ -54,7 +55,7 @@ function candidates(){
   });
   const refs=gh("api","--paginate","repos/"+repo+"/pulls?state=all&per_page=100","--jq",'.[] | select(.head.repo.full_name=="sgwalton87/playbook-platform" and (.head.ref|startswith("agent/pbos-queue-"))) | .head.ref');
   const seen=refs.split("\n").map(headRefName=>({headRefName,state:"CLOSED"}));
-  return plan(root,[...prs,...seen],[...choices(root),...available(root,[...prs,...seen])]);
+  return plan(root,[...prs,...seen],[...resumeTasks(root),...choices(root),...available(root,[...prs,...seen])]);
 }
 function render(proposal){
   assert(task && proposal.revision===base);
@@ -65,7 +66,7 @@ function render(proposal){
     return src;
   };
   const changes=task.route?makeChanges(task,read(task.path),read(task.route),proposal.result):
-    {[task.path]:task.kind==="choice"?implementChoice(task,read(task.path),proposal.result):implement(task,read(task.path),proposal.result)};
+    {[task.path]:task.kind==="resume"?implementResume(task,read(task.path),proposal.result):task.kind==="choice"?implementChoice(task,read(task.path),proposal.result):implement(task,read(task.path),proposal.result)};
   assert.deepEqual(Object.keys(changes),paths);
   for(const [path,content] of Object.entries(changes)){
     const adding=task.route&&path===testPath(task);

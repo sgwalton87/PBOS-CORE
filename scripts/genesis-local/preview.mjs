@@ -4,7 +4,7 @@ import {resolve,join} from "node:path";
 import {readFileSync,writeFileSync,mkdirSync} from "node:fs";
 import {execFileSync} from "node:child_process";
 import assert from "node:assert/strict";
-const [folder,output,albums,recruiting]=process.argv.slice(2);
+const [folder,output,albums,recruiting,role,network]=process.argv.slice(2);
 const root=resolve(folder), app=createRequire(join(root,"package.json"));
 const screens=[
  ["role-intelligence","Role Intelligence","Try Accept, Defer or Dismiss. Press again to undo, or switch roles.","components/role-intelligence/RoleIntelligenceCenter.tsx"],
@@ -19,6 +19,17 @@ const screens=[
  ["store","Store","Filter to rewards within your 80-point balance."]
 ];
 const overrides=new Map();
+if(role&&network){
+  for(const [i,ref] of [[0,role],[1,network]]){
+    assert(/^[a-f0-9]{40}$/.test(ref));
+    const path=screens[i][3];
+    overrides.set(join(root,path),execFileSync("git",["show",ref+":"+path],{cwd:root,encoding:"utf8"}));
+  }
+}
+const resumePath="components/opportunity-toolkit/OpportunityToolkitDashboard.tsx";
+if(readFileSync(join(root,resumePath),"utf8").includes("<ResumeDraft />")){
+  screens.push(["resume","Résumé editor","Edit Experience or Leadership. Download your text before switching views.",resumePath]);
+}
 for(const [name,ref] of [["albums",albums],["recruiting",recruiting]]){
   assert(/^[a-f0-9]{40}$/.test(ref));
   const path="app/"+name+"/page.tsx";
@@ -30,7 +41,7 @@ const build=await app("esbuild").build({
  bundle:true,write:false,jsx:"automatic",minify:true,tsconfig:join(root,"tsconfig.json"),
  define:{"process.env":"{}","process.env.NODE_ENV":JSON.stringify("production")},
  plugins:[{name:"offline",setup(b){
-   b.onLoad({filter:/page\.tsx$/},a=>overrides.has(a.path)?{loader:"tsx",contents:overrides.get(a.path)}:undefined);
+   b.onLoad({filter:/\.tsx$/},a=>overrides.has(a.path)?{loader:"tsx",contents:overrides.get(a.path)}:undefined);
    b.onResolve({filter:/supabaseClient$|^next\/(navigation|link|image)$|ExperienceModeBanner$/},a=>({path:a.path,namespace:"fixture"}));
    b.onLoad({filter:/.*/,namespace:"fixture"},()=>({contents:`
     const router={replace(){},push(){}};
@@ -64,21 +75,21 @@ body{margin:0;background:#eef4fb;color:#071a35;font:16px/1.5 system-ui,sans-seri
 const screens=${JSON.stringify(screens.map(s=>s.slice(0,3)))};
 if(location.protocol==="file:")document.getElementById("download").hidden=true;
 const menu=document.querySelector("select");
-for(const [i,s] of screens.entries())menu.add(new Option((i<2?"Build":i<4?"Draft":"Released")+" · "+s[1],s[0]));
+for(const [i,s] of screens.entries())menu.add(new Option((i===10?"Build":i<2&&!${Boolean(role&&network)}?"Build":i<4?"Draft":"Released")+" · "+s[1],s[0]));
 const index=Math.max(0,screens.findIndex(s=>s[0]===location.hash.slice(1)));
 menu.selectedIndex=index;
 menu.onchange=()=>{location.hash=menu.value};
 window.onhashchange=()=>location.reload();
 document.querySelector("#hint").textContent=screens[index][2];
-const names=[["Planning","Coaching"],["Mentors","Peers"],["Campus tour","Team showcase"],["Valley College","Lakeside University"],["Service leader","Peer mentor"],["Leadership lab","College readiness"],["Saturday study group","Financial aid basics"],["Campus tour","Portfolio workshop"],["First generation scholars","Career mentors"],["Campus notebook","Team sweatshirt"]][index];
+const names=[["Planning","Coaching"],["Mentors","Peers"],["Campus tour","Team showcase"],["Valley College","Lakeside University"],["Service leader","Peer mentor"],["Leadership lab","College readiness"],["Saturday study group","Financial aid basics"],["Campus tour","Portfolio workshop"],["First generation scholars","Career mentors"],["Campus notebook","Team sweatshirt"],[]][index];
 window.rows=names.map((name,i)=>({id:String(i+1),title:name,name,badge_name:name,credential_name:name,school_name:name,
  category:"Learning",description:i?"Student resources":"Community learning",source_type:"course",source_id:name,
  course_slug:i?"biology":"french",issued_at:"2026-01-01",awarded_at:"2026-01-01",location:i?"Boston":"Oakland",stage:"researching",athletic_program:i?"Tennis":"Track",event_type:"workshop",
  capacity:5,going_count:i?5:4,active_count:i?5:4,waitlist_count:0,mentor_name:"Taylor Reed",interested_count:1,
  starts_at:"2030-01-01T12:00:00Z",xp_reward:1,coin_reward:1,inventory:1,coin_price:i?120:50,active:true,hasAvailability:!i,pillar:"Leadership"}));
 window.fetch=async(url,init)=>init?.method&&init.method!=="GET"?Response.json({error:"Preview only. No changes saved."},{status:403}):Response.json({events:rows,albums:rows,circles:rows,items:rows,balance:80,redemptions:[],xp:0});
-document.addEventListener("click",e=>{if(e.target.closest("#app a"))e.preventDefault()},true);
-function jump(){const target=document.querySelector(index<2?'[aria-label^="Choice for"]':index<7?'input[type=search]':'input[type=checkbox]');if(target){target.scrollIntoView({block:"center"});target.style.outline="3px solid #c2410c";target.style.outlineOffset="3px";setTimeout(()=>target.style.removeProperty("outline"),1400)}}
+document.addEventListener("click",e=>{if(!e.target.download&&e.target.closest("#app a"))e.preventDefault()},true);
+function jump(){const target=document.querySelector(index===10?'#draft-heading':index<2?'[aria-label^="Choice for"]':index<7?'input[type=search]':'input[type=checkbox]');if(target){target.scrollIntoView({block:"center"});target.style.outline="3px solid #c2410c";target.style.outlineOffset="3px";setTimeout(()=>target.style.removeProperty("outline"),1400)}}
 document.querySelector("#jump").onclick=jump;
 </script>
 <script>${build.outputFiles[0].text.replace(/<\/script/gi,"<\\/script")}</script>

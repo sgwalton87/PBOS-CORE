@@ -133,3 +133,9 @@ node scripts/genesis-local/preview-check.mjs "$PLAYBOOK" http://127.0.0.1:3000/
 ```
 
 Serve the preview directory on the chosen private port before running the second command. It checks the download and exercises the controls at phone and desktop widths. Keep the preview separate from signed-in production acceptance.
+
+### RES-04 and the eleventh preview
+
+The on-demand worker also reads RES-04. When its row is open and the original opportunity toolkit still matches, PBOS asks the local model for the section filter and three guidance prompts. A restrictive validator checks those values before the worker fills the [editor template](resume-component.txt). The draft starts from blank fields. It never imports sample claims. A student can select, order and edit seven sections and download the visible text. Leaving clears the draft. This is partial support. It provides no verification, persistence, automatic tailoring or PDF generation.
+
+[Browser checks](resume-browser.mjs) exercise reordering, hiding, restoration and the downloaded contents. The preview bundle automatically adds a résumé tab when the checkout contains the editor. To preview the separate recommendation drafts at the same time, supply the full Role Intelligence and Network Intelligence commit hashes after the two collection hashes. The local repository must contain those commits. The offline HTML ships with sample records only. It excludes personal entries.
