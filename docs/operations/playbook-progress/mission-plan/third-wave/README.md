@@ -1,8 +1,22 @@
-# PlaybookNoReply review packet · Missions 1–9
+# Missions 1–9 · Five changes merged on December 14, 2026
 
-[Mission checklist](../first-nine.md) · [Current GitHub checks](https://github.com/sgwalton87/playbook-platform/pulls)
+[Mission checklist](../first-nine.md) · [GitHub approvals, checks and file hashes](merged.json)
 
-Review each diff independently. Use the matching comment only if you agree and the commit still matches. The comments cover merge only. Database migrations and production deployment require separate approval.
+All five merge commits are ancestors of [main at 33adadad](https://github.com/sgwalton87/playbook-platform/commit/33adadad529138a69ec7b349cef4eaab33818a55). Its Git tree matches the combined local checkout. The diff covers 46 files. The proposed production scope contains 30 application files and two migrations. No production deployment or migration was performed.
+
+| PR | PlaybookNoReply | Merge | Passed checks |
+|---|---|---|---|
+| [#370](https://github.com/sgwalton87/playbook-platform/pull/370) | [Approved d47c9026](https://github.com/sgwalton87/playbook-platform/pull/370#pullrequestreview-6337531883) | [2a075024](https://github.com/sgwalton87/playbook-platform/commit/2a075024f0b988c39807417c70668fae2672dab7) | 3 |
+| [#371](https://github.com/sgwalton87/playbook-platform/pull/371) | [Approved 910c8d9d](https://github.com/sgwalton87/playbook-platform/pull/371#pullrequestreview-6337550817) | [dfe3677d](https://github.com/sgwalton87/playbook-platform/commit/dfe3677dff761bf67fb336b4b2a7061d08a18c76) | 3 |
+| [#372](https://github.com/sgwalton87/playbook-platform/pull/372) | [Approved b0cea7e6](https://github.com/sgwalton87/playbook-platform/pull/372#pullrequestreview-6337565622) | [33adadad](https://github.com/sgwalton87/playbook-platform/commit/33adadad529138a69ec7b349cef4eaab33818a55) | 6 |
+| [#373](https://github.com/sgwalton87/playbook-platform/pull/373) | [Approved 1166e7ff](https://github.com/sgwalton87/playbook-platform/pull/373#pullrequestreview-6337579152) | [29113013](https://github.com/sgwalton87/playbook-platform/commit/29113013029bc6c7dd220ad5a66a4067f332c97a) | 6 |
+| [#374](https://github.com/sgwalton87/playbook-platform/pull/374) | [Approved 66a9c5e8](https://github.com/sgwalton87/playbook-platform/pull/374#pullrequestreview-6337589362) | [0e93340c](https://github.com/sgwalton87/playbook-platform/commit/0e93340c1ffa206bc03027483f44b130091e1d3e) | 3 |
+
+GitHub skipped archive and Trusted localhost Scholar QA on each PR. The separate isolated recovery checks passed on #372 and #373.
+
+## Original review packet · For reference only
+
+The suggested comments below were prepared before merge. The table above links to the actual approvals.
 
 ## [#370 · Support network](https://github.com/sgwalton87/playbook-platform/pull/370/files) · Missions 2, 3 and 5
 

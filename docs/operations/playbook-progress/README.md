@@ -1,6 +1,6 @@
 # Playbook progress
 
-2026-12-14T18:52:12.091Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/f4c3f7f81a71e8c1c87209dec9cf80548de14547)
+2026-12-14T19:06:44.486Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/33adadad529138a69ec7b349cef4eaab33818a55)
 
 [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
@@ -14,11 +14,11 @@ A feature is one change. A mission can span many changes and needs separate acce
 
 | Status | Feature | Mission and remaining work | Evidence |
 |---|---|---|---|
-| 🟡 In progress | [Expiring portfolio links](https://github.com/sgwalton87/playbook-platform/pull/374/files) | CSR-06 · Partial requirement. Verify signed-out links and retention rules. | [#374](https://github.com/sgwalton87/playbook-platform/pull/374) · Independent review pending · checks incomplete · draft |
-| 🟡 In progress | [Assigned issuer decisions](https://github.com/sgwalton87/playbook-platform/pull/373/files) | ARCH-09 · Partial requirement. Verify withdrawal with an independently assigned issuer. | [#373](https://github.com/sgwalton87/playbook-platform/pull/373) · Independent review pending · checks incomplete · draft |
-| 🟡 In progress | [Confirmed profile edits](https://github.com/sgwalton87/playbook-platform/pull/372/files) | ARCH-05 · Partial requirement. Verify deployed revisions, retries and competing sessions. | [#372](https://github.com/sgwalton87/playbook-platform/pull/372) · Independent review pending · checks incomplete · draft |
-| 🟡 In progress | [Preserve unknown credits and A–G totals](https://github.com/sgwalton87/playbook-platform/pull/371/files) | CSR-04 · Partial requirement. Verify all academic consumers with incomplete transcripts. | [#371](https://github.com/sgwalton87/playbook-platform/pull/371) · Independent review pending · applicable checks passed · draft |
-| 🟡 In progress | [Authorized network suggestions](https://github.com/sgwalton87/playbook-platform/pull/370/files) | ARCH-03 · Partial requirement. Confirm real account counts and scope changes across devices. | [#370](https://github.com/sgwalton87/playbook-platform/pull/370) · Independent review pending · applicable checks passed · draft |
+| 🟡 In progress | [Expiring portfolio links](https://github.com/sgwalton87/playbook-platform/pull/374/files) | CSR-06 · Partial requirement. Verify signed-out links and retention rules. | [#374](https://github.com/sgwalton87/playbook-platform/pull/374) · Merged. Production verification pending. |
+| 🟡 In progress | [Assigned issuer decisions](https://github.com/sgwalton87/playbook-platform/pull/373/files) | ARCH-09 · Partial requirement. Verify withdrawal with an independently assigned issuer. | [#373](https://github.com/sgwalton87/playbook-platform/pull/373) · Merged. Production verification pending. |
+| 🟡 In progress | [Confirmed profile edits](https://github.com/sgwalton87/playbook-platform/pull/372/files) | ARCH-05 · Partial requirement. Verify deployed revisions, retries and competing sessions. | [#372](https://github.com/sgwalton87/playbook-platform/pull/372) · Merged. Production verification pending. |
+| 🟡 In progress | [Preserve unknown credits and A–G totals](https://github.com/sgwalton87/playbook-platform/pull/371/files) | CSR-04 · Partial requirement. Verify all academic consumers with incomplete transcripts. | [#371](https://github.com/sgwalton87/playbook-platform/pull/371) · Merged. Production verification pending. |
+| 🟡 In progress | [Authorized network suggestions](https://github.com/sgwalton87/playbook-platform/pull/370/files) | ARCH-03 · Partial requirement. Confirm real account counts and scope changes across devices. | [#370](https://github.com/sgwalton87/playbook-platform/pull/370) · Merged. Production verification pending. |
 | 🟢 Live | [Achievement revisions and removal](https://app.playbookseriesinc.org/record) | ARCH-05 · Partial requirement. Check profile writes and revisions across active sessions. | [#367](https://github.com/sgwalton87/playbook-platform/pull/367) · Verified production deployment and asset hashes. Signed-in testing remains isolated. |
 | 🟢 Live | [Record sources and portfolio projections](https://app.playbookseriesinc.org/transcript) | CSR-04 · Partial requirement. Verify saved source coverage through each engine. | [#366](https://github.com/sgwalton87/playbook-platform/pull/366) · Verified production deployment and asset hashes. Signed-in testing remains isolated. |
 | 🟢 Live | [Current issuer evidence](https://app.playbookseriesinc.org/record) | ARCH-09 · Partial requirement. Confirm withdrawals and expired decisions in all trust consumers. | [#365](https://github.com/sgwalton87/playbook-platform/pull/365) · Verified production deployment and asset hashes. Signed-in testing remains isolated. |

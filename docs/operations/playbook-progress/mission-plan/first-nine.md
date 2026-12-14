@@ -16,9 +16,9 @@
 
 [Review and release tracker](../README.md) · [Full plan](README.md) · [Community Partner resubmission](../partner-documents/README.md) is a separate onboarding repair.
 
-## Pending work for missions 1–9
+## Merged work for missions 1–9 · Awaiting release
 
-[Individual review links and comments for #370–374](third-wave/README.md) · Five drafts. No production changes in this group.
+[Merge evidence for #370–374](third-wave/README.md) · All five merged. The two database migrations and production deployment remain pending.
 
 ## Production release #363–369 · December 14, 2026
 
