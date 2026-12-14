@@ -1,12 +1,12 @@
 {
-  "at": "2026-12-14T07:37:28.134Z",
-  "main": "5e29c8815a0162ed17a56bcc25496f5a8a0a2ea9",
+  "at": "2026-12-14T07:39:00.159Z",
+  "main": "041ade36b28729f38c1421e3e2caf2a8e949a83e",
   "features": [
     {
       "number": 354,
       "name": "Résumé number reminder",
       "status": "In progress",
-      "reason": "PlaybookNoReply approved · applicable checks passed · draft",
+      "reason": "Merged. Production verification pending.",
       "commit": "0ac7e1b35788176d9e1aa44bed38d5b31d917a31",
       "url": "https://github.com/sgwalton87/playbook-platform/pull/354/files"
     },
