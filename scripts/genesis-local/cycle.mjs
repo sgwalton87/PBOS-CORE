@@ -43,7 +43,7 @@ tool("cloud-bootstrap",base);
 mkdirSync(home,{mode:0o700});
 save("occupied",busy);
 tool("inbox",...busy.ids);
-exec("npm",["ci","--ignore-scripts","--no-audit","--no-fund"],app,clean);
+exec("npm",["ci","--ignore-scripts","--no-audit","--no-fund",...(process.env.PBOS_OFFLINE_CACHE?["--offline","--cache",resolve(process.env.PBOS_OFFLINE_CACHE)]:[])],app,clean);
 exec("node",["scripts/pbos/patch-next-eslint-glob.mjs"],app,clean);
 const code=exec("git",["rev-parse","HEAD"]);
 console.log("Starting offline selection and validation",code);
