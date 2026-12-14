@@ -1,0 +1,58 @@
+{
+  "id": "048-requirement-arch-08",
+  "path": "components/intelligence-platform/RecommendationCenter.tsx",
+  "revision": "1c313d5f1ce98569a2db940ee7a64e311459c1bf",
+  "history": [
+    {
+      "attempt": 4,
+      "sha256": "3f5f26ce4ee12173677d887f97ffc85302f95293ca5c5b79d964282a9eb92711",
+      "issues": [
+        "TS2304 Cannot find name 'resetText'.",
+        "Restore visible JSX expression {rec.action} before the interactive control. Keep the control intact."
+      ]
+    },
+    {
+      "attempt": 10,
+      "issues": [
+        "Invalid repair anchor"
+      ]
+    },
+    {
+      "attempt": 4,
+      "sha256": "3f5f26ce4ee12173677d887f97ffc85302f95293ca5c5b79d964282a9eb92711",
+      "issues": [
+        "TS2304 Cannot find name 'resetText'.",
+        "Restore visible JSX expression {rec.action} before the interactive control. Keep the control intact."
+      ]
+    },
+    {
+      "attempt": 11,
+      "issues": [
+        "Invalid repair anchor"
+      ]
+    },
+    {
+      "attempt": 4,
+      "sha256": "3f5f26ce4ee12173677d887f97ffc85302f95293ca5c5b79d964282a9eb92711",
+      "issues": [
+        "TS2304 Cannot find name 'resetText'.",
+        "Restore visible JSX expression {rec.action} before the interactive control. Keep the control intact."
+      ]
+    },
+    {
+      "attempt": 12,
+      "issues": [
+        "Invalid repair anchor"
+      ]
+    },
+    {
+      "attempt": 4,
+      "sha256": "3f5f26ce4ee12173677d887f97ffc85302f95293ca5c5b79d964282a9eb92711",
+      "issues": [
+        "TS2304 Cannot find name 'resetText'.",
+        "Restore visible JSX expression {rec.action} before the interactive control. Keep the control intact."
+      ]
+    }
+  ],
+  "passed": false
+}

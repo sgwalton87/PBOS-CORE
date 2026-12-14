@@ -1,0 +1,2 @@
+PASS 390 three action texts, reset notice, Enter accept, independent click, Space undo, reload resets
+PASS 800 three action texts, reset notice, Enter accept, independent click, Space undo, reload resets

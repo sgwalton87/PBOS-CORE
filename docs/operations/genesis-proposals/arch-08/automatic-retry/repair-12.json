@@ -1,0 +1,26 @@
+{
+  "model": "Qwen2.5-Coder-7B-Instruct-Q4_K_M",
+  "modelSha": "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c",
+  "revision": "1c313d5f1ce98569a2db940ee7a64e311459c1bf",
+  "inputSha256": "2cd41c05628f42933257a6c473932a12807c18f74245171b5e4e85e2a15d5382",
+  "responseSha256": "0e13a3d5099b0e2c1833f04accfbaaf28a03ed4e7d4563fa7263d53b71dfc344",
+  "seed": 55,
+  "result": {
+    "title": "Ranked next actions",
+    "edits": [
+      {
+        "search": "resetText",
+        "replacement": "resetText"
+      },
+      {
+        "search": "{rec.action}",
+        "replacement": "{rec.action}"
+      },
+      {
+        "search": "style={undefined}",
+        "replacement": ""
+      }
+    ],
+    "verify": "Check if the JSX is now valid TypeScript React code without errors."
+  }
+}

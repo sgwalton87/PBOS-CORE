@@ -1,0 +1,4 @@
+{
+  "repair": 4,
+  "errors": "Make exactly 2 edits. Search for the complete opening tag \"<p style={resetText}>\" and remove its undefined style attribute. Preserve the element and text. Search for ONLY the substring \"<button\" (no closing angle bracket) and prepend a paragraph displaying rec.action. Retain the control."
+}

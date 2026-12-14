@@ -48,11 +48,23 @@ function validate(n){
   const program=ts.createProgram([file],options,host);
   const unit=program.getSourceFile(file);
   if(unit?.text!==body) throw Error("Compiler did not load proposal");
+  const hints=[];
+  function locate(node){
+    if(ts.isJsxOpeningElement(node)) hints.push(node);
+    ts.forEachChild(node,locate);
+  }
+  locate(unit);
   const issues=[...program.getSyntacticDiagnostics(unit),...program.getSemanticDiagnostics(unit)]
-    .map(d=>"TS"+d.code+" "+ts.flattenDiagnosticMessageText(d.messageText," "));
+    .map(d=>{
+      const tag=hints.find(t=>t.getStart()<=d.start && t.end>d.start);
+      if(d.code===2304 && tag?.attributes.properties.some(a=>a.name?.getText()==="style" && a.pos<=d.start && a.end>d.start))
+        return "Search for the complete opening tag "+JSON.stringify(tag.getText())+" and remove its undefined style attribute. Preserve the element and text.";
+      return "TS"+d.code+" "+ts.flattenDiagnosticMessageText(d.messageText," ");
+    });
+  const anchor=hints.map(t=>"<"+t.tagName.getText()).find(t=>["<button","<select","<input"].includes(t)&&body.split(t).length===2);
   const present=fields(unit);
   for(const field of required) if(!present.has(field))
-    issues.push("Restore visible JSX expression {"+field+"} before the interactive control. Keep the control intact.");
+    issues.push(anchor ? "Search for ONLY the substring "+JSON.stringify(anchor)+" (no closing angle bracket) and prepend a paragraph displaying "+field+". Retain the control." : "Restore visible JSX expression {"+field+"}.");
   if(body===original) issues.push("No feature change");
   return {attempt:n,sha256:createHash("sha256").update(body).digest("hex"),issues};
 }
@@ -61,12 +73,12 @@ let current=+initial;
 for(let i=0;i<=3;i++){
   const result=validate(current);
   console.log(result);
-  history.push(result);
+  if(!history.length||history.at(-1).attempt!==current && !history.some(h=>h.attempt===current)) history.push(result);
   if(!result.issues.length||i===3) break;
   const n=+first+i;
   for(const kind of ["feedback","source","change","repair"]) if(existsSync(join(root,kind+"-"+n+".json"))) throw Error("Attempt exists");
-  const errors=result.issues.slice(0,6).join("\n");
-  save("feedback-"+n,{repair:current,errors:errors+"\nUse one edit per issue. Remove undefined style attributes while retaining their element and text. Match a short unique opening tag or tag prefix exactly. Preserve existing features and visible text. Retry "+(i+1)});
+  const errors="Make exactly "+result.issues.length+" edits. "+result.issues.slice(0,6).join(" ");
+  save("feedback-"+n,{repair:current,errors:errors+(i ? " Previous attempt failed. Copy search strings literally from the source.":"")});
   const run=spawnSync(process.execPath,[fileURLToPath(new URL("propose.mjs",import.meta.url)),root,resolve(weights),String(n)],
     {env:{HOME:process.env.HOME,PATH:process.env.PATH},encoding:"utf8",timeout:360000});
   if(run.status!==0){

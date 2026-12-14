@@ -1,0 +1,4 @@
+{
+  "repair": 4,
+  "errors": "TS2304 Cannot find name 'resetText'.\nRestore visible JSX expression {rec.action} before the interactive control. Keep the control intact.\nUse one edit per issue. Remove undefined style attributes while retaining their element and text. Match a short unique opening tag or tag prefix exactly. Preserve existing features and visible text. Retry 3"
+}
