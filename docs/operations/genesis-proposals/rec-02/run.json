@@ -1,0 +1,9 @@
+{
+  "head": "29cda5d5520fe8e23c3757445b44a6bcc2dcc24f",
+  "base": "99e8b58305172eadb9cd6386be9163f4cbb44265",
+  "code": "6adba05418451cb97e26d48ca31f36da9518d778",
+  "id": "048-requirement-rec-02",
+  "path": "components/recommenders/RecommenderWorkflowDashboard.tsx",
+  "sha256": "5d947439edea795934f74d65cccce8bd49b926e31afcc1b78477767a9fc2f62c",
+  "mode": "prepare"
+}

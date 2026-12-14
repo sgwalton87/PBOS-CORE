@@ -1,0 +1,13 @@
+{
+  "model": "Qwen2.5-Coder-7B-Instruct-Q4_K_M",
+  "modelSha": "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c",
+  "revision": "99e8b58305172eadb9cd6386be9163f4cbb44265",
+  "inputSha256": "5d856c60a8a34334ec070845e325d8fd064ec2a4304125d897faa7fb8425e022",
+  "responseSha256": "0754b7cbb713bc504b93e1bfebb81498a24e88b5f5ad864af2261981b2c11792",
+  "seed": 76,
+  "result": {
+    "id": "048-requirement-rec-02",
+    "reason": "Consented evidence preview/reference; no copied truth. This ensures students understand and verify the evidence they are using, promoting honesty and integrity.",
+    "path": "components/recommenders/RecommenderWorkflowDashboard.tsx"
+  }
+}

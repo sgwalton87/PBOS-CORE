@@ -1,0 +1,12 @@
+{
+  "model": "Qwen2.5-Coder-7B-Instruct-Q4_K_M",
+  "modelSha": "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c",
+  "revision": "99e8b58305172eadb9cd6386be9163f4cbb44265",
+  "inputSha256": "60ef51ee74163f007c3fb882b6b5949f47c5e8ccca351e8a7cb33450959fae48",
+  "responseSha256": "d2b6565f35c09239d80b2cf58d87432e08ae183aea96ed1283604c036ed3d1cf",
+  "seed": 79,
+  "result": {
+    "title": "Recommendation Letters Checklist",
+    "jsx": "<details><summary>Checklist for Recommendation Letters</summary><p><label><input type=\"checkbox\" /> Preview the evidence reference</label></p><p><label><input type=\"checkbox\" /> Confirm the evidence is not copied</label></p><p><label><input type=\"checkbox\" /> Verify the evidence is true</label></p><p>Checks reset on reload.</p></details>"
+  }
+}
