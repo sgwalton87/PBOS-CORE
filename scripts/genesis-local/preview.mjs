@@ -36,7 +36,7 @@ if((overrides.get(join(root,resumePath))??readFileSync(join(root,resumePath),"ut
 }
 const careerPath="app/journey/page.tsx";
 if(readFileSync(join(root,careerPath),"utf8").includes("<CareerComparison />")){
-  screens.push(["career","Career paths","Enter two career interests. Choose one, switch, then undo. Download before leaving.",careerPath]);
+  screens.push(["career","Career paths","Enter two career paths. Tap Add to my goals to see your choice below. Download or copy it before leaving.",careerPath]);
 }
 for(const [name,ref] of [["albums",albums],["recruiting",recruiting]]){
   assert(/^[a-f0-9]{40}$/.test(ref));
@@ -74,7 +74,7 @@ body{margin:0;background:#eef4fb;color:#071a35;font:16px/1.5 system-ui,sans-seri
 #bar button{background:#fdba74;border-color:#fdba74}
 #bar p{margin:8px 0 0;font-size:15px}#bar small{color:#ced9ea}
 #app {max-width:1180px;margin:auto;overflow-wrap:anywhere}#app :focus-visible{outline:3px solid #2563eb;outline-offset:2px}
-#app a{pointer-events:none}#bar :focus-visible{outline:3px solid #ffb566;outline-offset:2px}
+#app a:not([download]){pointer-events:none}#bar :focus-visible{outline:3px solid #ffb566;outline-offset:2px}
 @media(max-width:660px){#bar{padding:10px 12px}#bar>div{gap:6px}#bar b{font-size:14px}#bar small{font-size:12px}#bar p{font-size:13px}#bar select{width:64%;min-width:0}#bar button{width:32%;padding:4px;font-size:13px}#app{overflow-x:auto}}
 </style>
 <div id="bar"><div><b>PLAYBOOK <span>/ Preview</span></b><small>Sample data · No changes saved</small><a id="progress" href="./progress.html" target="_blank" rel="noopener">Checklist</a><a href="./index.html" download="Playbook-preview.html" id="download">Save offline</a></div>

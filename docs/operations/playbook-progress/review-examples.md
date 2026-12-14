@@ -26,4 +26,4 @@ These are suggested comments for the specified commits after independent inspect
 
 ### [#352 · Career Paths](https://github.com/sgwalton87/playbook-platform/pull/352/files)
 
-> I approve merging #352 at `5c51c2c8` once required checks pass. This change lets students compare two career paths, revise a local goal, undo or redo choices and download only the selected goal. It must preserve the existing journey and leave the Scholar Record unchanged. This approval covers the local editor only. CAR-04 remains partial, and production deployment requires separate authorization.
+> I approve merging #352 at `5e35a390` once required checks pass. Add to my goals must show the choice in the history below. Undo, redo, download and the copy fallback must use the current goal only. It must preserve the existing journey and leave the Scholar Record unchanged. This approval covers the local editor only. CAR-04 remains partial, and production deployment requires separate authorization.

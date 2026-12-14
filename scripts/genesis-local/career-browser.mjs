@@ -26,7 +26,7 @@ try{
     const region=page.getByRole("region",{name:"Compare career paths"});
     await region.waitFor();
     const button=name=>region.getByRole("button",{name});
-    const choose=i=>button("Choose option "+i);
+    const choose=i=>button("Add option "+i+" to my goals");
     const status=region.getByRole("status");
     assert(await choose(1).isDisabled());
     await region.getByLabel("Career path 1").fill("Nursing");
@@ -48,14 +48,16 @@ try{
     await choose(1).click();
     assert(await button("Redo choice").isDisabled());
     const file=page.waitForEvent("download");
-    await button("Download goal").click();
+    await region.getByRole("link",{name:/Download goal/}).click();
     const text=readFileSync(await (await file).path(),"utf8");
+    assert.equal(await region.getByLabel("Current goal text").inputValue(),text);
+    assert.equal(await region.getByLabel("Goal history").locator("li").count(),2);
     assert.match(text,/Nursing/);
     assert.match(text,/Visit campus/);
     assert.doesNotMatch(text,/Engineering|Talk to a nurse/);
     await button("Undo choice").click();
     await button("Undo choice").click();
-    assert(await button("Download goal").isDisabled());
+    assert.equal(await region.getByRole("link",{name:/Download goal/}).count(),0);
     await button("Redo choice").click();
     assert(await region.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     assert.deepEqual(errors,[]);
