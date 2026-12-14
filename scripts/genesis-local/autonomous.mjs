@@ -1,7 +1,7 @@
 import {join} from "node:path";
 import {createRequire} from "node:module";
 import {readFileSync} from "node:fs";
-import {execFileSync} from "node:child_process";
+import {execFileSync,spawnSync} from "node:child_process";
 import assert from "node:assert/strict";
 import {discover} from "./backlog.mjs";
 import ts from "typescript";
@@ -19,7 +19,7 @@ const legacyProfiles={
     topics:["advice","guarantee|guaranteed","aid office","estimate|hypothetical"]
   }
 };
-function inspect(code,profile){
+export function inspect(code,profile){
   assert(!/javascript:|www\.|https?:|\b[A-Za-z0-9-]+\.(com|net|org|io)\b/i.test(code),"No external references");
   assert(code.length<2400 && !/[{}&\\\x60]|https?:|@/i.test(code),"Use short literal JSX without expressions, entities or links");
   const tree=ts.createSourceFile("view.tsx",code,ts.ScriptTarget.Latest,true);
@@ -42,6 +42,11 @@ function inspect(code,profile){
   for(const term of profile.topics) assert(new RegExp(term,"i").test(code),"Missing topic "+term);
 }
 async function verify(cwd,root,profile,content,n){
+  const lint=spawnSync(join(cwd,"node_modules/.bin/eslint"),["--stdin","--stdin-filename",profile.path,"--format","json"],{cwd,input:content,encoding:"utf8",timeout:60000});
+  if(lint.status!==0){
+    const message=JSON.parse(lint.stdout)[0].messages.find(m=>m.severity===2);
+    throw Error("ESLint "+message.ruleId+" "+message.message+" Avoid punctuation needing escaping. Rephrase using first-person language.");
+  }
   const app=createRequire(join(cwd,"package.json"));
   const bundle=await app("esbuild").build({
     stdin:{resolveDir:cwd,loader:"tsx",contents:`import {createRoot} from "react-dom/client";
@@ -51,7 +56,7 @@ async function verify(cwd,root,profile,content,n){
       build.onLoad({filter:/\.tsx$/},a=>a.path===join(cwd,profile.path)?{contents:content,loader:"tsx"}:undefined);
     }}],bundle:true,write:false,jsx:"automatic"
   });
-  const browser=await app("playwright").chromium.launch({executablePath:"/usr/bin/chromium"});
+  const browser=await app("playwright").chromium.launch({executablePath:process.env.CHROME_BIN||"/usr/bin/chromium"});
   try{
     for(const width of [390,1100]){
       const page=await browser.newPage({viewport:{width,height:1000}});
