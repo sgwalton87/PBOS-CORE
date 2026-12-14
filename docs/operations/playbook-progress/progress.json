@@ -1,7 +1,62 @@
 {
-  "at": "2026-12-14T17:57:54.020Z",
-  "main": "bd485886127b75fa345fc05bc96d7a8ecef1c70d",
+  "at": "2026-12-14T18:26:36.363Z",
+  "main": "f4c3f7f81a71e8c1c87209dec9cf80548de14547",
   "features": [
+    {
+      "number": 367,
+      "name": "Achievement revisions and removal",
+      "status": "In progress",
+      "reason": "Merged. Production verification pending.",
+      "commit": "de6ad21347930bedf4e3b9e27a8b5139b6f8b10b",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/367/files",
+      "missionId": "048-requirement-arch-05",
+      "contribution": "ARCH-05 · Partial requirement",
+      "remaining": "Check profile writes and revisions across active sessions."
+    },
+    {
+      "number": 366,
+      "name": "Record sources and portfolio projections",
+      "status": "In progress",
+      "reason": "Merged. Production verification pending.",
+      "commit": "236de232db046dbdf5473f770fc0d708ff2e9d64",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/366/files",
+      "missionId": "048-requirement-csr-04",
+      "contribution": "CSR-04 · Partial requirement",
+      "remaining": "Verify saved source coverage through each engine."
+    },
+    {
+      "number": 365,
+      "name": "Current issuer evidence",
+      "status": "In progress",
+      "reason": "Merged. Production verification pending.",
+      "commit": "60deca26e2159f77db2cacef3cc0e842fae991de",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/365/files",
+      "missionId": "048-requirement-arch-09",
+      "contribution": "ARCH-09 · Partial requirement",
+      "remaining": "Confirm withdrawals and expired decisions in all trust consumers."
+    },
+    {
+      "number": 364,
+      "name": "Achievement summary suggestions",
+      "status": "In progress",
+      "reason": "Merged. Production verification pending.",
+      "commit": "76281ac2d1f0a5ccd44a789bdc6cbfd2085d5981",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/364/files",
+      "missionId": "048-requirement-arch-03",
+      "contribution": "ARCH-03 · Partial requirement",
+      "remaining": "Check fact preservation across suggestion entry points."
+    },
+    {
+      "number": 363,
+      "name": "Private session guard",
+      "status": "In progress",
+      "reason": "Merged. Production verification pending.",
+      "commit": "a674a3a93b30659b86574f43e1b9473b0e2c6ce5",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/363/files",
+      "missionId": "048-phase-01",
+      "contribution": "PHASE-01 · Suggested area",
+      "remaining": "Confirm recovery and session transitions across private pages."
+    },
     {
       "number": 362,
       "name": "Evidence issuer authority",
@@ -246,6 +301,28 @@
       "missionId": "048-phase-05",
       "contribution": "PHASE-05 · Suggested area",
       "remaining": "Network and feed is the closest suggested area. Confirm album visibility and sharing permissions."
+    },
+    {
+      "number": 368,
+      "name": "Six-section Record download",
+      "status": "In progress",
+      "reason": "Merged. Production verification pending.",
+      "commit": "79aac176b83351609b27a348832c3278dc190692",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/368/files",
+      "missionId": "048-requirement-csr-06",
+      "contribution": "CSR-06 · Partial requirement",
+      "remaining": "Verify authenticated downloads and the retention policy."
+    },
+    {
+      "number": 369,
+      "name": "Editable role and network recommendations",
+      "status": "In progress",
+      "reason": "Merged. Production verification pending.",
+      "commit": "b2ccf52eb914a76e6093d3df4e1199038a711361",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/369/files",
+      "missionId": "048-requirement-arch-03",
+      "contribution": "ARCH-03 · Partial requirement",
+      "remaining": "Check proposal decisions without record changes across devices."
     },
     {
       "number": 333,

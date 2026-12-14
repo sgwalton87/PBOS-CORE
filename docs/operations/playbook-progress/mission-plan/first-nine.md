@@ -1,23 +1,60 @@
 # First nine missions · December 14, 2026
 
-**0 complete · 9 in progress.** Each mission covers a platform requirement. Each row below describes the part shipped in [#355 and #356](record-evidence.md), then the remaining work. The plan's “Eligible” label means that PBOS can consider the mission. It does not certify completion.
+**🟢 0 complete · 🟡 7 in progress · 🔴 2 blocked**. Green requires the [mission acceptance evidence](README.md) at the same revision. A passing PR is one contribution. Production publishing is tracked separately.
 
-| Order | Mission | Shipped | Remaining acceptance work |
-|---|---|---|---|
-| 1 | PHASE-01 · Identity | The Record handles logout and account switches. | Confirm account recovery, expired links and the full private-route checklist. |
-| 2 | ARCH-10 · Permissions | Record summary ownership checks in the app and database. | Compare app and database reads and writes for the full set of roles and resources. |
-| 3 | ARCH-02 · Data sharing | Compass and résumé field filters are in the source. | Connect the filters at every relevant engine boundary and verify immediate loss of access after revocation. |
-| 4 | CSR-04 · Scholar Record | A versioned course representation preserves unknown values. | Convert the remaining sources and verify full, partial and empty records. |
-| 5 | ARCH-03 · Suggestions | Review, edit or dismiss a summary correction. | Apply the same controls to generated suggestions and verify no silent changes to facts. |
-| 6 | ARCH-05 · Validated updates | Summary corrections check ownership and revision. Signed-in reload passed in isolation. | Cover the other profile and achievement writes and verify concurrent edits. |
-| 7 | CSR-05 · Consent and retries | Summary saves record consent and reject conflicting retries. | Apply the same contract to other writes, including simultaneous submissions. |
-| 8 | ARCH-09 · Verification | Claim history records withdrawals and clears deleted profile identifiers. | Restrict verification to authorized issuers and remove revoked trust from all consumers. |
-| 9 | CSR-06 · Export and deletion | Summary export and removal, link controls and deletion safeguards. | Complete portability and retention coverage. [#358](https://github.com/sgwalton87/playbook-platform/pull/358) now provides searchable achievement downloads. |
+| Mission | Evidence from development | Open requirement |
+|---|---|---|
+| 🔴 1 · PHASE-01 · Identity | #359 handles expired links. #363 verifies users before private screens mount and clears state when switching accounts. | Certify production recovery mail and finish the identity checklist. Supabase reports leaked-password screening disabled. The [hosted feature requires Pro](https://supabase.com/docs/guides/auth/password-security). No upgrade authorized. |
+| 🟡 2 · ARCH-10 · Permissions | #360 and #365 compare API and database permissions across 15 roles for selected Record operations. #367 restricts direct writes. | Cover the remaining resource and role combinations including tables outside the Record. |
+| 🟡 3 · ARCH-02 · Data sharing | #361 and #366 restrict engine fields. #368 checks learner access again before releasing an export. | Confirm relationship revocation across every engine with linked and unrelated users. |
+| 🟡 4 · CSR-04 · Scholar Record | #366 projects academic and extracurricular sources with source IDs and nullable values. #368 consumes the projection. | Legacy consumers still use zero defaults. Confirm the complete permission and version contract on all consumers. |
+| 🟡 5 · ARCH-03 · Suggestions | #364 and #369 separate draft decisions from factual changes. Confirmation persisted on reload in isolation. | The network screen includes demo data. Complete signed-in acceptance against real authorized recommendations. |
+| 🟡 6 · ARCH-05 · Validated updates | #367 rejects stale edits and permits confirmed owner revisions. The first of two competing edits survived. | Apply equivalent validation to remaining profile writes and verify reload with independent sessions. |
+| 🟡 7 · CSR-05 · Consent and retries | #360 and #367 protect creation, revision and removal. Concurrent creation produced a single saved entry. | Verify the consent and retry contract on profile writes and across all command entry points. |
+| 🟡 8 · ARCH-09 · Verification | #362 and #365 bind trust to the evidence version and current issuer. #367 changes the revision after edits. | Verify every consumer drops withdrawn trust and test an independently authorized issuer journey. No issuer authority was created. |
+| 🔴 9 · CSR-06 · Portability and deletion | #358, #367 and #368 cover download, correction and removal. Soft removal retains history. | Confirm retention and erasure rules with the privacy owner before permanent deletion. Verify link withdrawal and complete account portability. |
 
-[Community Partner document resubmission](../partner-documents/README.md) is a separate onboarding repair. It does not close a Scholar Record mission. [Full 43-mission plan and completion rules](README.md).
+[Review and release tracker](../README.md) · [Full plan](README.md) · [Community Partner resubmission](../partner-documents/README.md) is a separate onboarding repair.
 
+## Candidate evidence for #363 through #369
 
-## Live verification · December 14, 2026
+[Isolated 36-file release](https://github.com/sgwalton87/playbook-platform/compare/f44290d9c72761f2b109cb0eb231ba2310379ba0...86645365f37fac2a0a66918d8206dfa4fce49fd5) · [Review production scope on #369](https://github.com/sgwalton87/playbook-platform/pull/369#issuecomment-new) · **Pending release**. These changes were authored by Codex. PBOS ran local evidence checks. The scheduler remains outside this work.
+
+| Pull request | Reviewed head | Coverage |
+|---|---|---|
+| [#363](https://github.com/sgwalton87/playbook-platform/pull/363/files) | `a674a3a9` | Private session isolation and return to Explore |
+| [#364](https://github.com/sgwalton87/playbook-platform/pull/364/files) | `76281ac2` | Draft summary from a saved achievement |
+| [#365](https://github.com/sgwalton87/playbook-platform/pull/365/files) | `60deca26` | Check current issuer decisions |
+| [#366](https://github.com/sgwalton87/playbook-platform/pull/366/files) | `236de232` | Limit engine inputs and project record sources |
+| [#367](https://github.com/sgwalton87/playbook-platform/pull/367/files) | `de6ad213` | Confirm revisions and removal |
+| [#368](https://github.com/sgwalton87/playbook-platform/pull/368/files) | `79aac176` | Combined download across six sections |
+| [#369](https://github.com/sgwalton87/playbook-platform/pull/369/files) | `b2ccf52e` | Editable role and network recommendations on phone and desktop |
+
+[All seven merges and 28 successful GitHub checks](second-wave/release.json) · [Merged source](https://github.com/sgwalton87/playbook-platform/commit/f4c3f7f81a71e8c1c87209dec9cf80548de14547). The full 36-file diff matched the merged files byte for byte. PlaybookNoReply approved each final head. The optional archive and Trusted localhost Scholar QA jobs were skipped. Dedicated isolated-profile jobs passed for #363, #365 and #367.
+
+**Local checks.** The candidate built 224 pages and passed 407 tests in 80 files. The development tree before the last two responsive edits passed 419 tests. The isolated candidate excludes 37 other files including changes to test suites. The local build used the repository's default public configuration. No signed-in production records were accessed.
+
+**Signed-out checks on the local release build.** All five requests returned HTTP 401 with `Cache-Control: private, no-store`. These covered GET for Record export, evidence, achievements and summary, plus PATCH for achievement revisions.
+
+**Browser evidence.** Chromium ran the actual components against synthetic users at 390 and 1280 pixels. The [Record check](../../../../scripts/genesis-local/achievement-check.mjs) used PostgreSQL via PGlite with local request fixtures. It dropped a successful save response, retried, checked a downloaded JSON file, confirmed the draft left the database untouched before consent, and verified the saved summary, edits and removal after reload. The [suggestion check](../../../../scripts/genesis-local/proposal-check.mjs) recorded zero writes from local decisions. Scoped axe checks on the editors and decision groups found no serious or critical violations.
+
+| Screen | Phone | Desktop |
+|---|---|---|
+| Summary confirmation | [390 px](second-wave/proposal-390.png) | [1280 px](second-wave/proposal-1280.png) |
+| Role action | [390 px](second-wave/role-390.png) | [1280 px](second-wave/role-1280.png) |
+| Network action | [390 px](second-wave/network-390.png) | [1280 px](second-wave/network-1280.png) |
+| Removal confirmation | [390 px](second-wave/remove-390.png) | [1280 px](second-wave/remove-1280.png) |
+
+**Database evidence.** The [concurrency check](../../../../scripts/genesis-local/achievement-race.cjs) on a disposable PostgreSQL 17.12 server used distinct sessions. Concurrent creation with one request ID produced one insert and one replay. A second writer waited for the first transaction, failed with a stale revision and left the first edit intact. The server was shut down. On production, read-only catalog checks confirmed the existing issuer function, revision trigger, row security on seven relevant tables, zero policy name collisions and neither new function installed.
+
+Apply the two proposed migrations together only after separate deployment authorization. Verify the owner and non-owner cases and recheck current evidence before opening the release. Preserve audit receipts. Revert the application to the prior release and revoke the new entry points if rollback is needed. Never restore unrestricted learner writes.
+
+| SQL migration | SHA-256 |
+|---|---|
+| 20261214210000_current_achievement_evidence | `bbf765457513103a02d1ebc9fba7e21fad1c040aab4e7f564a2c07eee901859f` |
+| 20261214220000_revise_achievement | `0b9b0b78ef1eed9e313de095fe2cac78b9a70b79dbd123a7a57330b916cd4810` |
+
+## Earlier release #358–362 · Live verification · December 14, 2026
 
 [Vercel production deployment](https://vercel.com/pbos-genesis/the-playbook/547V2rZeN9ap7887ygcmPKr796ry) · [39-file release diff](https://github.com/sgwalton87/playbook-platform/compare/19d03e8f1fc5262639cb4a7cc5dff2e20db5008b...f44290d9c72761f2b109cb0eb231ba2310379ba0) · [Production asset URLs and SHA-256 hashes](../progress.json)
 
@@ -35,7 +72,7 @@ Supabase recorded one migration `20261214175608` named `record_atomic_review_and
 
 Vercel reported the same billed total before and after the deployment and zero billed build CPU charges. Supabase remained on Free. Billing data can lag.
 
-## Published to production
+## Previous production release #358–362
 
 All five requests received PlaybookNoReply approval at their final commits. All applicable checks passed. The combined local development tree matched [merged main](https://github.com/sgwalton87/playbook-platform/commit/bd485886127b75fa345fc05bc96d7a8ecef1c70d). PlaybookNoReply [approved the combined production release](https://github.com/sgwalton87/playbook-platform/pull/362#issuecomment-7708563762). The optional Trusted localhost Scholar QA and archive jobs were skipped. Signed-in tests used disposable accounts, not production accounts. [Current check and release snapshot](../README.md). A passing build or approval alone does not close a mission.
 
@@ -49,7 +86,7 @@ All five requests received PlaybookNoReply approval at their final commits. All 
 
 [Achievement preflight](https://github.com/sgwalton87/playbook-platform/actions/runs/49348647851/job/151863453741) · [Recovery and return login](https://github.com/sgwalton87/playbook-platform/actions/runs/49349648918) · [Achievement download](https://github.com/sgwalton87/playbook-platform/actions/runs/49340458849) · [Issuer migration and isolated profiles](https://github.com/sgwalton87/playbook-platform/actions/runs/49349449734)
 
-## Combined release evidence · December 14
+## Combined evidence for #358–362 · December 14
 
 The isolated candidate includes the 39 changed files from #358–362 on top of [the last published release](https://github.com/sgwalton87/playbook-platform/commit/19d03e8f1fc5262639cb4a7cc5dff2e20db5008b). It excludes 37 other files on main. The production-mode build passed with the prior release lockfile. The focused test suite passed 133 tests on this candidate and 145 on the combined development branch. These counts overlap. They are separate from the GitHub checks on each request.
 
@@ -62,7 +99,7 @@ The isolated candidate includes the 39 changed files from #358–362 on top of [
 
 The published revision is `f44290d9c72761f2b109cb0eb231ba2310379ba0`. All 39 changed files matched merged main byte for byte. Local fallback `f37a18611947b3db4ccffdb4f8dd44a14b9cfe80` uses the same prior production baseline.
 
-## Pre-release findings and migration order
+## Earlier migration order for #358–362
 
 A read-only schema check found the learner helper and claim event table. The live database lacked the atomic achievement command and receipt table from 20261021023624. Clean CI databases already include them. The reviewed command and issuer scope changes were pending at inspection. Applying #360 alone would have failed.
 

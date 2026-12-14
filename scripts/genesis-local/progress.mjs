@@ -22,6 +22,13 @@ const releases=[
   [342,"Events with spare capacity","events",["Only show events with spare capacity","hasAvailability"]]
 ];
 const labels={
+  "portable-record":"Six-section Record download",
+  "proposal-controls":"Editable role and network recommendations",
+  "identity-boundary":"Private session guard",
+  "summary-suggestions":"Achievement summary suggestions",
+  "current-trust":"Current issuer evidence",
+  "record-sources":"Record sources and portfolio projections",
+  "achievement-edits":"Achievement revisions and removal",
   "recovery-links":"Account recovery and expired links",
   "achievement-review":"Reviewed achievement saves",
   "record-projections":"Learning download and trust limits",
@@ -129,7 +136,7 @@ export function refresh(root,output,report){
   const missions=JSON.parse(run(join(here,"../../node_modules/.bin/tsx"),[join(here,"progress-plan.ts"),resolve(root),main]));
   const snapshot=join(output,"progress.json");
   const previous=existsSync(snapshot)?JSON.parse(readFileSync(snapshot,"utf8")).features.filter(f=>f.commit).map(f=>f.number):[];
-  const prs=queuePRs(previous);
+  const prs=queuePRs([...previous,363,364,365,366,367,368,369]);
   const features=linkFeatures([...prs.map(pr=>feature(pr)),...published()],missions);
   for(const job of report?.jobs??[]){
     if(job.url||prs.some(p=>p.headRefName==="agent/pbos-queue-"+job.id))continue;

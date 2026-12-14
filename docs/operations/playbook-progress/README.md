@@ -1,12 +1,12 @@
 # Playbook progress
 
-2026-12-14T17:57:54.020Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/bd485886127b75fa345fc05bc96d7a8ecef1c70d)
+2026-12-14T18:26:36.363Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/f4c3f7f81a71e8c1c87209dec9cf80548de14547)
 
 [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
 ## Tracked feature changes
 
-🟢 26 Live
+🟡 7 In progress · 🟢 26 Live
 
 Green means code was found on the production domain. Signed-in behavior remains unverified. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.
 
@@ -14,6 +14,11 @@ A feature is one change. A mission can span many changes and needs separate acce
 
 | Status | Feature | Mission and remaining work | Evidence |
 |---|---|---|---|
+| 🟡 In progress | [Achievement revisions and removal](https://github.com/sgwalton87/playbook-platform/pull/367/files) | ARCH-05 · Partial requirement. Check profile writes and revisions across active sessions. | [#367](https://github.com/sgwalton87/playbook-platform/pull/367) · Merged. Production verification pending. |
+| 🟡 In progress | [Record sources and portfolio projections](https://github.com/sgwalton87/playbook-platform/pull/366/files) | CSR-04 · Partial requirement. Verify saved source coverage through each engine. | [#366](https://github.com/sgwalton87/playbook-platform/pull/366) · Merged. Production verification pending. |
+| 🟡 In progress | [Current issuer evidence](https://github.com/sgwalton87/playbook-platform/pull/365/files) | ARCH-09 · Partial requirement. Confirm withdrawals and expired decisions in all trust consumers. | [#365](https://github.com/sgwalton87/playbook-platform/pull/365) · Merged. Production verification pending. |
+| 🟡 In progress | [Achievement summary suggestions](https://github.com/sgwalton87/playbook-platform/pull/364/files) | ARCH-03 · Partial requirement. Check fact preservation across suggestion entry points. | [#364](https://github.com/sgwalton87/playbook-platform/pull/364) · Merged. Production verification pending. |
+| 🟡 In progress | [Private session guard](https://github.com/sgwalton87/playbook-platform/pull/363/files) | PHASE-01 · Suggested area. Confirm recovery and session transitions across private pages. | [#363](https://github.com/sgwalton87/playbook-platform/pull/363) · Merged. Production verification pending. |
 | 🟢 Live | [Evidence issuer authority](https://app.playbookseriesinc.org/record) | ARCH-09 · Partial requirement. Independently authorize issuer assignments and connect current decisions to every trust consumer. | [#362](https://github.com/sgwalton87/playbook-platform/pull/362) · Production migration 20261214175608 and permissions verified December 14. No issuers assigned. |
 | 🟢 Live | [Learning download and trust limits](https://app.playbookseriesinc.org/transcript) | CSR-04 · Partial requirement. Verify field access at each consumer and full export coverage. | [#361](https://github.com/sgwalton87/playbook-platform/pull/361) · Live bundle and signed-out browser checks passed. Signed-in tests used isolated accounts. |
 | 🟢 Live | [Reviewed achievement saves](https://app.playbookseriesinc.org/record) | CSR-05 · Partial requirement. Verify the transaction and access rules together with the remaining profile workflows. | [#360](https://github.com/sgwalton87/playbook-platform/pull/360) · Production migration 20261214175608 and permissions verified December 14. No issuers assigned. |
@@ -30,6 +35,8 @@ A feature is one change. A mission can span many changes and needs separate acce
 | 🟢 Live | [Network recommendation choices](https://app.playbookseriesinc.org/network-intelligence) | ARCH-08 · Partial requirement. Save decisions across sessions and verify editing, deferral and consent before sharing. | [#349](https://github.com/sgwalton87/playbook-platform/pull/349) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Recruiting target search](https://app.playbookseriesinc.org/recruiting) | PHASE-10 · Suggested area. Recruiting. Verify permitted target management and follow-up. | [#347](https://github.com/sgwalton87/playbook-platform/pull/347) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Photo album search](https://app.playbookseriesinc.org/albums) | PHASE-05 · Suggested area. Network and feed is the closest suggested area. Confirm album visibility and sharing permissions. | [#346](https://github.com/sgwalton87/playbook-platform/pull/346) · Production bundle verified. Signed-in behavior unverified. |
+| 🟡 In progress | [Six-section Record download](https://github.com/sgwalton87/playbook-platform/pull/368/files) | CSR-06 · Partial requirement. Verify authenticated downloads and the retention policy. | [#368](https://github.com/sgwalton87/playbook-platform/pull/368) · Merged. Production verification pending. |
+| 🟡 In progress | [Editable role and network recommendations](https://github.com/sgwalton87/playbook-platform/pull/369/files) | ARCH-03 · Partial requirement. Check proposal decisions without record changes across devices. | [#369](https://github.com/sgwalton87/playbook-platform/pull/369) · Merged. Production verification pending. |
 | 🟢 Live | [Recommendation acceptance and undo](https://app.playbookseriesinc.org/intelligence-platform) | ARCH-08 · Partial requirement. Save decisions across sessions and verify editing, deferral and consent before sharing. | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Scenario Lab estimate explanation](https://app.playbookseriesinc.org/intelligence-platform) | FIN-06 · Partial requirement. Show assumptions and demonstrate reviewed educational content without using private financial data. | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Scholarship safety checklist](https://app.playbookseriesinc.org/scholarships) | SCH-06 · Partial requirement. Add protected reporting and track the application outcome. | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |

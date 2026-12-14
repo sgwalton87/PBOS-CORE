@@ -1,5 +1,12 @@
 // Evidence links only. Never write a mission status from a production bundle match.
 const links=[
+  ["CSR-06",["Six-section Record download"],"Verify authenticated downloads and the retention policy."],
+  ["ARCH-03",["Editable role and network recommendations"],"Check proposal decisions without record changes across devices."],
+  ["PHASE-01",["Private session guard"],"Confirm recovery and session transitions across private pages."],
+  ["ARCH-03",["Achievement summary suggestions"],"Check fact preservation across suggestion entry points."],
+  ["ARCH-09",["Current issuer evidence"],"Confirm withdrawals and expired decisions in all trust consumers."],
+  ["CSR-04",["Record sources and portfolio projections"],"Verify saved source coverage through each engine."],
+  ["ARCH-05",["Achievement revisions and removal"],"Check profile writes and revisions across active sessions."],
   ["PHASE-01",["Account recovery and expired links"],"Confirm recovery and private-route denial on both device sizes."],
   ["CSR-05",["Reviewed achievement saves"],"Verify the transaction and access rules together with the remaining profile workflows."],
   ["CSR-04",["Learning download and trust limits"],"Verify field access at each consumer and full export coverage."],

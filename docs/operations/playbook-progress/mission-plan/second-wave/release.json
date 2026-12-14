@@ -1,0 +1,427 @@
+{
+  "main": "f4c3f7f81a71e8c1c87209dec9cf80548de14547",
+  "candidate": "86645365f37fac2a0a66918d8206dfa4fce49fd5",
+  "productionBase": "f44290d9c72761f2b109cb0eb231ba2310379ba0",
+  "releaseFiles": [
+    "app/api/record/achievements/route.ts",
+    "app/api/record/evidence/route.ts",
+    "app/api/record/export/route.ts",
+    "app/layout.tsx",
+    "app/record/page.tsx",
+    "components/auth/SessionGuard.tsx",
+    "components/network-intelligence/NetworkIntelligenceDashboard.tsx",
+    "components/playbook-record/CurrentEvidence.tsx",
+    "components/playbook-record/ReviseAchievement.tsx",
+    "components/playbook-record/SavedAchievements.module.css",
+    "components/playbook-record/SavedAchievements.tsx",
+    "components/playbook-record/SummaryReview.tsx",
+    "components/playbook-record/SummarySuggestion.tsx",
+    "components/recommendations/RecommendationChoice.tsx",
+    "components/role-intelligence/RoleIntelligenceCenter.tsx",
+    "docs/DATABASE.md",
+    "lib/auth/learner-authority.ts",
+    "lib/playbook-record/achievement-list.ts",
+    "lib/playbook-record/suggestions.ts",
+    "lib/portfolio/ai-foundation.ts",
+    "lib/portfolio/services/ai.ts",
+    "lib/portfolio/services/assembler.ts",
+    "lib/portfolio/services/opportunity.ts",
+    "lib/portfolio/services/recommendation.ts",
+    "lib/scholar/source-record.ts",
+    "supabase/migrations/20261214210000_current_achievement_evidence.sql",
+    "supabase/migrations/20261214220000_revise_achievement.sql",
+    "tests/unit/application-workspace/current-evidence.test.tsx",
+    "tests/unit/application-workspace/portable-record.test.ts",
+    "tests/unit/application-workspace/record-evidence-authority.test.ts",
+    "tests/unit/application-workspace/revise-achievement-ui.test.tsx",
+    "tests/unit/application-workspace/revise-achievement.test.ts",
+    "tests/unit/application-workspace/source-boundaries.test.ts",
+    "tests/unit/application-workspace/summary-suggestion.test.tsx",
+    "tests/unit/intelligence-network/recommendation-choice.test.tsx",
+    "tests/unit/onboarding/private-session-boundary.test.tsx"
+  ],
+  "excludedFiles": [
+    ".github/workflows/genesis-cycle.yml",
+    ".github/workflows/pbos-publish.yml",
+    ".github/workflows/pbos-queue.yml",
+    ".github/workflows/pbos-screen.yml",
+    ".github/workflows/platform-qa.yml",
+    ".github/workflows/profile-recovery-isolated.yml",
+    "components/application-workspace/ApplicationWorkspaceDashboard.tsx",
+    "docs/ENGINEERING/GENESIS_SCHEDULE.md",
+    "docs/PPS/PPS-012_SECURITY_AND_PERMISSIONS.md",
+    "docs/PPS/README.md",
+    "docs/PPS/manifest.json",
+    "docs/design/CANONICAL_ROUTE_MAP.md",
+    "docs/design/canon/product-shell/Badges390.png",
+    "docs/design/canon/product-shell/Events1440.png",
+    "docs/design/canon/product-shell/README.md",
+    "docs/design/canon/product-shell/manifest.json",
+    "docs/design/canon/product-shell/patterns.html",
+    "docs/integrations/PBOS-APPLICATION-WORKSPACE-JOURNEY.md",
+    "docs/pbos-missions/MB03-MISSION-001.md",
+    "docs/pbos-missions/MB03-MISSION-002.md",
+    "package-lock.json",
+    "pbos/readiness/048-canon-design.json",
+    "scripts/audits/product-shell-preview.mjs",
+    "scripts/pbos/publish.mjs",
+    "scripts/pbos/publish.test.mjs",
+    "scripts/qa/README.md",
+    "scripts/qa/run-trusted-scholar.mjs",
+    "tests/acceptance/helpers/assertCareerExport.ts",
+    "tests/acceptance/helpers/scholarActivationEvidence.ts",
+    "tests/acceptance/role-signup-email-verification.spec.ts",
+    "tests/acceptance/trusted-local-scholar.spec.ts",
+    "tests/unit/application-workspace/sharing-recovery.test.tsx",
+    "tests/unit/design/product-shell.test.ts",
+    "tests/unit/onboarding/synthetic-auth-isolation.test.ts",
+    "tests/unit/platform/phase15-platform-qa.test.ts",
+    "tests/unit/platform/scholar-activation-evidence.test.ts",
+    "vercel.json"
+  ],
+  "pullRequests": [
+    {
+      "headRefOid": "a674a3a93b30659b86574f43e1b9473b0e2c6ce5",
+      "mergeCommit": {
+        "oid": "e5bd537f3f88555082b0141f77c82b77f315348d"
+      },
+      "mergedAt": "2026-12-14T18:18:44Z",
+      "number": 363,
+      "reviews": [
+        {
+          "reviewer": "PlaybookNoReply",
+          "commit": "a674a3a93b30659b86574f43e1b9473b0e2c6ce5",
+          "at": "2026-12-14T18:07:49Z"
+        }
+      ],
+      "state": "MERGED",
+      "statusCheckRollup": [
+        {
+          "name": "archive",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356206155/job/151890651802",
+          "conclusion": "SKIPPED"
+        },
+        {
+          "name": "Dependency security audit",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356226715/job/151890847855",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "isolated-profile-recovery",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356226695/job/151890652291",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "Public browser QA",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356226663/job/151890652192",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "Trusted localhost Scholar QA",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356226663/job/151890655851",
+          "conclusion": "SKIPPED"
+        },
+        {
+          "name": "validate",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356226715/job/151890848615",
+          "conclusion": "SUCCESS"
+        }
+      ],
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/363"
+    },
+    {
+      "headRefOid": "76281ac2d1f0a5ccd44a789bdc6cbfd2085d5981",
+      "mergeCommit": {
+        "oid": "17c339a0768bd7693ea58aeee7cb2bdce463f35a"
+      },
+      "mergedAt": "2026-12-14T18:12:50Z",
+      "number": 364,
+      "reviews": [
+        {
+          "reviewer": "PlaybookNoReply",
+          "commit": "76281ac2d1f0a5ccd44a789bdc6cbfd2085d5981",
+          "at": "2026-12-14T18:04:08Z"
+        }
+      ],
+      "state": "MERGED",
+      "statusCheckRollup": [
+        {
+          "name": "archive",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49355274796/job/151887262669",
+          "conclusion": "SKIPPED"
+        },
+        {
+          "name": "Dependency security audit",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49355286884/job/151887300304",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "Public browser QA",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49355286939/job/151887299478",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "Trusted localhost Scholar QA",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49355286939/job/151887303604",
+          "conclusion": "SKIPPED"
+        },
+        {
+          "name": "validate",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49355286884/job/151887300975",
+          "conclusion": "SUCCESS"
+        }
+      ],
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/364"
+    },
+    {
+      "headRefOid": "60deca26e2159f77db2cacef3cc0e842fae991de",
+      "mergeCommit": {
+        "oid": "4fd997146479b8568d4627010351d444a134547c"
+      },
+      "mergedAt": "2026-12-14T18:20:17Z",
+      "number": 365,
+      "reviews": [
+        {
+          "reviewer": "PlaybookNoReply",
+          "commit": "60deca26e2159f77db2cacef3cc0e842fae991de",
+          "at": "2026-12-14T18:06:00Z"
+        }
+      ],
+      "state": "MERGED",
+      "statusCheckRollup": [
+        {
+          "name": "archive",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49355677363/job/151888819758",
+          "conclusion": "SKIPPED"
+        },
+        {
+          "name": "Dependency security audit",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49355691891/job/151888766992",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "certify-local-database",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49355691974/job/151888767808",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "isolated-profile-recovery",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49355692270/job/151888768365",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "certify-marketplace-applicant-boundary",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49355691865/job/151888767388",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "Public browser QA",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49355691956/job/151888767801",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "Trusted localhost Scholar QA",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49355691956/job/151888770932",
+          "conclusion": "SKIPPED"
+        },
+        {
+          "name": "validate",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49355691891/job/151888767666",
+          "conclusion": "SUCCESS"
+        }
+      ],
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/365"
+    },
+    {
+      "headRefOid": "236de232db046dbdf5473f770fc0d708ff2e9d64",
+      "mergeCommit": {
+        "oid": "cd9df68af2a454c7d7f5dbb244a54ed6aaaf6e66"
+      },
+      "mergedAt": "2026-12-14T18:13:42Z",
+      "number": 366,
+      "reviews": [
+        {
+          "reviewer": "PlaybookNoReply",
+          "commit": "236de232db046dbdf5473f770fc0d708ff2e9d64",
+          "at": "2026-12-14T18:10:35Z"
+        }
+      ],
+      "state": "MERGED",
+      "statusCheckRollup": [
+        {
+          "name": "archive",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356530847/job/151891751883",
+          "conclusion": "SKIPPED"
+        },
+        {
+          "name": "Dependency security audit",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356542058/job/151891787190",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "Public browser QA",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356542153/job/151891785374",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "Trusted localhost Scholar QA",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356542153/job/151891789446",
+          "conclusion": "SKIPPED"
+        },
+        {
+          "name": "validate",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356542058/job/151891786442",
+          "conclusion": "SUCCESS"
+        }
+      ],
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/366"
+    },
+    {
+      "headRefOid": "de6ad21347930bedf4e3b9e27a8b5139b6f8b10b",
+      "mergeCommit": {
+        "oid": "4b20eed1e79648e123775028a78eaa2972a11298"
+      },
+      "mergedAt": "2026-12-14T18:23:49Z",
+      "number": 367,
+      "reviews": [
+        {
+          "reviewer": "PlaybookNoReply",
+          "commit": "de6ad21347930bedf4e3b9e27a8b5139b6f8b10b",
+          "at": "2026-12-14T18:11:48Z"
+        }
+      ],
+      "state": "MERGED",
+      "statusCheckRollup": [
+        {
+          "name": "archive",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356974554/job/151893417129",
+          "conclusion": "SKIPPED"
+        },
+        {
+          "name": "Dependency security audit",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356989118/job/151893393017",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "certify-local-database",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356988871/job/151893391840",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "isolated-profile-recovery",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356988864/job/151893391651",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "certify-marketplace-applicant-boundary",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356988953/job/151893393053",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "Public browser QA",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356988778/job/151893390813",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "Trusted localhost Scholar QA",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356988778/job/151893394318",
+          "conclusion": "SKIPPED"
+        },
+        {
+          "name": "validate",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49356989118/job/151893393709",
+          "conclusion": "SUCCESS"
+        }
+      ],
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/367"
+    },
+    {
+      "headRefOid": "79aac176b83351609b27a348832c3278dc190692",
+      "mergeCommit": {
+        "oid": "54bc6e45127a7e42e91699f26de2897d42bfc5db"
+      },
+      "mergedAt": "2026-12-14T18:21:09Z",
+      "number": 368,
+      "reviews": [
+        {
+          "reviewer": "PlaybookNoReply",
+          "commit": "79aac176b83351609b27a348832c3278dc190692",
+          "at": "2026-12-14T18:17:23Z"
+        }
+      ],
+      "state": "MERGED",
+      "statusCheckRollup": [
+        {
+          "name": "archive",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49358027912/job/151897116562",
+          "conclusion": "SKIPPED"
+        },
+        {
+          "name": "Dependency security audit",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49358046771/job/151897183186",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "Public browser QA",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49358046901/job/151897182374",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "Trusted localhost Scholar QA",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49358046901/job/151897185392",
+          "conclusion": "SKIPPED"
+        },
+        {
+          "name": "validate",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49358046771/job/151897182549",
+          "conclusion": "SUCCESS"
+        }
+      ],
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/368"
+    },
+    {
+      "headRefOid": "b2ccf52eb914a76e6093d3df4e1199038a711361",
+      "mergeCommit": {
+        "oid": "f4c3f7f81a71e8c1c87209dec9cf80548de14547"
+      },
+      "mergedAt": "2026-12-14T18:26:02Z",
+      "number": 369,
+      "reviews": [
+        {
+          "reviewer": "PlaybookNoReply",
+          "commit": "b2ccf52eb914a76e6093d3df4e1199038a711361",
+          "at": "2026-12-14T18:20:12Z"
+        }
+      ],
+      "state": "MERGED",
+      "statusCheckRollup": [
+        {
+          "name": "archive",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49358788845/job/151899825480",
+          "conclusion": "SKIPPED"
+        },
+        {
+          "name": "Dependency security audit",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49358804911/job/151900083062",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "Public browser QA",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49358804950/job/151899880788",
+          "conclusion": "SUCCESS"
+        },
+        {
+          "name": "Trusted localhost Scholar QA",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49358804950/job/151899884315",
+          "conclusion": "SKIPPED"
+        },
+        {
+          "name": "validate",
+          "detailsUrl": "https://github.com/sgwalton87/playbook-platform/actions/runs/49358804911/job/151900082442",
+          "conclusion": "SUCCESS"
+        }
+      ],
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/369"
+    }
+  ]
+}

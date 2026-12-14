@@ -1,0 +1,45 @@
+// Use a disposable local PostgreSQL installation with pg available to Node.
+// Arguments are a Playbook checkout and a PostgreSQL binary directory. No external database is accepted.
+const {Client}=require('pg'),assert=require('node:assert/strict'),fs=require('node:fs');
+const {execFileSync}=require('node:child_process');
+const {resolve,join}=require('node:path');
+const {tmpdir}=require('node:os');
+assert(process.argv[2] && process.argv[3]);
+const bin=resolve(process.argv[3]),root=resolve(process.argv[2]);
+const dir=fs.mkdtempSync(join(tmpdir(),'pbos-race-'));
+const cluster=join(dir,'data');
+const run=(name,args)=>execFileSync(join(bin,name),args,{cwd:dir,encoding:'utf8'});
+const stop=()=>run('pg_ctl',['-D',cluster,'-m','fast','stop']);
+const sql=n=>fs.readFileSync(join(root,'supabase/migrations',n+'.sql'),'utf8');
+const client=()=>new Client({host:dir,user:'isolated',database:'postgres',port:5432,ssl:false,statement_timeout:10000});
+const [a,b,c]=[client(),client(),client()];
+const uuid=()=>crypto.randomUUID(),owner=uuid(),key=uuid();
+(async()=>{
+ run('initdb',['-D',cluster,'-U','isolated','--no-locale','-E','UTF8','-A','trust']);
+ run('pg_ctl',['-D',cluster,'-o',`-k ${dir} -h ''`,'-l',join(dir,'postgres.log'),'start']);
+ process.once('exit',stop);
+ await Promise.all([a.connect(),b.connect(),c.connect()]);
+ await a.query(`create role anon; create role authenticated; create schema auth; create schema private;
+ grant usage on schema auth,private to authenticated;
+ create function auth.uid() returns uuid language sql as $$ select '${owner}'::uuid $$;
+ create table profiles(id uuid primary key, role text, profile_mode text, onboarding_completed boolean);
+ insert into profiles values ('${owner}','scholar',null,true);`);
+ await a.query(sql('20260701_playbook_graph').replace("create extension if not exists pgcrypto;",""));
+ const start="create or replace function private.current_user_is_onboarded_learner()";
+ await a.query(start+sql('202608160022_application_workspace_authority_hardening').split(start)[1].split('$$;')[0]+'$$;');
+ for(const n of ['20261214080000_record_summary_command','20261214160000_record_claim_profile_retention','20261021023624_achievement_atomic_command','20261214190000_reviewed_achievement','20261214200000_record_evidence_authority','20261214210000_current_achievement_evidence','20261214220000_revise_achievement'])await a.query(sql(n));
+ for(const x of [b,c])await x.query('set role authenticated');
+ const create=x=>x.query('select public.save_reviewed_achievement($1,$2,true) result',[key,{title:'Garden',category:'service'}]);
+ const results=await Promise.all([create(b),create(c)]);
+ assert.deepEqual(results.map(r=>r.rows[0].result.created).sort(),[false,true]);
+ const {id,revision}=(await a.query("select id,updated_at::text revision from achievements")).rows[0];
+ const edit=(x,t)=>x.query("select public.revise_achievement($1,$2,$3,false,$4,'',true)",[uuid(),id,revision,t]);
+ await b.query('begin');await edit(b,'First');
+ const pending=edit(c,'Second').then(()=>null,e=>e.message);
+ await a.query('select pg_sleep(0.15)');
+ const blocked=(await a.query('select cardinality(pg_blocking_pids($1)) n',[c.processID])).rows[0].n;
+ await b.query('commit');
+ assert.ok(blocked>0);assert.equal(await pending,'Stale achievement');
+ assert.deepEqual((await a.query('select title from achievements')).rows,[{title:'First'}]);
+ console.log((await a.query("show server_version")).rows, 'two concurrent creates, one created and one replay, two edits, second blocked then stale, winning title retained');
+})().catch(e=>{console.error(e.message);process.exitCode=1}).finally(()=>Promise.all([a.end(),b.end(),c.end()]));

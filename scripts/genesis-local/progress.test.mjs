@@ -33,3 +33,10 @@ test("Record release evidence cannot transfer to another deployment",()=>{
   assert.equal(row.status,"In progress");
   assert.match(row.reason,/Recheck the Record/);
 });
+test("first-nine review branches remain pending without same-release proof",()=>{
+  for (const [i,id] of ["identity-boundary","summary-suggestions","current-trust","record-sources","achievement-edits","portable-record","proposal-controls"].entries()) {
+    const row=feature({...pr,number:363+i,headRefName:"agent/pbos-queue-"+id,state:"MERGED"},assets);
+    assert.equal(row.status,"In progress");
+    assert.ok(!row.name.startsWith("Queue change"));
+  }
+});

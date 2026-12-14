@@ -19,11 +19,12 @@ const { outputFiles } = buildSync({
   stdin: {
     contents: `import {createRoot} from "react-dom/client";
       import {useState} from "react";
+      import Summary from "./components/playbook-record/SummaryReview";
       import Form from "./components/playbook-record/CreateAchievementForm";
       import Saved from "./components/playbook-record/SavedAchievements";
       function App(){
         const [key,refresh]=useState(0);
-        return <><Form profileId="${owner}" onSaved={()=>refresh(key+1)}/><Saved owner="${owner}" key={key}/></>;
+        return <><Summary owner="${owner}"/><Form profileId="${owner}" onSaved={()=>refresh(key+1)}/><Saved owner="${owner}" key={key}/></>;
       }
       createRoot(document.getElementById("root")).render(<App/>);`,
     resolveDir: root, loader: "tsx",
@@ -54,7 +55,8 @@ async function prepare() {
   await db.exec(sql("20261214080000_record_summary_command"));
   await db.exec(sql("20261214160000_record_claim_profile_retention"));
   const migrations = ["20261021023624_achievement_atomic_command","20261214190000_reviewed_achievement",
-    "20261214200000_record_evidence_authority"].map(sql).join("\n");
+    "20261214200000_record_evidence_authority","20261214210000_current_achievement_evidence",
+    "20261214220000_revise_achievement"].map(sql).join("\n");
   await db.exec("begin;"+migrations+"\nrollback;");
   assert.equal((await db.query("select to_regclass('private.achievement_command_receipts') as receipt")).rows[0].receipt,null);
   await db.exec("begin;"+migrations+"\ncommit;");
@@ -74,6 +76,21 @@ async function exercise(browser,width) {
     if(req.url()==="http://localhost/")return route.fulfill({body:html,contentType:"text/html"});
     if(!req.url().startsWith("http://localhost/api/record/"))return route.abort();
     assert.equal(req.headers()["x-record-owner"],owner);
+    if(req.url()==="http://localhost/api/record/summary"){
+      if(req.method()==="POST"){
+        const b=req.postDataJSON();
+        await db.query("select public.correct_record_summary($1,$2,$3,$4,$5)",[b.id,b.revision,b.requestId,b.summary,b.consent]);
+        return route.fulfill({json:{}});
+      }
+      const record=(await db.query("select id,summary,updated_at::text revision from playbook_records")).rows[0]??null;
+      return route.fulfill({json:{record}});
+    }
+    if(req.method()==="PATCH"){
+      const b=req.postDataJSON();
+      const result=await db.query("select public.revise_achievement($1,$2,$3,$4,$5,$6,$7) saved",
+        [b.requestId,b.id,b.revision,b.remove,b.title,b.description,b.consent]);
+      return route.fulfill({json:result.rows[0]});
+    }
     if(req.method()==="POST"){
       const body=req.postDataJSON();
       requests.push(body);
@@ -83,7 +100,7 @@ async function exercise(browser,width) {
       if(requests.length===1)return route.abort();
       return route.fulfill({json:result.rows[0].receipt});
     }
-    const items=(await db.query('select id as "sourceId",title,description,category,created_at as "savedAt" from achievements')).rows;
+    const items=(await db.query('select id as "sourceId",title,description,category,updated_at::text as revision,created_at as "savedAt" from achievements')).rows;
     return route.fulfill({json:{version:1,items,next:null}});
   });
   const open=async()=>{
@@ -117,8 +134,38 @@ async function exercise(browser,width) {
   assert.doesNotMatch(text,/private|reflection|example.org/i);
   assert.deepEqual(JSON.parse(text).achievements.map(a=>a.title),["Community garden"]);
   await page.screenshot({path:join(evidence,"saved-"+width+".png"),fullPage:true});
+  await click("Suggest wording from an achievement");
+  const pick=page.getByLabel("Pick a saved achievement");
+  await pick.selectOption({label:"Community garden"});
+  await page.getByLabel("Edit suggestion").fill("I planted a garden.");
+  await click("Use in draft");await click("Review change");
+  assert.deepEqual((await db.query("select summary from playbook_records")).rows,[{summary:null}]);
+  await click("Confirm and save");
+  await page.getByText("Summary saved.").waitFor();
+  await open();
+  await page.getByText("I planted a garden.",{exact:true}).first().waitFor();
+  assert.deepEqual((await db.query("select summary from playbook_records")).rows,[{summary:"I planted a garden."}]);
+  await page.addScriptTag({path:app.resolve("axe-core/axe.min.js")});
+  const audit=async()=>assert.deepEqual(await page.evaluate(async()=>(
+    await window.axe.run(document.querySelector("[aria-labelledby=saved-title]"))).violations
+    .filter(v=>["serious","critical"].includes(v.impact)).map(v=>[v.id,v.nodes.map(n=>n.target)])),[]);
+  await click("Edit achievement");await audit();
+  await page.getByRole("group",{name:"Community garden"}).getByLabel("Achievement title").fill("School garden");
+  await fits();
+  await click("Confirm edits");
+  await page.getByRole("heading",{name:"School garden"}).waitFor();
+  await open();
+  await page.getByRole("heading",{name:"School garden"}).waitFor();
+  await page.addScriptTag({path:app.resolve("axe-core/axe.min.js")});
+  await click("Remove achievement");await audit();
+  await fits();
+  await page.screenshot({path:join(evidence,"remove-"+width+".png"),fullPage:true});
+  await click("Confirm removal");
+  await page.getByText("Your first saved achievement will appear here.").waitFor();
+  await open();
+  await page.getByText("Your first saved achievement will appear here.").waitFor();
   await page.close();
-  console.log(width,"passed review, lost response, replay, reload, filtered download and privacy checks");
+  console.log(width,"passed review, lost response, replay, reload, filtered download privacy, summary confirmation, edits, removal and scoped accessibility checks");
 }
 
 mkdirSync(evidence,{recursive:true});
