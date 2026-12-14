@@ -1,0 +1,31 @@
+{
+  "base": "502c9195be12c02622ae11172eb6db1a01836916",
+  "mode": "operator-drafts",
+  "status": "drafted",
+  "jobs": [
+    {
+      "id": "choice-network-intelligence",
+      "paths": [
+        "components/network-intelligence/NetworkIntelligenceDashboard.tsx"
+      ],
+      "hashes": [
+        "56c800599aa99a1e19000207337c68d2a4f9dfff26c2fed0590c0f30fcfb0340"
+      ],
+      "suite": "choice",
+      "commit": "1aa7cc8386c32dc80ef4963661ee4435466071ea",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/349"
+    },
+    {
+      "id": "choice-role-intelligence",
+      "paths": [
+        "components/role-intelligence/RoleIntelligenceCenter.tsx"
+      ],
+      "hashes": [
+        "34eab73f82d7e9509c07a7a206fc74e6654c457bb2ad45b7497d63fc869ab048"
+      ],
+      "suite": "choice",
+      "commit": "5f32db2e6dbe3a77e1aa9b064894959bfce38071",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/350"
+    }
+  ]
+}

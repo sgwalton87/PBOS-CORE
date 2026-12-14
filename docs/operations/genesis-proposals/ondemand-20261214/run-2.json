@@ -1,0 +1,19 @@
+{
+  "base": "502c9195be12c02622ae11172eb6db1a01836916",
+  "mode": "operator-drafts",
+  "status": "drafted",
+  "jobs": [
+    {
+      "id": "resume-draft",
+      "paths": [
+        "components/opportunity-toolkit/OpportunityToolkitDashboard.tsx"
+      ],
+      "hashes": [
+        "78799bef4790ba4532a5034e3fcc48db17f24df0b009052b4253c692b1bbc90b"
+      ],
+      "suite": "resume",
+      "commit": "f354e12182af7275d321dde3a18fdca5bc4ee29d",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/351"
+    }
+  ]
+}

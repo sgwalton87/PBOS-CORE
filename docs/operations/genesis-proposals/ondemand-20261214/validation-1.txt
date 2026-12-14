@@ -1,0 +1,5 @@
+✖ 6 problems (0 errors, 6 warnings)
+ Test Files  279 passed (279)
+      Tests  1180 passed (1180)
+✓ Compiled successfully in 22.6s
+✓ Generating static pages using 4 workers (218/218) in 1781ms
