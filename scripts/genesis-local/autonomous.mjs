@@ -35,6 +35,8 @@ function inspect(code,profile){
     n.children?.forEach(walk);
   }
   walk(node);
+  assert((code.match(/<input\s/g)??[]).length>=3,"Missing inputs. Each label MUST contain a native checkbox input element, not just text.");
+  assert(/reload|refresh/i.test(code),"Mention selection reset on reload.");
   for(const term of profile.topics) assert(new RegExp(term,"i").test(code),"Missing topic "+term);
 }
 async function verify(cwd,root,profile,content,n){
@@ -56,7 +58,7 @@ async function verify(cwd,root,profile,content,n){
       page.setDefaultTimeout(3500);
       await page.route("**/*",route=>route.abort());
       await page.setContent('<div id="root"></div>');
-      await page.evaluate(()=>{window.fetch=async()=>Response.json({opportunities:[]});});
+      await page.evaluate(()=>{window.process={env:{}};window.fetch=async()=>Response.json({opportunities:[]});});
       await page.addScriptTag({content:bundle.outputFiles[0].text});
       const details=page.locator("details").first(),summary=details.locator("summary");
       await summary.waitFor();
@@ -98,9 +100,9 @@ export async function run({ask,root,inbox,save,read}){
   const history=[];
   let feedback="";
   for(let n=0;n<3;n++){
-    const prompt=`Write the entire new interactive JSX element for ${path}. ${profile.context}
+    const prompt=`Write an interactive checklist with three real checkbox inputs and a reload notice in JSX for ${path}. ${profile.context}
 Insertion immediately before: ${anchor}
-Use a closed-by-default native details panel with a clear summary and at least three distinct actionable checkboxes. Wrap each self-closing input of type checkbox inside its own label with descriptive text. Put each label in a separate paragraph or list item. Use concise plain English for students. Mention that checks reset on reload. No JavaScript, expressions, links, styles, IDs, entities, markdown, apostrophes, claims of verification or attributes except input type. Use only details, summary, p, ul, li, label, input and strong. Return a concise feature title and the complete JSX starting with the details tag. ${feedback}`;
+Use a closed-by-default native details panel with a clear summary and at least three distinct actionable checkboxes. Wrap each self-closing input of type checkbox inside its own label with descriptive text. Put each label in a separate paragraph or list item. Use concise plain English for students. Mention that checks reset on reload. No JavaScript, expressions, links, styles, IDs, entities, markdown, apostrophes, claims of verification or attributes except input type. Use only details, summary, p, ul, li, label, input and strong. You must include three input tags inside label tags. Include a final paragraph about reset on reload. Return a concise feature title and the complete JSX starting with the details tag. ${feedback}`;
     const proposal=await ask("proposal-"+n,prompt,{title:text,jsx:text},800,79+n);
     try{
       inspect(proposal.jsx,profile);
