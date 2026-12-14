@@ -1,4 +1,6 @@
 // No npm dependencies in the writer. Rebuild each patch from trusted main.
+import {recentBatch} from "./cadence.mjs";
+import {choices,implementChoice} from "./choices.mjs";
 import {scan,makeChanges,plan,testPath} from "./availability.mjs";
 import {available,catalog,implement} from "./collections.mjs";
 import {execFileSync} from "node:child_process";
@@ -16,7 +18,7 @@ const digest=s=>createHash("sha256").update(s).digest("hex");
 const base=git("rev-parse","HEAD");
 const branch="agent/pbos-queue-"+id;
 const task=(mode==="pack" ? JSON.parse(readFileSync(join(dir,"inbox.json"))).task :
-  [...catalog,...scan(root)].find(t=>t.id===id));
+  [...catalog,...choices(root),...scan(root)].find(t=>t.id===id));
 const paths=task?.route?[task.path,task.route,testPath(task)]:[task?.path];
 const fingerprint=()=>digest(JSON.stringify(paths.map(p=>[p,digest(readFileSync(join(root,p)))])));
 const emit=(name,value)=>appendFileSync(env.GITHUB_OUTPUT,name+"="+value+"\n");
@@ -25,7 +27,7 @@ function checkMain(){
   assert.equal(gh("api","repos/"+repo+"/commits/main","--jq",".sha"),base);
   if(env.GITHUB_ACTIONS){
     assert(env.GITHUB_REPOSITORY===repo);
-    if(env.GITHUB_EVENT_NAME==="push" && mode==="plan") assert(["refs/heads/agent/pbos-queue-scheduler","refs/heads/agent/pbos-queue-discovery","refs/heads/agent/pbos-queue-throughput"].includes(env.GITHUB_REF));
+    if(env.GITHUB_EVENT_NAME==="push" && mode==="plan") assert(["refs/heads/agent/pbos-queue-scheduler","refs/heads/agent/pbos-queue-discovery","refs/heads/agent/pbos-queue-throughput","refs/heads/agent/pbos-queue-recovery"].includes(env.GITHUB_REF));
     else assert(env.GITHUB_REF==="refs/heads/main" && env.GITHUB_SHA===base);
   }
 }
@@ -52,7 +54,7 @@ function candidates(){
   });
   const refs=gh("api","--paginate","repos/"+repo+"/pulls?state=all&per_page=100","--jq",'.[] | select(.head.repo.full_name=="sgwalton87/playbook-platform" and (.head.ref|startswith("agent/pbos-queue-"))) | .head.ref');
   const seen=refs.split("\n").map(headRefName=>({headRefName,state:"CLOSED"}));
-  return plan(root,[...prs,...seen],available(root,[...prs,...seen]));
+  return plan(root,[...prs,...seen],[...choices(root),...available(root,[...prs,...seen])]);
 }
 function render(proposal){
   assert(task && proposal.revision===base);
@@ -63,7 +65,7 @@ function render(proposal){
     return src;
   };
   const changes=task.route?makeChanges(task,read(task.path),read(task.route),proposal.result):
-    {[task.path]:implement(task,read(task.path),proposal.result)};
+    {[task.path]:task.kind==="choice"?implementChoice(task,read(task.path),proposal.result):implement(task,read(task.path),proposal.result)};
   assert.deepEqual(Object.keys(changes),paths);
   for(const [path,content] of Object.entries(changes)){
     const adding=task.route&&path===testPath(task);
@@ -73,7 +75,13 @@ function render(proposal){
   return fingerprint();
 }
 if(mode==="plan"){
-  const ids=candidates().map(t=>t.id);
+  const previous=env.GITHUB_ACTIONS==="true"&&env.GITHUB_EVENT_NAME==="schedule"
+    ? recentBatch(gh,repo,env.GITHUB_RUN_ID):null;
+  const ids=previous?[]:candidates().map(t=>t.id);
+  const report=previous?"Skipped duplicate batch after run "+previous:
+    ids.length?"Selected "+ids.join(", "):"Idle. No compatible unclaimed work. No feature was built.";
+  console.log(report);
+  if(env.GITHUB_STEP_SUMMARY)appendFileSync(env.GITHUB_STEP_SUMMARY,report+"\n");
   console.log("Unclaimed eligible screens",ids);
   emit("ids",JSON.stringify(ids));
 }else if(mode==="init"){
@@ -101,11 +109,11 @@ if(mode==="plan"){
   git("switch","-c",branch);
   git("add","--",...paths);
   assert.equal(git("diff","--cached","--name-only"),[...paths].sort().join("\n"));
-  const title=task.route?"Show availability in "+task.name:"Search "+task.name;
+  const title=task.kind==="choice"?"ARCH-08: reversible local recommendation choices in "+task.name:task.route?"Show availability in "+task.name:"Search "+task.name;
   git("-c","user.name=github-actions[bot]","-c","user.email=41898282+github-actions[bot]@users.noreply.github.com","commit","-m","feat: "+title);
   checkMainAfterCommit();
   git("push","--force-with-lease=refs/heads/"+branch+":","origin","HEAD:refs/heads/"+branch);
-  const body=[task.route?"The authenticated GET adds hasAvailability to existing rows and the page can show only matching records. Existing write paths and eligibility checks stay unchanged.":"Search already loaded "+task.name+" on /"+id+". Clearing restores the list. No persistence or data access changes.",
+  const body=[task.kind==="choice"?"Partial ARCH-08. Accept, defer or dismiss individual recommendations locally. Press again to undo. No persistence, editing, sharing or server action. Review against the existing data source, including demo data where applicable.":task.route?"The authenticated GET adds hasAvailability to existing rows and the page can show only matching records. Existing write paths and eligibility checks stay unchanged.":"Search already loaded "+task.name+" on /"+id+". Clearing restores the list. No persistence or data access changes.",
     "Draft for independent morning review. Confirm wording, keyboard controls, result counts and empty state. No merge or release requested.",
     "Build, lint, tests and isolated browser checks with fixture data passed. Signed-in behavior remains unverified. Documentation impact is limited to these user-facing controls.",
     "Source SHA-256 "+sha,"https://github.com/"+repo+"/actions/runs/"+env.GITHUB_RUN_ID].join("\n\n");
