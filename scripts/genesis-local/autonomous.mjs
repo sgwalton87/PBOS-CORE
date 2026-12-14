@@ -3,10 +3,11 @@ import {createRequire} from "node:module";
 import {readFileSync} from "node:fs";
 import {execFileSync} from "node:child_process";
 import assert from "node:assert/strict";
+import {discover} from "./backlog.mjs";
 import ts from "typescript";
 
 // Map eligible requirements to testable UI boundaries. No feature markup is supplied.
-const profiles={
+const legacyProfiles={
   "048-requirement-sch-06":{
     path:"app/scholarships/page.tsx", anchor:"  <section style={section}>",
     context:"Before searching, help students spot scholarship scams. Include checking the official sponsor independently, avoiding upfront fees and protecting sensitive information. Do not imply a listing is safe.",
@@ -19,6 +20,7 @@ const profiles={
   }
 };
 function inspect(code,profile){
+  assert(!/javascript:|www\.|https?:|\b[A-Za-z0-9-]+\.(com|net|org|io)\b/i.test(code),"No external references");
   assert(code.length<2400 && !/[{}&\\\x60]|https?:|@/i.test(code),"Use short literal JSX without expressions, entities or links");
   const tree=ts.createSourceFile("view.tsx",code,ts.ScriptTarget.Latest,true);
   assert(!tree.parseDiagnostics.length && tree.statements.length===1,"Provide exactly one valid JSX element");
@@ -84,15 +86,18 @@ async function verify(cwd,root,profile,content,n){
     }
   }finally{await browser.close();}
 }
-export async function run({ask,root,inbox,save,read}){
+export async function run({ask,root,inbox,save,read,dynamic=false}){
   const cwd=join(root,"repositories","sgwalton87--playbook-platform");
   const git=(...args)=>execFileSync("git",args,{cwd,encoding:"utf8"}).trim();
   assert(git("rev-parse","HEAD")===inbox.revision&&!git("status","--porcelain"));
+  const {profiles,audit}=dynamic?discover(cwd,inbox,read("occupied.json").paths):{profiles:legacyProfiles};
+  if(dynamic) save("coverage.json",audit);
   const choices=inbox.tasks.filter(t=>profiles[t.id]&&inbox.files.includes(profiles[t.id].path));
-  assert(choices.length>=2);
+  assert(choices.length>=(dynamic?1:2),"No supported unclaimed work");
   const text={type:"string"};
   const pick=await ask("decision","Choose the most useful student safety improvement to implement as a native interactive self-check. Return its id and a concise reason.\n"+choices.map(t=>t.id+" "+t.title+" "+profiles[t.id].context).join("\n"),{id:{enum:choices.map(t=>t.id)},reason:text},180,76);
   const profile=profiles[pick.id];
+  if(dynamic) save("target.json",profile);
   const {path,anchor}=profile;
   const original=readFileSync(join(cwd,path),"utf8");
   assert(original.split(anchor).length===2);
@@ -106,6 +111,7 @@ Use a closed-by-default native details panel with a clear summary and at least t
     const proposal=await ask("proposal-"+n,prompt,{title:text,jsx:text},800,79+n);
     try{
       inspect(proposal.jsx,profile);
+      assert(/^[A-Za-z0-9 ,!?()–-]{3,100}$/.test(proposal.title),"Use a short plain text title");
       const replacement=proposal.jsx+"\n"+anchor;
       await verify(cwd,root,profile,original.replace(anchor,()=>replacement),n);
       save("change-"+n+".json",{...read("proposal-"+n+".json"),result:{title:proposal.title,edits:[{search:anchor,replacement}]}});

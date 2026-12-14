@@ -34,7 +34,7 @@ async function ask(stage,prompt,properties,maxTokens,seed) {
   return result;
 }
 async function propose(){
-  if(retry==="autonomous") return (await import("./autonomous.mjs")).run({ask,root,inbox,save,read});
+  if(retry==="autonomous"||retry==="backlog") return (await import("./autonomous.mjs")).run({ask,root,inbox,save,read,dynamic:retry==="backlog"});
   const redirect=retry==="retarget";
   const prior=redirect ? read("first-selection.json").result : null;
   const gap=redirect ? read("context.json").split("|").filter(x=>x.trim()).at(-1).trim() : "";

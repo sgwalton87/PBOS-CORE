@@ -59,8 +59,8 @@ async function main(){
     if(checklist){
         const proof=read("verified.json");
         if(proof.id!==id||proof.attempt!==Number(attempt)||proof.path!==path||
-           !/^048-requirement-(sch|fin)-06$/.test(id)) throw Error("Wrong checklist evidence");
-        const code=id.slice(-6).toUpperCase();
+           !/^048-requirement-[a-z]{3,4}-[0-9]{2}$/.test(id)) throw Error("Wrong checklist evidence");
+        const code=id.replace("048-requirement-","").toUpperCase();
         const doc="docs/INTELLIGENCE/"+code+"_SELF_CHECK.md";
         if(realpathSync(join(cwd,"docs/INTELLIGENCE"))!==join(cwd,"docs/INTELLIGENCE")||
            git("ls-tree",base,"--",doc)||(mode==="prepare"&&existsSync(join(cwd,doc)))) throw Error("Unexpected documentation path");
@@ -68,7 +68,7 @@ async function main(){
             "# "+code+" student self-check",
             "Playbook OS Engineering · Updated "+receipt.generatedAt.slice(0,10),
             "## Purpose",
-            code==="SCH-06" ? "Help students spot scholarship scam risks in Scholarship Finder before applying. Checking items does not certify a listing." :
+            existsSync(join(root,"target.json")) ? "Help students consider "+task.title.split(": ").slice(1).join(": ")+". This optional checklist does not verify information or change records." : code==="SCH-06" ? "Help students spot scholarship scam risks in Scholarship Finder before applying. Checking items does not certify a listing." :
             "Help students interpret the educational estimates in Scenario Lab. Checking items does not validate a financial aid award.",
             "## Behavior",
             "Open the checklist with Enter and toggle individual items with Space. Collapsing the checklist keeps the current selections while the component stays mounted. Playbook does not save or submit these choices.",
