@@ -47,6 +47,19 @@ async function prepare() {
   assert(start >= 0);
   await db.exec(authority.slice(start, authority.indexOf("$$;", start) + 3));
   await db.exec(sql("20261214080000_record_summary_command"));
+  await db.exec(sql("20261214160000_record_claim_profile_retention"));
+  const verifier = "00000000-0000-0000-0000-000000000003";
+  await db.exec(`insert into profiles values ('${verifier}','mentor',null,true);
+    insert into playbook_records(id,profile_id) values ('${record}','${owner}');
+    insert into achievements(record_id,title) values ('${record}','Local example');
+    insert into verifications(achievement_id,status,verified_by,verified_at)
+      select id,'verified','${verifier}',now() from achievements;
+    delete from profiles where id='${verifier}';`);
+  const events = await db.query("select actor,reported_verifier,event_kind from private.record_claim_events order by event_id");
+  assert.deepEqual(events.rows, ["reported","withdrawn","reported"].map(event_kind => ({
+    actor:owner, reported_verifier:null, event_kind,
+  })));
+  console.log("Deleted verifier cleared from history and withdrawal. Actor preserved.");
   await db.exec("grant select on playbook_records to authenticated");
 }
 

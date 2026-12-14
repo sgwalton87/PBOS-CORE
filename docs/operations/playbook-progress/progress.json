@@ -1,14 +1,25 @@
 {
-  "at": "2026-12-14T15:27:50.793Z",
+  "at": "2026-12-14T15:48:20.428Z",
   "main": "576151ff610f4c5c24b80ecab4fb4534d52adbf4",
   "features": [
+    {
+      "number": 356,
+      "name": "Record history privacy and authenticated verification (Codex)",
+      "status": "In progress",
+      "reason": "Independent review pending · applicable checks passed · draft",
+      "commit": "3c2c74f19156bd924680b197f40f561f7bed6152",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/356/files",
+      "missionId": "048-requirement-csr-06",
+      "contribution": "CSR-06 · Partial requirement",
+      "remaining": "Validate lifecycle behavior for deleted profiles. Full portability and time-based retention remain open."
+    },
     {
       "number": 355,
       "name": "Scholar Record corrections and claim history (Codex)",
       "status": "Blocked",
-      "reason": "Merged. Conditional release approval recorded. Verifier IDs survived profile deletion in an isolated database. Retention rules and signed-in verification remain unresolved.",
       "commit": "8e8a5c180eee4fb39a31eb7639be5ad9295c69dc",
-      "url": "https://github.com/sgwalton87/playbook-platform/pull/355/files",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/355",
+      "reason": "Conditional release approval recorded. Keep deployment on hold until #356 is reviewed and the combined release is authorized.",
       "missionId": "048-requirement-arch-05",
       "contribution": "ARCH-05 · Partial requirement",
       "remaining": "Partial work for plan rows 1–9. Verify signed-in corrections, issuer authority and data retention before release."

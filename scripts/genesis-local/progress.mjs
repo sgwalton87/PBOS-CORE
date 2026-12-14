@@ -21,7 +21,7 @@ const releases=[
   [341,"Mentorship open seats","mentorship",["Only show circles with available seats","hasAvailability"]],
   [342,"Events with spare capacity","events",["Only show events with spare capacity","hasAvailability"]]
 ];
-const labels={"trust-wave-one":"Scholar Record corrections and claim history (Codex)","edit-res-06":"Résumé number reminder","career-aspiration":"Career aspiration and evidence labels","albums":"Photo album search","recruiting":"Recruiting target search","choice-network-intelligence":"Network recommendation choices","choice-role-intelligence":"Role recommendation choices","resume-draft":"Résumé editor and text download","career-comparison":"Career comparison and goal history"};
+const labels={"record-privacy":"Record history privacy and authenticated verification (Codex)","trust-wave-one":"Scholar Record corrections and claim history (Codex)","edit-res-06":"Résumé number reminder","career-aspiration":"Career aspiration and evidence labels","albums":"Photo album search","recruiting":"Recruiting target search","choice-network-intelligence":"Network recommendation choices","choice-role-intelligence":"Role recommendation choices","resume-draft":"Résumé editor and text download","career-comparison":"Career comparison and goal history"};
 const run=(bin,args)=>execFileSync(bin,args,{encoding:"utf8",timeout:65000,maxBuffer:16777216}).trim();
 const get=url=>execFileSync("curl",["--max-time","15","--retry","1","--fail","-sS",url],{maxBuffer:16777216});
 const pendingReleases=new Map([
@@ -59,6 +59,10 @@ export function feature(pr,read=get){
   if(pr.state==="MERGED"&&pendingReleases.has(id)){
     const [live]=published(read,[[pr.number,labels[id],...pendingReleases.get(id)]]);
     if(live.status==="Live")return {...live,commit:pr.headRefOid};
+  }
+  if (pr.number===355 && pr.state==="MERGED" && pr.headRefOid==="8e8a5c180eee4fb39a31eb7639be5ad9295c69dc") {
+    return {number:pr.number,name:labels[id],status:"Blocked",commit:pr.headRefOid,url:github+"/pull/355",
+      reason:"Conditional release approval recorded. Keep deployment on hold until #356 is reviewed and the combined release is authorized."};
   }
   const failed=pr.statusCheckRollup.some(c=>["FAILURE","CANCELLED","TIMED_OUT","ACTION_REQUIRED","ERROR"].includes(c.conclusion??c.state));
   const blocked=failed||pr.mergeable==="CONFLICTING"||pr.reviewDecision==="CHANGES_REQUESTED"||pr.state==="CLOSED";
