@@ -1,0 +1,14 @@
+{
+  "ids": [
+    "048-requirement-sch-05",
+    "048-requirement-sch-06",
+    "048-requirement-arch-08"
+  ],
+  "paths": [
+    "app/scholarships/page.tsx",
+    "docs/INTELLIGENCE/SCH-06_SELF_CHECK.md",
+    "vercel.json",
+    "components/intelligence-platform/RecommendationCenter.tsx"
+  ],
+  "pending": 2
+}

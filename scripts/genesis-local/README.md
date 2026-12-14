@@ -65,3 +65,18 @@ env -i PATH="$PATH" HOME="$MODEL_HOME" node scripts/genesis-local/propose.mjs "$
 This mode requires two eligible UI profiles. The operator supplies their scope, target files and insertion anchors. The local model chooses a profile and writes literal JSX. It has three attempts to satisfy syntax, content and isolated interactive browser checks. Browser requests are blocked and the catalog response is an empty fixture. The harness uses an empty process.env to load Next client dependencies. Tests do not establish factual accuracy or whole-mission completion.
 
 On success verified.json identifies the attempt for genesis-local-pr.ts prepare. That separate command rechecks the original Genesis queue, adds the release documentation and excludes this branch from Vercel preview deployments. Run the app checks and use the pinned publication step above only for authorized drafts. No scheduler, automatic merge or deployment is included.
+
+## Dynamic backlog and publication
+
+Run from a pinned checkout with dependencies installed and a new absolute PLAN path. The existing Linux bootstrap rebuilds planning state from Playbook main. The runner reads open and historical Genesis PRs to skip used requirements and active files. The prior SCH-05 template exercise is excluded. It will not dispatch Mission 001 or mark any requirement complete.
+
+```sh
+node --test scripts/genesis-local/cycle.test.mjs
+node scripts/genesis-local/cycle.mjs "$PLAN" "$WEIGHTS" prepare
+```
+
+Use draft instead of prepare only for authorized publication. That mode creates and verifies at most one draft in the same run. A plan directory is single use. On an ambiguous failure inspect the branch and PR before retrying. Existing remote branches block publication. No force pushes or merges. PBOS_OFFLINE_CACHE optionally names a populated npm cache. CHROME_BIN overrides the Linux Chromium path.
+
+The backlog mode does not use the earlier two preset profiles. It matches requirement matrix section names to paths, scans JSX structure for a unique insertion point, and restricts proposals to student self-checks in suitable components. It evaluates eligible functional items, not every engineering task. Inspect coverage.json for skipped work. Domain matching and content checks are heuristic. They do not establish factual accuracy or requirement closure. Only literal, constrained elements are accepted. Targeted lint, keyboard and pointer checks run before local commit. Unit tests, full lint and build gate publication.
+
+For a hosted run, cycle.mjs prepare and hosted.mjs pack execute with read permissions. Only a small candidate record crosses jobs. A fresh job runs hosted.mjs publish, rechecks eligibility and duplicate claims, reconstructs the source from the approved base and verifies the exact file hash. It requires a scheduled main-branch event to publish. Branch and manual runs cannot publish through that entry point. No model or application code runs in the publisher. Avoid adding credentials to either the prompt or the model environment.

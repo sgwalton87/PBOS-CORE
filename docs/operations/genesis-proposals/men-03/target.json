@@ -1,0 +1,8 @@
+{
+  "path": "app/mentor-connect/page.tsx",
+  "anchor": "      <PlaybookCard eyebrow=\"Search Directory\" title=\"Who can help?\">",
+  "context": "Mentor Intelligence. Explain fit from goals, expertise, availability, modality, capacity, safety. Write concrete first-person student checks before taking action. Never claim the app performs verification or sends data. Use at least one of these terms: explain, goals, expertise, availability, modality, capacity, safety.",
+  "topics": [
+    "explai|goals|expert|availa|modali|capaci|safety"
+  ]
+}

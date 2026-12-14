@@ -1,0 +1,3 @@
+{
+  "feedback": "Previous failure: ESLint react/no-unescaped-entities `'` can be escaped with `&apos;`, `&lsquo;`, `&#39;`, `&rsquo;`. Avoid punctuation needing escaping. Rephrase using first-person language."
+}

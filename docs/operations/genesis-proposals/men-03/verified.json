@@ -1,0 +1,12 @@
+{
+  "id": "048-requirement-men-03",
+  "path": "app/mentor-connect/page.tsx",
+  "attempt": 1,
+  "history": [
+    "Previous failure: ESLint react/no-unescaped-entities `'` can be escaped with `&apos;`, `&lsquo;`, `&#39;`, `&rsquo;`. Avoid punctuation needing escaping. Rephrase using first-person language."
+  ],
+  "widths": [
+    390,
+    1100
+  ]
+}
