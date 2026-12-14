@@ -17,9 +17,9 @@
 [Community Partner document resubmission](../partner-documents/README.md) is a separate onboarding repair. It does not close a Scholar Record mission. [Full 43-mission plan and completion rules](README.md).
 
 
-## Review queue for the next release
+## Merged and awaiting production
 
-These Codex changes are separate from the deployed features above. [Current check and release snapshot](../README.md). A passing build or approval alone does not close a mission.
+All five requests received PlaybookNoReply approval at their final commits. All applicable checks passed. The combined local development tree matched [merged main](https://github.com/sgwalton87/playbook-platform/commit/bd485886127b75fa345fc05bc96d7a8ecef1c70d). Production is a separate decision. The optional Trusted localhost Scholar QA and archive jobs were skipped. Signed-in tests used disposable accounts, not production accounts. [Current check and release snapshot](../README.md). A passing build or approval alone does not close a mission.
 
 | Request | Rows | Change to verify |
 |---|---|---|
@@ -28,6 +28,8 @@ These Codex changes are separate from the deployed features above. [Current chec
 | [#360](https://github.com/sgwalton87/playbook-platform/pull/360) | 2, 5, 6, 7 | Review, edit or discard a draft. Record consent and save the achievement, evidence and timeline atomically. Check learner authority against database permissions across all 15 registered roles. |
 | [#361](https://github.com/sgwalton87/playbook-platform/pull/361) | 3, 4, 8, 9 | Limit engine inputs, preserve source identifiers, export personal learning progress and prevent inferred verification. |
 | [#362](https://github.com/sgwalton87/playbook-platform/pull/362) | 8 | Check the issuer assignment, expiry, evidence revision and withdrawal. No assignments are provisioned. |
+
+[Achievement preflight](https://github.com/sgwalton87/playbook-platform/actions/runs/49348647851/job/151863453741) · [Recovery and return login](https://github.com/sgwalton87/playbook-platform/actions/runs/49349648918) · [Achievement download](https://github.com/sgwalton87/playbook-platform/actions/runs/49340458849) · [Issuer migration and isolated profiles](https://github.com/sgwalton87/playbook-platform/actions/runs/49349449734)
 
 ## Combined release evidence · December 14
 
@@ -40,6 +42,8 @@ The isolated candidate includes the 39 changed files from #358–362 on top of [
 | 390 px | [Review](review-390.png) | [Saved](saved-390.png) | One matching achievement |
 | 1280 px | [Review](review-1280.png) | [Saved](saved-1280.png) | One matching achievement |
 
+The local candidate is `f44290d9c72761f2b109cb0eb231ba2310379ba0`. All 39 changed files matched merged main byte for byte. Local fallback `f37a18611947b3db4ccffdb4f8dd44a14b9cfe80` uses the same prior production baseline.
+
 ## Production prerequisites
 
 A read-only schema check found the learner helper and claim event table. The live database lacked the atomic achievement command and receipt table from 20261021023624. Clean CI databases already include them. The new reviewed command and issuer scope changes are also pending. Applying #360 alone to this schema would fail.
@@ -50,4 +54,4 @@ For a separately authorized release, recheck the schema and apply the exact file
 2. [Consent and direct-write protections](https://github.com/sgwalton87/playbook-platform/blob/3f8ca194/supabase/migrations/20261214190000_reviewed_achievement.sql)
 3. [Issuer scope and withdrawal protections](https://github.com/sgwalton87/playbook-platform/blob/02bb82ce/supabase/migrations/20261214200000_record_evidence_authority.sql)
 
-Combined SQL SHA-256 with a newline between files is `29f90cfe5d7497536da8d081a068af43fda9ee0edc29ea7bd40857700125ceb6`. An isolated rollback removed both new tables. A subsequent isolated commit passed the database preflight. This demonstrates pre-commit rollback only. After commit, the previous app's direct inserts would be denied. Coordinate the cutover, preserve receipts and issuer protections, and prepare a compatible fallback before publishing. No issuer assignments were created.
+Combined SQL SHA-256 with a newline between files is `29f90cfe5d7497536da8d081a068af43fda9ee0edc29ea7bd40857700125ceb6`. An isolated rollback removed both new tables. A subsequent isolated commit passed the database preflight. This demonstrates pre-commit rollback only. After commit, the previous app's direct inserts would be denied. A local fallback combining the last live release with #360 passed its build and 18 focused tests. It retains the consent command. It is not a deployed rollback target. Coordinate the cutover and preserve receipts and issuer protections. No issuer assignments were created.

@@ -1,12 +1,12 @@
 # Playbook progress
 
-2026-12-14T17:13:24.855Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/73dcd1a4c2a3d1aa5dacbbdac3893cf79a9cdc79)
+2026-12-14T17:51:01.434Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/bd485886127b75fa345fc05bc96d7a8ecef1c70d)
 
 [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
 ## Tracked feature changes
 
-🟡 1 In progress · 🟢 21 Live
+🟡 5 In progress · 🟢 21 Live
 
 Green means code was found on the production domain. Signed-in behavior remains unverified. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.
 
@@ -14,7 +14,11 @@ A feature is one change. A mission can span many changes and needs separate acce
 
 | Status | Feature | Mission and remaining work | Evidence |
 |---|---|---|---|
-| 🟡 In progress | [Saved achievement search and download](https://github.com/sgwalton87/playbook-platform/pull/358/files) | CSR-06 · Partial requirement. The download is limited to personal achievement fields. Full portability remains open. | [#358](https://github.com/sgwalton87/playbook-platform/pull/358) · Independent review pending · checks incomplete · draft |
+| 🟡 In progress | [Evidence issuer authority](https://github.com/sgwalton87/playbook-platform/pull/362/files) | ARCH-09 · Partial requirement. Independently authorize issuer assignments and connect current decisions to every trust consumer. | [#362](https://github.com/sgwalton87/playbook-platform/pull/362) · Merged. Production verification pending. |
+| 🟡 In progress | [Learning download and trust limits](https://github.com/sgwalton87/playbook-platform/pull/361/files) | CSR-04 · Partial requirement. Verify field access at each consumer and full export coverage. | [#361](https://github.com/sgwalton87/playbook-platform/pull/361) · Merged. Production verification pending. |
+| 🟡 In progress | [Reviewed achievement saves](https://github.com/sgwalton87/playbook-platform/pull/360/files) | CSR-05 · Partial requirement. Verify the transaction and access rules together with the remaining profile workflows. | [#360](https://github.com/sgwalton87/playbook-platform/pull/360) · Merged. Production verification pending. |
+| 🟡 In progress | [Account recovery and expired links](https://github.com/sgwalton87/playbook-platform/pull/359/files) | PHASE-01 · Suggested area. Confirm recovery and private-route denial on both device sizes. | [#359](https://github.com/sgwalton87/playbook-platform/pull/359) · Merged. Production verification pending. |
+| 🟡 In progress | [Saved achievement search and download](https://github.com/sgwalton87/playbook-platform/pull/358/files) | CSR-06 · Partial requirement. The download is limited to personal achievement fields. Full portability remains open. | [#358](https://github.com/sgwalton87/playbook-platform/pull/358) · Merged. Production verification pending. |
 | 🟢 Live | [Community Partner document resubmission](https://app.playbookseriesinc.org/community-partner-os) | ONBOARDING-COMMUNITY-PARTNER · Partial requirement. Independent review and student access controls remain separate. | [#357](https://github.com/sgwalton87/playbook-platform/pull/357) · Production upload controls, private storage and anonymous denials verified. A disposable account passed signed-in resubmission in isolation. |
 | 🟢 Live | [Record history privacy and authenticated verification (Codex)](https://app.playbookseriesinc.org/record) | CSR-06 · Partial requirement. Validate lifecycle behavior for deleted profiles. Full portability and time-based retention remain open. | [#356](https://github.com/sgwalton87/playbook-platform/pull/356) · Combined release #355 and #356 verified on December 14. Production schema and signed-out boundary checked. Signed-in testing used isolated accounts. |
 | 🟢 Live | [Scholar Record corrections and claim history (Codex)](https://app.playbookseriesinc.org/record) | ARCH-05 · Partial requirement. Partial work for plan rows 1–9. Verify signed-in corrections, issuer authority and data retention before release. | [#355](https://github.com/sgwalton87/playbook-platform/pull/355) · Combined release #355 and #356 verified on December 14. Production schema and signed-out boundary checked. Signed-in testing used isolated accounts. |
