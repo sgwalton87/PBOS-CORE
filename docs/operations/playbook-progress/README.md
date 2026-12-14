@@ -1,12 +1,12 @@
 # Playbook progress
 
-2026-12-14T20:14:11.768Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/885c4348bb071aea924d9bfcb96ca526a3b44d29)
+2026-12-14T20:20:24.067Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/885c4348bb071aea924d9bfcb96ca526a3b44d29)
 
 [All mission checklists](mission-coverage.md) · [Missions 1–9 · What shipped and what remains](mission-plan/first-nine.md) · [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
 ## Tracked feature changes
 
-🟡 5 In progress · 🟢 38 Live
+🟢 43 Live
 
 Green means code was found on the production domain. See the first nine mission rows for signed-in checks by role. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.
 
@@ -14,11 +14,11 @@ A feature is one change. A mission can span many changes and needs separate acce
 
 | Status | Feature | Mission and remaining work | Evidence |
 |---|---|---|---|
-| 🟡 In progress | [Correct network helper counts and task permissions](https://github.com/sgwalton87/playbook-platform/pull/378/files) | ARCH-03 · Partial requirement. Confirm real account counts and scope changes across devices. | [#378](https://github.com/sgwalton87/playbook-platform/pull/378) · Merged. Production verification pending. |
-| 🟡 In progress | [Align Transcript with Playbook dashboards](https://github.com/sgwalton87/playbook-platform/pull/379/files) | CSR-04 · Partial requirement. Verify all academic consumers with incomplete transcripts. | [#379](https://github.com/sgwalton87/playbook-platform/pull/379) · Merged. Production verification pending. |
-| 🟡 In progress | [Limit learner forms to eligible accounts](https://github.com/sgwalton87/playbook-platform/pull/377/files) | ARCH-10 · Partial requirement. Verify an eligible learner and a partner after deployment. | [#377](https://github.com/sgwalton87/playbook-platform/pull/377) · Merged. Production verification pending. |
-| 🟡 In progress | [Honor withdrawn support access](https://github.com/sgwalton87/playbook-platform/pull/376/files) | ARCH-02 · Partial requirement. Confirm denied reads and requests after withdrawal for both parties. | [#376](https://github.com/sgwalton87/playbook-platform/pull/376) · Merged. Production verification pending. |
-| 🟡 In progress | [Exclude unearned course credit](https://github.com/sgwalton87/playbook-platform/pull/375/files) | CSR-04 · Partial requirement. Compare the same course history across academic, Record and portfolio views. | [#375](https://github.com/sgwalton87/playbook-platform/pull/375) · Merged. Production verification pending. |
+| 🟢 Live | [Correct network helper counts and task permissions](https://app.playbookseriesinc.org/network-intelligence) | ARCH-03 · Partial requirement. Confirm real account counts and scope changes across devices. | [#378](https://github.com/sgwalton87/playbook-platform/pull/378) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |
+| 🟢 Live | [Align Transcript with Playbook dashboards](https://app.playbookseriesinc.org/transcript) | CSR-04 · Partial requirement. Verify all academic consumers with incomplete transcripts. | [#379](https://github.com/sgwalton87/playbook-platform/pull/379) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |
+| 🟢 Live | [Limit learner forms to eligible accounts](https://app.playbookseriesinc.org/record) | ARCH-10 · Partial requirement. Verify an eligible learner and a partner after deployment. | [#377](https://github.com/sgwalton87/playbook-platform/pull/377) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |
+| 🟢 Live | [Honor withdrawn support access](https://app.playbookseriesinc.org/messages) | ARCH-02 · Partial requirement. Confirm denied reads and requests after withdrawal for both parties. | [#376](https://github.com/sgwalton87/playbook-platform/pull/376) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |
+| 🟢 Live | [Exclude unearned course credit](https://app.playbookseriesinc.org/transcript) | CSR-04 · Partial requirement. Compare the same course history across academic, Record and portfolio views. | [#375](https://github.com/sgwalton87/playbook-platform/pull/375) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |
 | 🟢 Live | [Expiring portfolio links](https://app.playbookseriesinc.org/portfolio/0000000000000000000000000000000000000000000000000000000000000000) | CSR-06 · Partial requirement. Verify signed-out links and retention rules. | [#374](https://github.com/sgwalton87/playbook-platform/pull/374) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |
 | 🟢 Live | [Assigned issuer decisions](https://app.playbookseriesinc.org/record/issuer) | ARCH-09 · Partial requirement. Verify withdrawal with an independently assigned issuer. | [#373](https://github.com/sgwalton87/playbook-platform/pull/373) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |
 | 🟢 Live | [Confirmed profile edits](https://app.playbookseriesinc.org/profile/role) | ARCH-05 · Partial requirement. Verify deployed revisions, retries and competing sessions. | [#372](https://github.com/sgwalton87/playbook-platform/pull/372) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |

@@ -1,0 +1,38 @@
+390 /record 200 /login
+390 /record/issuer 200 /login
+390 /profile/role 200 /login
+390 /profile/advanced 200 /login
+390 /transcript 200 /login
+390 /role-intelligence 200 /login
+390 /network-intelligence 200 /login
+390 /reset-password?error_code=otp_expired 200 /reset-password
+390 issuer 401 private, no-store
+390 issuer 401 private, no-store
+390 achievements 401 private, no-store
+390 achievements 401 private, no-store
+390 export 401 private, no-store
+390 evidence 401 private, no-store
+390 achievement-command 401 private, no-store
+390 learning 401 private, no-store
+390 summary 401 private, no-store
+390 Explore return preserved
+390 Network denied. Invalid share unavailable without sign-in.
+1280 /record 200 /login
+1280 /record/issuer 200 /login
+1280 /profile/role 200 /login
+1280 /profile/advanced 200 /login
+1280 /transcript 200 /login
+1280 /role-intelligence 200 /login
+1280 /network-intelligence 200 /login
+1280 /reset-password?error_code=otp_expired 200 /reset-password
+1280 issuer 401 private, no-store
+1280 issuer 401 private, no-store
+1280 achievements 401 private, no-store
+1280 achievements 401 private, no-store
+1280 export 401 private, no-store
+1280 evidence 401 private, no-store
+1280 achievement-command 401 private, no-store
+1280 learning 401 private, no-store
+1280 summary 401 private, no-store
+1280 Explore return preserved
+1280 Network denied. Invalid share unavailable without sign-in.
