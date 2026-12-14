@@ -1,11 +1,16 @@
 {
-  "revision": "5e29c8815a0162ed17a56bcc25496f5a8a0a2ea9",
+  "revision": "041ade36b28729f38c1421e3e2caf2a8e949a83e",
   "missions": [
     {
       "id": "048-phase-01",
       "name": "Advance Identity & Authentication from Playbook canon",
       "status": "Eligible",
       "reason": "Identity & Authentication satisfies every canonical checklist item and its calculated completion is 100%.",
+      "implementation": {
+        "pr": 355,
+        "scope": "Discard stale Record sessions on logout and account changes",
+        "author": "Codex"
+      },
       "code": "PHASE-01",
       "order": 1,
       "wave": 1,
@@ -18,6 +23,11 @@
       "name": "Complete ARCH-10: RLS/application permissions agree",
       "status": "Eligible",
       "reason": "ARCH-10 is implemented through the existing canonical architecture without demo or parallel truth stores. ARCH-10 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance.",
+      "implementation": {
+        "pr": 355,
+        "scope": "Compare owner, unrelated Scholar and mentor access for summaries",
+        "author": "Codex"
+      },
       "code": "ARCH-10",
       "order": 2,
       "wave": 1,
@@ -30,6 +40,11 @@
       "name": "Complete ARCH-02: Engines consume minimum-necessary authorized projections",
       "status": "Eligible",
       "reason": "ARCH-02 is implemented through the existing canonical architecture without demo or parallel truth stores. ARCH-02 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance.",
+      "implementation": {
+        "pr": 355,
+        "scope": "Restrict Compass and résumé adapter fields",
+        "author": "Codex"
+      },
       "code": "ARCH-02",
       "order": 3,
       "wave": 1,
@@ -44,6 +59,11 @@
       "name": "Complete CSR-04: One typed read projection",
       "status": "Eligible",
       "reason": "CSR-04 is implemented through the existing canonical architecture without demo or parallel truth stores. CSR-04 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance.",
+      "implementation": {
+        "pr": 355,
+        "scope": "Version the record and retain course source IDs",
+        "author": "Codex"
+      },
       "code": "CSR-04",
       "order": 4,
       "wave": 1,
@@ -58,6 +78,11 @@
       "name": "Complete ARCH-03: Proposed intelligence never silently becomes fact",
       "status": "Eligible",
       "reason": "ARCH-03 is implemented through the existing canonical architecture without demo or parallel truth stores. ARCH-03 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance.",
+      "implementation": {
+        "pr": 355,
+        "scope": "Review, edit and dismiss local summary proposals",
+        "author": "Codex"
+      },
       "code": "ARCH-03",
       "order": 5,
       "wave": 1,
@@ -70,6 +95,11 @@
       "name": "Complete ARCH-05: Updates use validation, permission and established workflows",
       "status": "Eligible",
       "reason": "ARCH-05 is implemented through the existing canonical architecture without demo or parallel truth stores. ARCH-05 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance.",
+      "implementation": {
+        "pr": 355,
+        "scope": "Validate summary corrections on the server",
+        "author": "Codex"
+      },
       "code": "ARCH-05",
       "order": 6,
       "wave": 1,
@@ -84,6 +114,11 @@
       "name": "Complete CSR-05: Explicit proposed-write commands with actor/source/consent/idempotency",
       "status": "Eligible",
       "reason": "CSR-05 is implemented through the existing canonical architecture without demo or parallel truth stores. CSR-05 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance.",
+      "implementation": {
+        "pr": 355,
+        "scope": "Save consent receipts and reject conflicting retries",
+        "author": "Codex"
+      },
       "code": "CSR-05",
       "order": 7,
       "wave": 1,
@@ -99,6 +134,11 @@
       "name": "Complete ARCH-09: Evidence verification captures actor, claim, time, status, provenance/revocation",
       "status": "Eligible",
       "reason": "ARCH-09 is implemented through the existing canonical architecture without demo or parallel truth stores. ARCH-09 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance.",
+      "implementation": {
+        "pr": 355,
+        "scope": "Record claim withdrawals separately from reported verifiers",
+        "author": "Codex"
+      },
       "code": "ARCH-09",
       "order": 8,
       "wave": 1,
@@ -113,6 +153,11 @@
       "name": "Complete CSR-06: Correction/deletion/revocation/portability lifecycle",
       "status": "Eligible",
       "reason": "CSR-06 is implemented through the existing canonical architecture without demo or parallel truth stores. CSR-06 passes exact-revision functional, authority, durable-data, accessibility, security, desktop, and mobile acceptance.",
+      "implementation": {
+        "pr": 355,
+        "scope": "Export or remove saved summaries and check link revocation",
+        "author": "Codex"
+      },
       "code": "CSR-06",
       "order": 9,
       "wave": 1,

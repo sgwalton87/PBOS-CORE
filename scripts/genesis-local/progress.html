@@ -46,7 +46,7 @@ function render(){
   const b=item("button",(typeof key==="number"?"Wave "+key:key)+" · "+count);b.setAttribute("aria-pressed",String(filter===key));b.onclick=()=>{filter=key;render()};el("filters").append(b);
  }
  const q=el("q").value.trim().toLowerCase();
- const selected=all.filter(x=>(filter==="All"||(tab==="plan"?x.wave:x.status)===filter)&&[x.name,x.id,x.contribution,x.remaining,x.missionId,x.reason,x.code,x.deliverable,x.acceptance,x.number?"#"+x.number:""].join(" ").toLowerCase().includes(q));
+ const selected=all.filter(x=>(filter==="All"||(tab==="plan"?x.wave:x.status)===filter)&&[x.name,x.id,x.contribution,x.remaining,x.missionId,x.reason,x.code,x.implementation?.scope,x.implementation?"#"+x.implementation.pr:"",x.deliverable,x.acceptance,x.number?"#"+x.number:""].join(" ").toLowerCase().includes(q));
  el("total").textContent=selected.length+" of "+all.length+" shown";
  el("rows").replaceChildren();
  for(const r of selected){
@@ -56,6 +56,11 @@ function render(){
     const link=item("a","#"+r.number+" · "+(r.route?"Production page":"Review diff"));link.href=r.url;link.target="_blank";link.rel="noopener noreferrer";name.append(link);
     if(r.commit)name.append(item("small"," · "+r.commit.slice(0,8)));
   }else name.append(item("small",r.id));
+  if(r.implementation){
+    const link=item("a","🟡 Partial work #"+r.implementation.pr+" · "+r.implementation.scope);
+    link.href="https://github.com/sgwalton87/playbook-platform/pull/"+r.implementation.pr;
+    link.target="_blank";link.rel="noopener noreferrer";name.append(link);
+  }
   if(r.deliverable){
     const d=item("details","");
     d.append(item("summary","Wave "+r.wave+" · Build and verify"),item("p",r.deliverable),item("strong","Acceptance check"),item("p",r.acceptance),item("strong","Suggested prerequisites"),item("p",r.sequenceAfter.join(", ")||"Independent"),item("small",r.reason));

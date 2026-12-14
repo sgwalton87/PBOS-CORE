@@ -1,12 +1,12 @@
 # Playbook progress
 
-2026-12-14T07:44:54.961Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/041ade36b28729f38c1421e3e2caf2a8e949a83e)
+2026-12-14T08:02:24.299Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/041ade36b28729f38c1421e3e2caf2a8e949a83e)
 
 [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
 ## Tracked feature changes
 
-🟢 18 Live
+🟡 1 In progress · 🟢 18 Live
 
 Green means code was found on the production domain. Signed-in behavior remains unverified. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.
 
@@ -14,6 +14,7 @@ A feature is one change. A mission can span many changes and needs separate acce
 
 | Status | Feature | Mission and remaining work | Evidence |
 |---|---|---|---|
+| 🟡 In progress | [Scholar Record corrections and claim history (Codex)](https://github.com/sgwalton87/playbook-platform/pull/355/files) | ARCH-05 · Partial requirement. Partial work for plan rows 1–9. Verify signed-in corrections, issuer authority and data retention before release. | [#355](https://github.com/sgwalton87/playbook-platform/pull/355) · Independent review pending · checks incomplete · draft |
 | 🟢 Live | [Résumé number reminder](https://app.playbookseriesinc.org/opportunity-toolkit) | RES-06 · Partial requirement. Trace generated claims to evidence and prevent unsupported metrics. The reminder only detects digits. | [#354](https://github.com/sgwalton87/playbook-platform/pull/354) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Career aspiration and evidence labels](https://app.playbookseriesinc.org/journey) | CAR-05 · Partial requirement. Link authorized credentials and handle revoked evidence. | [#353](https://github.com/sgwalton87/playbook-platform/pull/353) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Career comparison and goal history](https://app.playbookseriesinc.org/journey) | CAR-04 · Partial requirement. Save a goal with consent and restore versions after signing in again. | [#352](https://github.com/sgwalton87/playbook-platform/pull/352) · Production bundle verified. Signed-in behavior unverified. |

@@ -1,5 +1,6 @@
 // Evidence links only. Never write a mission status from a production bundle match.
 const links=[
+  ["ARCH-05",["Scholar Record corrections and claim history (Codex)"],"Partial work for plan rows 1–9. Verify signed-in corrections, issuer authority and data retention before release."],
   ["ARCH-08",["Recommendation acceptance and undo","Role recommendation choices","Network recommendation choices"],"Save decisions across sessions and verify editing, deferral and consent before sharing."],
   ["FIN-06",["Scenario Lab estimate explanation"],"Show assumptions and demonstrate reviewed educational content without using private financial data."],
   ["SCH-06",["Scholarship safety checklist"],"Add protected reporting and track the application outcome."],

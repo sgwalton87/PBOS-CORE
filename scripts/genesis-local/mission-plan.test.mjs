@@ -27,3 +27,10 @@ test("reject executable proposals, fake certifications and wrong evidence fields
   for(const edit of [{hasPlan:"fetch()"}, {hasPlan:"current[1].trim().length > 0"}, {planned:"Evidence was verified."},{missing:"<script>"}])
     assert.throws(()=>apply(task,src,{...proposal,...edit}));
 });
+test("one Record draft contributes to nine missions without granting completion",()=>{
+  const rows=compile(plan.missions);
+  const partial=rows.filter(r=>r.implementation?.pr===355);
+  assert.deepEqual(partial.map(r=>r.code),["PHASE-01","ARCH-10","ARCH-02","CSR-04","ARCH-03","ARCH-05","CSR-05","ARCH-09","CSR-06"]);
+  assert.ok(partial.every(r=>r.status==="Eligible" && r.implementation.scope));
+  assert.equal(rows.filter(r=>r.implementation).length,9);
+});
