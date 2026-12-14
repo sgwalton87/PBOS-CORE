@@ -1,0 +1,30 @@
+{
+  "mode": "planning-only",
+  "systemId": "PLAYBOOK-SYSTEM-001",
+  "repository": "sgwalton87/playbook-platform",
+  "revision": "1c313d5f1ce98569a2db940ee7a64e311459c1bf",
+  "generatedAt": "2026-12-14T01:42:12.680Z",
+  "platform": "linux",
+  "node": "v24.22.3",
+  "sourceCount": 23,
+  "files": 2120,
+  "messages": [
+    "No durable readiness queue exists. Verifying sgwalton87/playbook-platform before initialization…",
+    "Readiness queue checked against governed revision 1c313d5f1ce98569a2db940ee7a64e311459c1bf.",
+    "CANON GRAPH: 23 authorities | 15 phases | 58 requirements | 140 visible routes | 146 blockers."
+  ],
+  "stateSha256": "00e97e5ac851db3c452c7616c47eba476c98cdbd8196b5531a37e5d2dce7cdcb",
+  "count": 100,
+  "byStatus": {
+    "COMPLETE": 3,
+    "ELIGIBLE": 41,
+    "BLOCKED": 56
+  },
+  "next": {
+    "id": "048-canon-design",
+    "title": "Bind every visible Playbook route to approved design canon",
+    "approvalRequired": true
+  },
+  "runs": 0,
+  "sessions": 0
+}

@@ -1,0 +1,12 @@
+{
+  "model": "Qwen2.5-Coder-7B-Instruct-Q4_K_M",
+  "modelSha": "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c",
+  "revision": "1c313d5f1ce98569a2db940ee7a64e311459c1bf",
+  "inputSha256": "6a025545cec2905f14d68dc3f925dd1eebe12c771b771ba38503828b304eb6bf",
+  "responseSha256": "3430316f30c2582f52a963a15213e8749e5b1182ff339b26bf46a01b8953bab1",
+  "seed": 79,
+  "result": {
+    "title": "Scholarship Scam Warning",
+    "jsx": "<details><summary>Check for Scholarship Scams</summary><p><strong>Verify the Official Sponsor:</strong> Always check if the scholarship is from a legitimate organization. Research the sponsor online.</p><p><strong>Avoid Upfront Fees:</strong> Be wary of scholarships that ask for money upfront. Legitimate scholarships do not require upfront fees.</p><p><strong>Protect Sensitive Information:</strong> Do not share personal or financial information with unknown parties. Only share what is necessary.</p></details>"
+  }
+}

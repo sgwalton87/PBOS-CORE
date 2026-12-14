@@ -53,3 +53,15 @@ env -i PATH="$PATH" HOME="$MODEL_HOME" node scripts/genesis-local/retry.mjs "$PL
 The local worker type-checks the proposed TSX file in memory and compares property expressions rendered as JSX children against the original. It generates feedback from diagnostics, retries up to three times and writes a retry history. A missing search anchor consumes an attempt. Other worker failures stop the run. Use a private plan and a disposable model home. The process needs no GitHub credentials.
 
 A pass only covers the selected file and a narrow preservation check. A property referenced elsewhere could mask a missing field. The checker cannot establish functional correctness or mission completion. It leaves the app checkout unchanged and does not publish anything.
+
+## Bounded safety checklist run
+
+With a fresh pinned plan, an exported inbox and the Playbook dependencies installed, run from PBOS-CORE on Linux with /usr/bin/chromium available.
+
+```sh
+env -i PATH="$PATH" HOME="$MODEL_HOME" node scripts/genesis-local/propose.mjs "$PLAN" "$WEIGHTS" autonomous
+```
+
+This mode requires two eligible UI profiles. The operator supplies their scope, target files and insertion anchors. The local model chooses a profile and writes literal JSX. It has three attempts to satisfy syntax, content and isolated interactive browser checks. Browser requests are blocked and the catalog response is an empty fixture. The harness uses an empty process.env to load Next client dependencies. Tests do not establish factual accuracy or whole-mission completion.
+
+On success verified.json identifies the attempt for genesis-local-pr.ts prepare. That separate command rechecks the original Genesis queue, adds the release documentation and excludes this branch from Vercel preview deployments. Run the app checks and use the pinned publication step above only for authorized drafts. No scheduler, automatic merge or deployment is included.

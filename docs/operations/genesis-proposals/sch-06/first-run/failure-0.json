@@ -1,0 +1,3 @@
+{
+  "feedback": "Previous failure: locator.waitFor: Timeout 3500ms exceeded.\nCall log:\n  - waiting for locator('details').first().locator('summary') to be visible\n"
+}
