@@ -1,0 +1,37 @@
+[
+  {
+    "page": "https://app.playbookseriesinc.org/scholarships",
+    "deployment": "dpl_7NqshfrccQWrCamTkgXWVsdSRucC",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/scholarships/page-65a774350081ce13.js?dpl=dpl_7NqshfrccQWrCamTkgXWVsdSRucC",
+    "sha256": "8a65d98426edc77c70024d0d3dfc8e6b123b521ac6f354a7dad927096c672c08",
+    "matches": [
+      "Avoid upfront fees",
+      "Checklist Before Searching",
+      "Protect sensitive information"
+    ],
+    "checked": "2026-12-14T03:39:48.005974+00:00"
+  },
+  {
+    "page": "https://app.playbookseriesinc.org/mentor-connect",
+    "deployment": "dpl_7NqshfrccQWrCamTkgXWVsdSRucC",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/mentor-connect/page-54f1e54630803b36.js?dpl=dpl_7NqshfrccQWrCamTkgXWVsdSRucC",
+    "sha256": "8ff8d181a056e14a4e27e581137be5e7231b9f8a4a5639fe642082ad98995499",
+    "matches": [
+      "Check Mentor Fit",
+      "Mentors available at my preferred times"
+    ],
+    "checked": "2026-12-14T03:39:49.157038+00:00"
+  },
+  {
+    "page": "https://app.playbookseriesinc.org/intelligence-platform",
+    "deployment": "dpl_7NqshfrccQWrCamTkgXWVsdSRucC",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/intelligence-platform/page-2985b33b5eb1c53d.js?dpl=dpl_7NqshfrccQWrCamTkgXWVsdSRucC",
+    "sha256": "faf858e13abd25efb9c7079104c0ace93d663e3dda7414d3937ce3cd0627e018",
+    "matches": [
+      "Scenario Lab Scholarship Estimate",
+      "The estimated scholarship impact for",
+      "Undo Accept"
+    ],
+    "checked": "2026-12-14T03:39:49.831575+00:00"
+  }
+]
