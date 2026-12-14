@@ -23,6 +23,7 @@ const releases=[
   [342,"Events with spare capacity","events",["Only show events with spare capacity","hasAvailability"]]
 ];
 const labels={
+  "learner-screens":"Limit learner forms to eligible accounts",
   "relationship-withdrawal":"Honor withdrawn support access",
   "earned-credit-sources":"Exclude unearned course credit",
   "authorized-suggestions":"Authorized network suggestions",
@@ -96,7 +97,7 @@ function confirmedWave(pr,id,read) {
     const first=entry.assets[0];
     return {number:pr.number,name:labels[id],...first,assets:entry.assets,commit:entry.commit,deployment:wave.deployment,
       url:site+"/"+first.route,status:"Live",...(entry.migration?{migration:entry.migration}:{}),
-      reason:"Verified production deployment and asset hashes. Signed-in testing remains isolated."};
+      reason:"Verified production deployment and asset hashes. See the mission checklist for role-specific evidence."};
   }catch{return;}
 }
 export function feature(pr,read=get){
@@ -161,7 +162,7 @@ export function markdown(data){
   const counts=rows=>[...new Set(rows.map(r=>r.status))].map(key=>stamp[key]+" "+rows.filter(r=>r.status===key).length+" "+key).join(" · ");
   return ["# Playbook progress","",data.at+" · [Playbook main]("+github+"/commit/"+data.main+")","",
     "[All mission checklists](mission-coverage.md) · [Missions 1–9 · What shipped and what remains](mission-plan/first-nine.md) · [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)","","## Tracked feature changes","",counts(data.features),"",
-    "Green means code was found on the production domain. Signed-in behavior remains unverified. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.","",
+    "Green means code was found on the production domain. See the first nine mission rows for signed-in checks by role. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.","",
     "A feature is one change. A mission can span many changes and needs separate acceptance evidence. Suggested areas group searches and filters by product area. These links do not award completion credit.","",
     "| Status | Feature | Mission and remaining work | Evidence |","|---|---|---|---|",
     ...data.features.map(r=>"| "+stamp[r.status]+" "+r.status+" | ["+r.name+"]("+r.url+") | "+(r.contribution?r.contribution+". "+r.remaining:"Unmapped")+" | "+(r.number?"[#"+r.number+"]("+github+"/pull/"+r.number+") · ":"")+r.reason+" |"),

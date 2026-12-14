@@ -38,7 +38,7 @@ function item(tag,text,cls){const t=document.createElement(tag);t.textContent=te
 function render(){
  const all=data[tab],product=tab==="features";
  for(const name of ["nine","features","missions","plan"])el(name).setAttribute("aria-pressed",String(name===tab));
- el("note").textContent=product?"Live means code was verified on the production domain. Signed-in behavior remains unverified. Drafts stay yellow through approval and merge until release verification.":"The planner tracks mission dependencies separately. Eligible work has not necessarily started. One feature can advance part of a larger mission.";
+ el("note").textContent=product?"Live means code was verified on the production domain. See Missions 1–9 for signed-in checks by role. Drafts stay yellow through approval and merge until release verification.":"The planner tracks mission dependencies separately. Eligible work has not necessarily started. One feature can advance part of a larger mission.";
  if(tab==="plan")el("note").textContent="Proposed order for eligible work. Expand a mission to see what to build and how to verify it. Scheduling and deployment require separate authorization.";
  if(tab==="nine"){
    const live=data.features.filter(f=>f.status==="Live");

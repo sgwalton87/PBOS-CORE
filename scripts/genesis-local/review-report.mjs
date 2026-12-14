@@ -28,8 +28,8 @@ export function summarize(pr){
   const sha=pr.headRefOid.slice(0,8);
   const canSuggest=known&&green&&!approved&&pr.reviewDecision==="REVIEW_REQUIRED"&&pr.state==="OPEN"&&pr.mergeable==="MERGEABLE";
   const lines=["### [#"+pr.number+" · "+(spec?id:"Review scope manually")+"](https://github.com/"+repo+"/pull/"+pr.number+"/files)",
-    [sha,pr.isDraft?"Draft":"Ready for review",approved?"PlaybookNoReply approved this commit":"No current PlaybookNoReply approval confirmed",green?"Applicable checks passed":"Check validation before approval"].join(" · ")];
-  if(pr.statusCheckRollup.some(c=>c.name?.includes("E2E")&&c.conclusion==="SKIPPED"))lines.push("Signed-in checks skipped.");
+    [sha,pr.isDraft?"Draft":"Ready for review",approved?"PlaybookNoReply approved this commit":"No current PlaybookNoReply approval confirmed",green?"Applicable checks passed":approved?"Check validation before merge":"Check validation before approval"].join(" · ")];
+  if(pr.statusCheckRollup.some(c=>(c.name?.includes("E2E")||c.name==="Trusted localhost Scholar QA")&&c.conclusion==="SKIPPED"))lines.push("Signed-in CI checks skipped.");
   if(canSuggest)lines.push("> I approve merging #"+pr.number+" at "+sha+". "+spec[1]+" Production deployment remains subject to existing protections.");
   return lines.join("\n\n");
 }

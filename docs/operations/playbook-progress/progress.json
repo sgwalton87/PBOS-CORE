@@ -1,13 +1,24 @@
 {
-  "at": "2026-12-14T19:32:38.127Z",
+  "at": "2026-12-14T19:42:04.972Z",
   "main": "33adadad529138a69ec7b349cef4eaab33818a55",
   "features": [
+    {
+      "number": 377,
+      "name": "Limit learner forms to eligible accounts",
+      "status": "In progress",
+      "reason": "PlaybookNoReply approved · checks incomplete · draft",
+      "commit": "d6f88ecddaef3f729dc60608bfb0fbdf8020952f",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/377/files",
+      "missionId": "048-requirement-arch-10",
+      "contribution": "ARCH-10 · Partial requirement",
+      "remaining": "Verify an eligible learner and a partner after deployment."
+    },
     {
       "number": 376,
       "name": "Honor withdrawn support access",
       "status": "In progress",
-      "reason": "Independent review pending · checks incomplete · draft",
-      "commit": "562710a1ea383759f01b76daf4e2e77639da2dd9",
+      "reason": "PlaybookNoReply approved · checks incomplete · draft",
+      "commit": "6c3ad2d4a3200eea6e9e1d52b62c6e5269c545bf",
       "url": "https://github.com/sgwalton87/playbook-platform/pull/376/files",
       "missionId": "048-requirement-arch-02",
       "contribution": "ARCH-02 · Partial requirement",
@@ -17,7 +28,7 @@
       "number": 375,
       "name": "Exclude unearned course credit",
       "status": "In progress",
-      "reason": "Independent review pending · applicable checks passed · draft",
+      "reason": "PlaybookNoReply approved · applicable checks passed · draft",
       "commit": "2e70afa9b0e111e3e79af489257f9197391360cb",
       "url": "https://github.com/sgwalton87/playbook-platform/pull/375/files",
       "missionId": "048-requirement-csr-04",
@@ -51,7 +62,7 @@
       "deployment": "dpl_Be7eRpZqkDf6kqytsRvgDeziCpWt",
       "url": "https://app.playbookseriesinc.org/portfolio/0000000000000000000000000000000000000000000000000000000000000000",
       "status": "Live",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-csr-06",
       "contribution": "CSR-06 · Partial requirement",
       "remaining": "Verify signed-out links and retention rules."
@@ -82,7 +93,7 @@
       "url": "https://app.playbookseriesinc.org/record/issuer",
       "status": "Live",
       "migration": "20261214191652",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-arch-09",
       "contribution": "ARCH-09 · Partial requirement",
       "remaining": "Verify withdrawal with an independently assigned issuer."
@@ -122,7 +133,7 @@
       "url": "https://app.playbookseriesinc.org/profile/role",
       "status": "Live",
       "migration": "20261214191646",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-arch-05",
       "contribution": "ARCH-05 · Partial requirement",
       "remaining": "Verify deployed revisions, retries and competing sessions."
@@ -152,7 +163,7 @@
       "deployment": "dpl_Be7eRpZqkDf6kqytsRvgDeziCpWt",
       "url": "https://app.playbookseriesinc.org/transcript",
       "status": "Live",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-csr-04",
       "contribution": "CSR-04 · Partial requirement",
       "remaining": "Verify all academic consumers with incomplete transcripts."
@@ -182,7 +193,7 @@
       "deployment": "dpl_Be7eRpZqkDf6kqytsRvgDeziCpWt",
       "url": "https://app.playbookseriesinc.org/network-intelligence",
       "status": "Live",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-arch-03",
       "contribution": "ARCH-03 · Partial requirement",
       "remaining": "Confirm real account counts and scope changes across devices."
@@ -221,7 +232,7 @@
       "url": "https://app.playbookseriesinc.org/record",
       "status": "Live",
       "migration": "20261214183207",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-arch-05",
       "contribution": "ARCH-05 · Partial requirement",
       "remaining": "Check profile writes and revisions across active sessions."
@@ -255,7 +266,7 @@
       "deployment": "dpl_Be7eRpZqkDf6kqytsRvgDeziCpWt",
       "url": "https://app.playbookseriesinc.org/transcript",
       "status": "Live",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-csr-04",
       "contribution": "CSR-04 · Partial requirement",
       "remaining": "Verify saved source coverage through each engine."
@@ -294,7 +305,7 @@
       "url": "https://app.playbookseriesinc.org/record",
       "status": "Live",
       "migration": "20261214183207",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-arch-09",
       "contribution": "ARCH-09 · Partial requirement",
       "remaining": "Confirm withdrawals and expired decisions in all trust consumers."
@@ -332,7 +343,7 @@
       "deployment": "dpl_Be7eRpZqkDf6kqytsRvgDeziCpWt",
       "url": "https://app.playbookseriesinc.org/record",
       "status": "Live",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-arch-03",
       "contribution": "ARCH-03 · Partial requirement",
       "remaining": "Check fact preservation across suggestion entry points."
@@ -360,7 +371,7 @@
       "deployment": "dpl_Be7eRpZqkDf6kqytsRvgDeziCpWt",
       "url": "https://app.playbookseriesinc.org/record",
       "status": "Live",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-phase-01",
       "contribution": "PHASE-01 · Suggested area",
       "remaining": "Confirm recovery and session transitions across private pages."
@@ -389,7 +400,7 @@
       "url": "https://app.playbookseriesinc.org/record",
       "status": "Live",
       "migration": "20261214175608",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-arch-09",
       "contribution": "ARCH-09 · Partial requirement",
       "remaining": "Independently authorize issuer assignments and connect current decisions to every trust consumer."
@@ -417,7 +428,7 @@
       "deployment": "dpl_Be7eRpZqkDf6kqytsRvgDeziCpWt",
       "url": "https://app.playbookseriesinc.org/transcript",
       "status": "Live",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-csr-04",
       "contribution": "CSR-04 · Partial requirement",
       "remaining": "Verify field access at each consumer and full export coverage."
@@ -446,7 +457,7 @@
       "url": "https://app.playbookseriesinc.org/record",
       "status": "Live",
       "migration": "20261214175608",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-csr-05",
       "contribution": "CSR-05 · Partial requirement",
       "remaining": "Verify the transaction and access rules together with the remaining profile workflows."
@@ -474,7 +485,7 @@
       "deployment": "dpl_Be7eRpZqkDf6kqytsRvgDeziCpWt",
       "url": "https://app.playbookseriesinc.org/reset-password",
       "status": "Live",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-phase-01",
       "contribution": "PHASE-01 · Suggested area",
       "remaining": "Confirm recovery and private-route denial on both device sizes."
@@ -502,7 +513,7 @@
       "deployment": "dpl_Be7eRpZqkDf6kqytsRvgDeziCpWt",
       "url": "https://app.playbookseriesinc.org/record",
       "status": "Live",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-csr-06",
       "contribution": "CSR-06 · Partial requirement",
       "remaining": "The download is limited to personal achievement fields. Full portability remains open."
@@ -533,7 +544,7 @@
       "url": "https://app.playbookseriesinc.org/community-partner-os",
       "status": "Live",
       "migration": "20261214170905",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-onboarding-community-partner",
       "contribution": "ONBOARDING-COMMUNITY-PARTNER · Partial requirement",
       "remaining": "Independent review and student access controls remain separate."
@@ -562,7 +573,7 @@
       "url": "https://app.playbookseriesinc.org/record",
       "status": "Live",
       "migration": "20261214162220",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-csr-06",
       "contribution": "CSR-06 · Partial requirement",
       "remaining": "Validate lifecycle behavior for deleted profiles. Full portability and time-based retention remain open."
@@ -591,7 +602,7 @@
       "url": "https://app.playbookseriesinc.org/record",
       "status": "Live",
       "migration": "20261214162220",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-arch-05",
       "contribution": "ARCH-05 · Partial requirement",
       "remaining": "Partial work for plan rows 1–9. Verify signed-in corrections, issuer authority and data retention before release."
@@ -749,7 +760,7 @@
       "deployment": "dpl_Be7eRpZqkDf6kqytsRvgDeziCpWt",
       "url": "https://app.playbookseriesinc.org/record",
       "status": "Live",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-csr-06",
       "contribution": "CSR-06 · Partial requirement",
       "remaining": "Verify authenticated downloads and the retention policy."
@@ -788,7 +799,7 @@
       "deployment": "dpl_Be7eRpZqkDf6kqytsRvgDeziCpWt",
       "url": "https://app.playbookseriesinc.org/role-intelligence",
       "status": "Live",
-      "reason": "Verified production deployment and asset hashes. Signed-in testing remains isolated.",
+      "reason": "Verified production deployment and asset hashes. See the mission checklist for role-specific evidence.",
       "missionId": "048-requirement-arch-03",
       "contribution": "ARCH-03 · Partial requirement",
       "remaining": "Check proposal decisions without record changes across devices."
@@ -2218,7 +2229,7 @@
       "id": "PHASE-01",
       "status": "Blocked",
       "reason": "#359 #363 #374 · Expired links, private sessions and access by shared link",
-      "proof": "Live phone and desktop tests sent signed-out users to login on seven private pages. An expired reset showed no password form.",
+      "proof": "A signed-in partner session survived reload and loaded the private profile. Live phone and desktop tests sent signed-out users to login on seven private pages. An expired reset showed no password form.",
       "gap": "Confirm production recovery mail and complete the identity checklist. Supabase leaked-password screening is disabled. The hosted option requires Pro. No upgrade was made.",
       "live": [
         359,
@@ -2236,7 +2247,7 @@
       "id": "ARCH-10",
       "status": "In progress",
       "reason": "#360 #365 #367 #370 #372 #373 · Owner, learner and issuer permissions",
-      "proof": "Isolated tests covered 15 roles for selected Record operations. Live private APIs denied signed-out requests.",
+      "proof": "Isolated tests covered 15 roles for selected Record operations. Live private APIs denied signed-out requests. A partner could see learner controls but no saved learner records were observed.",
       "gap": "Compare API and database permissions for the remaining resource and role combinations.",
       "live": [
         360,
@@ -2260,7 +2271,7 @@
       "id": "ARCH-02",
       "status": "In progress",
       "reason": "#361 #366 #368 #370 · Limit shared fields and recheck access",
-      "proof": "The live network endpoint denied anonymous access. Isolated tests checked scope changes.",
+      "proof": "The live network page required a learner account when opened by a partner. Isolated tests checked scope changes.",
       "gap": "Demonstrate that removing a relationship cuts off access on the next request through each connected engine.",
       "live": [
         361,
@@ -2352,7 +2363,7 @@
       "id": "ARCH-09",
       "status": "In progress",
       "reason": "#362 #365 #373 · Assigned issuer decisions and withdrawals",
-      "proof": "The live issuer API denied anonymous reads and writes. Isolated tests covered assignment and revocation.",
+      "proof": "The live issuer API denied anonymous reads and writes. An authenticated partner saw no current assignments. Isolated tests covered assignment and revocation.",
       "gap": "An independently assigned issuer must verify and withdraw evidence. Check every badge and audit entry afterwards.",
       "live": [
         362,
