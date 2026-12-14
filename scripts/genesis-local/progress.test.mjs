@@ -54,3 +54,18 @@ test("a shared release contributes to multiple missions without multiplying rele
   assert.ok(rows.every(row=>row.status==="In progress"&&row.live[0]===372));
   assert.throws(()=>firstNine(source.split("\n")[0],[]));
 });
+
+import {coverage,coverageMarkdown} from "./mission-coverage.mjs";
+test("each tracked change has one primary group even when a PR delivers multiple changes",()=>{
+ const missions=Array.from({length:11},(_,i)=>({id:String(i),name:"Area "+i,reason:"Proof needed"}));
+ const plan=missions.slice(0,10).map((m,i)=>({...m,order:i+1,acceptance:"Confirm this flow"}));
+ const features=["0","9","10","10","absent"].map(missionId=>({number:333,name:"Change",missionId,status:"Live"}));
+ features.push({number:375,name:"Open PR",missionId:"9",status:"In progress"});
+ const data={missions,plan,features};
+ const c=coverage(data);
+ assert.deepEqual(c.live,[1,1,2]);
+ assert.equal(c.unmapped.length,1);
+ assert.equal(c.planned[9].changes.length,2);
+ assert.match(coverageMarkdown(data),/Open PR #375/);
+ assert.match(coverageMarkdown(data),/Needs a mission assignment/);
+});

@@ -20,6 +20,19 @@ A change is a specific improvement, such as rejecting a duplicate save. A missio
 
 [All tracked changes](../README.md) · [Acceptance criteria](README.md) · [Earlier Record tests](record-evidence.md)
 
+## In review · Excluded from live totals
+
+- [#375 · Mission 4](https://github.com/sgwalton87/playbook-platform/pull/375/files) · 2e70afa9. The example with three completed and five in-progress credits previously showed eight earned. Eleven new cases reproduced the issue. All 132 targeted tests passed locally. Verify the fix after release.
+- [#376 · Missions 2 and 3](https://github.com/sgwalton87/playbook-platform/pull/376/files) · 562710a1. The isolated database denied access after end date, permission removal and termination. The API tests checked lookup filters before delivery. Verify after deployment with independent accounts. Other engines still need their own checks.
+
+[All 100 mission rows](../mission-coverage.md) · [Review queue](../reviews.md)
+
+## Decisions and access still needed
+
+- [Identity requirements](https://github.com/sgwalton87/playbook-platform/blob/33adadad529138a69ec7b349cef4eaab33818a55/docs/MASTER_CHECKLIST.md#L71) require production mail delivery and the Supabase Auth setting. Do not mark either passed based on a local email test.
+- [Playbook data governance](https://github.com/sgwalton87/playbook-platform/blob/33adadad529138a69ec7b349cef4eaab33818a55/docs/PPS/PPS-011_DATA_GOVERNANCE.md#L153-L159) leaves retention periods for a future decision. Verify approved periods, exceptions and deletion handling before implementing permanent removal.
+- Use designated test accounts containing synthetic data. A Scholar sign-in can verify learner screens. Independently assigned issuer and supporter roles are needed to verify both sides of those workflows.
+
 ## Production release [#370](https://github.com/sgwalton87/playbook-platform/pull/370)–374
 
 [Live Playbook](https://app.playbookseriesinc.org) · [Production approval](https://github.com/sgwalton87/playbook-platform/pull/374#issuecomment-7710867388) · [Vercel](https://vercel.com/pbos-genesis/the-playbook/Be7eRpZqkDf6kqytsRvgDeziCpWt) · [32-file comparison](https://github.com/sgwalton87/playbook-platform/compare/86645365f37fac2a0a66918d8206dfa4fce49fd5...3f376775f482fcbc3a9a9c73bf49d21a6bd4ba14) · [Live evidence](third-wave/live.json) · [Review history](third-wave/README.md)

@@ -1,12 +1,12 @@
 # Playbook progress
 
-2026-12-14T19:20:33.140Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/33adadad529138a69ec7b349cef4eaab33818a55)
+2026-12-14T19:32:38.127Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/33adadad529138a69ec7b349cef4eaab33818a55)
 
-[Missions 1–9 · What shipped and what remains](mission-plan/first-nine.md) · [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
+[All mission checklists](mission-coverage.md) · [Missions 1–9 · What shipped and what remains](mission-plan/first-nine.md) · [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
 ## Tracked feature changes
 
-🟢 38 Live
+🟡 2 In progress · 🟢 38 Live
 
 Green means code was found on the production domain. Signed-in behavior remains unverified. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.
 
@@ -14,6 +14,8 @@ A feature is one change. A mission can span many changes and needs separate acce
 
 | Status | Feature | Mission and remaining work | Evidence |
 |---|---|---|---|
+| 🟡 In progress | [Honor withdrawn support access](https://github.com/sgwalton87/playbook-platform/pull/376/files) | ARCH-02 · Partial requirement. Confirm denied reads and requests after withdrawal for both parties. | [#376](https://github.com/sgwalton87/playbook-platform/pull/376) · Independent review pending · checks incomplete · draft |
+| 🟡 In progress | [Exclude unearned course credit](https://github.com/sgwalton87/playbook-platform/pull/375/files) | CSR-04 · Partial requirement. Compare the same course history across academic, Record and portfolio views. | [#375](https://github.com/sgwalton87/playbook-platform/pull/375) · Independent review pending · applicable checks passed · draft |
 | 🟢 Live | [Expiring portfolio links](https://app.playbookseriesinc.org/portfolio/0000000000000000000000000000000000000000000000000000000000000000) | CSR-06 · Partial requirement. Verify signed-out links and retention rules. | [#374](https://github.com/sgwalton87/playbook-platform/pull/374) · Verified production deployment and asset hashes. Signed-in testing remains isolated. |
 | 🟢 Live | [Assigned issuer decisions](https://app.playbookseriesinc.org/record/issuer) | ARCH-09 · Partial requirement. Verify withdrawal with an independently assigned issuer. | [#373](https://github.com/sgwalton87/playbook-platform/pull/373) · Verified production deployment and asset hashes. Signed-in testing remains isolated. |
 | 🟢 Live | [Confirmed profile edits](https://app.playbookseriesinc.org/profile/role) | ARCH-05 · Partial requirement. Verify deployed revisions, retries and competing sessions. | [#372](https://github.com/sgwalton87/playbook-platform/pull/372) · Verified production deployment and asset hashes. Signed-in testing remains isolated. |

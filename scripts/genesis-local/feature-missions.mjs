@@ -1,5 +1,7 @@
 // Evidence links only. Never write a mission status from a production bundle match.
 const links=[
+  ["ARCH-02",["Honor withdrawn support access"],"Confirm denied reads and requests after withdrawal for both parties."],
+  ["CSR-04",["Exclude unearned course credit"],"Compare the same course history across academic, Record and portfolio views."],
   ["ARCH-03", ["Authorized network suggestions"], "Confirm real account counts and scope changes across devices."],
   ["CSR-04", ["Preserve unknown credits and A–G totals"], "Verify all academic consumers with incomplete transcripts."],
   ["ARCH-05", ["Confirmed profile edits"], "Verify deployed revisions, retries and competing sessions."],

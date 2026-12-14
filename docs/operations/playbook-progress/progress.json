@@ -1,7 +1,29 @@
 {
-  "at": "2026-12-14T19:20:33.140Z",
+  "at": "2026-12-14T19:32:38.127Z",
   "main": "33adadad529138a69ec7b349cef4eaab33818a55",
   "features": [
+    {
+      "number": 376,
+      "name": "Honor withdrawn support access",
+      "status": "In progress",
+      "reason": "Independent review pending · checks incomplete · draft",
+      "commit": "562710a1ea383759f01b76daf4e2e77639da2dd9",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/376/files",
+      "missionId": "048-requirement-arch-02",
+      "contribution": "ARCH-02 · Partial requirement",
+      "remaining": "Confirm denied reads and requests after withdrawal for both parties."
+    },
+    {
+      "number": 375,
+      "name": "Exclude unearned course credit",
+      "status": "In progress",
+      "reason": "Independent review pending · applicable checks passed · draft",
+      "commit": "2e70afa9b0e111e3e79af489257f9197391360cb",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/375/files",
+      "missionId": "048-requirement-csr-04",
+      "contribution": "CSR-04 · Partial requirement",
+      "remaining": "Compare the same course history across academic, Record and portfolio views."
+    },
     {
       "number": 374,
       "name": "Expiring portfolio links",

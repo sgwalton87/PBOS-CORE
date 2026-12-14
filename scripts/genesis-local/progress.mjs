@@ -1,3 +1,4 @@
+import {coverageMarkdown} from "./mission-coverage.mjs";
 import {linkFeatures} from "./feature-missions.mjs";
 import {compile} from "./mission-plan.mjs";
 import {execFileSync} from "node:child_process";
@@ -22,6 +23,8 @@ const releases=[
   [342,"Events with spare capacity","events",["Only show events with spare capacity","hasAvailability"]]
 ];
 const labels={
+  "relationship-withdrawal":"Honor withdrawn support access",
+  "earned-credit-sources":"Exclude unearned course credit",
   "authorized-suggestions":"Authorized network suggestions",
   "academic-unknowns":"Preserve unknown credits and A–G totals",
   "profile-revision":"Confirmed profile edits",
@@ -157,7 +160,7 @@ export function markdown(data){
   const escape=s=>s.replaceAll("|"," / ").replaceAll("\n"," ");
   const counts=rows=>[...new Set(rows.map(r=>r.status))].map(key=>stamp[key]+" "+rows.filter(r=>r.status===key).length+" "+key).join(" · ");
   return ["# Playbook progress","",data.at+" · [Playbook main]("+github+"/commit/"+data.main+")","",
-    "[Missions 1–9 · What shipped and what remains](mission-plan/first-nine.md) · [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)","","## Tracked feature changes","",counts(data.features),"",
+    "[All mission checklists](mission-coverage.md) · [Missions 1–9 · What shipped and what remains](mission-plan/first-nine.md) · [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)","","## Tracked feature changes","",counts(data.features),"",
     "Green means code was found on the production domain. Signed-in behavior remains unverified. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.","",
     "A feature is one change. A mission can span many changes and needs separate acceptance evidence. Suggested areas group searches and filters by product area. These links do not award completion credit.","",
     "| Status | Feature | Mission and remaining work | Evidence |","|---|---|---|---|",
@@ -189,7 +192,7 @@ export function refresh(root,output,report){
   const reviews=prs.filter(p=>p.state==="OPEN").map(summarize).join("\n\n")||"No open PBOS feature reviews in this snapshot.";
   const html=readFileSync(join(here,"progress.html"),"utf8").replace("/*SNAPSHOT*/",()=>JSON.stringify(data).replaceAll("<","\\u003c"));
   mkdirSync(output,{recursive:true});
-  for(const [file,contents] of Object.entries({"progress.json":JSON.stringify(data,null,2)+"\n","README.md":markdown(data),"reviews.md":"# Independent review queue\n\n"+data.at+" · Suggested wording only after inspecting the diff.\n\n"+reviews+"\n","progress.html":html})){
+  for(const [file,contents] of Object.entries({"mission-coverage.md":coverageMarkdown(data),"progress.json":JSON.stringify(data,null,2)+"\n","README.md":markdown(data),"reviews.md":"# Independent review queue\n\n"+data.at+" · Suggested wording only after inspecting the diff.\n\n"+reviews+"\n","progress.html":html})){
     const path=join(output,file);
     writeFileSync(path+"."+process.pid+".tmp",contents,{flag:"wx"});
     renameSync(path+"."+process.pid+".tmp",path);
