@@ -1,6 +1,6 @@
 # Playbook progress
 
-2026-12-14T07:03:12.008Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/3484a0cc80a45ee0bcde7c671d731e6939f3aaff)
+2026-12-14T07:18:20.417Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/5e29c8815a0162ed17a56bcc25496f5a8a0a2ea9)
 
 [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
@@ -12,7 +12,7 @@ Green means code was found on the production domain. Signed-in behavior remains 
 
 | Status | Feature | Evidence |
 |---|---|---|
-| 🟡 In progress | [Career aspiration and evidence labels](https://github.com/sgwalton87/playbook-platform/pull/353/files) | [#353](https://github.com/sgwalton87/playbook-platform/pull/353) · Independent review pending · checks incomplete · draft |
+| 🟡 In progress | [Career aspiration and evidence labels](https://github.com/sgwalton87/playbook-platform/pull/353/files) | [#353](https://github.com/sgwalton87/playbook-platform/pull/353) · Merged. Production verification pending. |
 | 🟢 Live | [Career comparison and goal history](https://app.playbookseriesinc.org/journey) | [#352](https://github.com/sgwalton87/playbook-platform/pull/352) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Résumé editor and text download](https://app.playbookseriesinc.org/opportunity-toolkit) | [#351](https://github.com/sgwalton87/playbook-platform/pull/351) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Role recommendation choices](https://app.playbookseriesinc.org/role-intelligence) | [#350](https://github.com/sgwalton87/playbook-platform/pull/350) · Production bundle verified. Signed-in behavior unverified. |

@@ -1,12 +1,12 @@
 {
-  "at": "2026-12-14T07:03:12.008Z",
-  "main": "3484a0cc80a45ee0bcde7c671d731e6939f3aaff",
+  "at": "2026-12-14T07:18:20.417Z",
+  "main": "5e29c8815a0162ed17a56bcc25496f5a8a0a2ea9",
   "features": [
     {
       "number": 353,
       "name": "Career aspiration and evidence labels",
       "status": "In progress",
-      "reason": "Independent review pending · checks incomplete · draft",
+      "reason": "Merged. Production verification pending.",
       "commit": "de8e81601def54f700689a669451f5f7bd8b75db",
       "url": "https://github.com/sgwalton87/playbook-platform/pull/353/files"
     },

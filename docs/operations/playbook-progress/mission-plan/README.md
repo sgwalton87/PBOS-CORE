@@ -1,6 +1,6 @@
 # Playbook delivery plan · 43 missions
 
-December 14, 2026 · [Playbook source](https://github.com/sgwalton87/playbook-platform/tree/3484a0cc80a45ee0bcde7c671d731e6939f3aaff) · [Requirements](https://github.com/sgwalton87/playbook-platform/tree/3484a0cc80a45ee0bcde7c671d731e6939f3aaff/docs/INTELLIGENCE/PLAYBOOK_TRACEABILITY_MATRIX.md) · [Engineering roadmap](https://github.com/sgwalton87/playbook-platform/tree/3484a0cc80a45ee0bcde7c671d731e6939f3aaff/docs/INTELLIGENCE/PLAYBOOK_IMPLEMENTATION_ROADMAP.md) · [Machine-readable plan](plan.json) · [Progress](../README.md)
+December 14, 2026 · [Playbook source](https://github.com/sgwalton87/playbook-platform/tree/5e29c8815a0162ed17a56bcc25496f5a8a0a2ea9) · [Requirements](https://github.com/sgwalton87/playbook-platform/tree/5e29c8815a0162ed17a56bcc25496f5a8a0a2ea9/docs/INTELLIGENCE/PLAYBOOK_TRACEABILITY_MATRIX.md) · [Engineering roadmap](https://github.com/sgwalton87/playbook-platform/tree/5e29c8815a0162ed17a56bcc25496f5a8a0a2ea9/docs/INTELLIGENCE/PLAYBOOK_IMPLEMENTATION_ROADMAP.md) · [Machine-readable plan](plan.json) · [Progress](../README.md)
 
 The canonical planner found 43 eligible missions out of 100. These are proposed engineering assignments. Eligibility alone grants no authority to run, merge or deploy. A mission can require several pull requests.
 
