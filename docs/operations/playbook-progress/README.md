@@ -1,12 +1,12 @@
 # Playbook progress
 
-2026-12-14T17:07:29.431Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/3d386690851c4d93f50d45d233ab3e1febc4c216)
+2026-12-14T17:13:24.855Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/73dcd1a4c2a3d1aa5dacbbdac3893cf79a9cdc79)
 
 [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
 ## Tracked feature changes
 
-🟡 2 In progress · 🟢 20 Live
+🟡 1 In progress · 🟢 21 Live
 
 Green means code was found on the production domain. Signed-in behavior remains unverified. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.
 
@@ -15,7 +15,7 @@ A feature is one change. A mission can span many changes and needs separate acce
 | Status | Feature | Mission and remaining work | Evidence |
 |---|---|---|---|
 | 🟡 In progress | [Saved achievement search and download](https://github.com/sgwalton87/playbook-platform/pull/358/files) | CSR-06 · Partial requirement. The download is limited to personal achievement fields. Full portability remains open. | [#358](https://github.com/sgwalton87/playbook-platform/pull/358) · Independent review pending · checks incomplete · draft |
-| 🟡 In progress | [Community Partner document resubmission](https://github.com/sgwalton87/playbook-platform/pull/357/files) | ONBOARDING-COMMUNITY-PARTNER · Partial requirement. Independent review and student access controls remain separate. | [#357](https://github.com/sgwalton87/playbook-platform/pull/357) · PlaybookNoReply approved · applicable checks passed · draft |
+| 🟢 Live | [Community Partner document resubmission](https://app.playbookseriesinc.org/community-partner-os) | ONBOARDING-COMMUNITY-PARTNER · Partial requirement. Independent review and student access controls remain separate. | [#357](https://github.com/sgwalton87/playbook-platform/pull/357) · Production upload controls, private storage and anonymous denials verified. A disposable account passed signed-in resubmission in isolation. |
 | 🟢 Live | [Record history privacy and authenticated verification (Codex)](https://app.playbookseriesinc.org/record) | CSR-06 · Partial requirement. Validate lifecycle behavior for deleted profiles. Full portability and time-based retention remain open. | [#356](https://github.com/sgwalton87/playbook-platform/pull/356) · Combined release #355 and #356 verified on December 14. Production schema and signed-out boundary checked. Signed-in testing used isolated accounts. |
 | 🟢 Live | [Scholar Record corrections and claim history (Codex)](https://app.playbookseriesinc.org/record) | ARCH-05 · Partial requirement. Partial work for plan rows 1–9. Verify signed-in corrections, issuer authority and data retention before release. | [#355](https://github.com/sgwalton87/playbook-platform/pull/355) · Combined release #355 and #356 verified on December 14. Production schema and signed-out boundary checked. Signed-in testing used isolated accounts. |
 | 🟢 Live | [Résumé number reminder](https://app.playbookseriesinc.org/opportunity-toolkit) | RES-06 · Partial requirement. Trace generated claims to evidence and prevent unsupported metrics. The reminder only detects digits. | [#354](https://github.com/sgwalton87/playbook-platform/pull/354) · Production bundle verified. Signed-in behavior unverified. |

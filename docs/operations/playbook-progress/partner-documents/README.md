@@ -4,7 +4,13 @@
 
 These screenshots show the proposed fix with a sample account. They contain no applicant documents. The preview substitutes a local document service. It demonstrates the interaction and does not certify production availability.
 
-## Applicant steps after release
+## Production release
+
+[Open verification documents](https://app.playbookseriesinc.org/community-partner-os#organization-documents) · [Merge](https://github.com/sgwalton87/playbook-platform/commit/73dcd1a4c2a3d1aa5dacbbdac3893cf79a9cdc79) · [Eight-file release](https://github.com/sgwalton87/playbook-platform/compare/cde6b01...19d03e8)
+
+PlaybookNoReply approved the exact head and the owner authorized the isolated deployment. Vercel served 19d03e8 at dpl_EKMz7tsjupmmmCMQFtgXUAmdtcdZ. Supabase applied 20261214170905. Private bucket settings, anonymous denial and the existing independent approval trigger were checked. No real documents were uploaded by Codex. The prior app rollback target is dpl_36T14sme98oUUz541FYyKsxzqdPS. This release excludes #358 and the 37 unrelated file differences.
+
+## Applicant steps
 
 1. Go to [Community Partner OS](https://app.playbookseriesinc.org/community-partner-os). From [My Profile](https://app.playbookseriesinc.org/profile), save any unsaved edits and choose **Open verification documents**.
 2. Under **Upload verification documents**, choose a new document confirming the organization, such as registration evidence or official letterhead. Select one PDF, PNG, JPEG or WebP file at a time, up to 5 MB each. Keep student information out of the file.

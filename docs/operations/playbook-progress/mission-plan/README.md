@@ -4,7 +4,7 @@ December 14, 2026 · [Playbook source](https://github.com/sgwalton87/playbook-pl
 
 The canonical planner found 43 eligible missions out of 100. These are proposed engineering assignments. Eligibility alone grants no authority to run, merge or deploy. A mission can require several pull requests.
 
-**Rows 1–9** · [Implementation evidence, screenshots and limits](record-evidence.md)
+**Rows 1–9** · [Mission status](first-nine.md) · [Implementation evidence, screenshots and limits](record-evidence.md)
 
 **Start in parallel** with identity, database access parity and the proposal state model. Keep identity changes separate from database changes. Validate the first Scholar session in [#318](https://github.com/sgwalton87/playbook-platform/pull/318) before relying on signed-in tests. Finance unit tests can proceed independently.
 

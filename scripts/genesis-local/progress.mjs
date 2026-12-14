@@ -60,6 +60,14 @@ export function feature(pr,read=get){
     const [live]=published(read,[[pr.number,labels[id],...pendingReleases.get(id)]]);
     if(live.status==="Live")return {...live,commit:pr.headRefOid};
   }
+  if (pr.state==="MERGED" && pr.number===357 && pr.headRefOid==="610db689cbecfbecf9149e87a203b5af1fe9a6a3") {
+    const [row]=published(read,[[357,labels[id],"community-partner-os",["Submit for another review","Upload verification documents","x-verification-revision"]]]);
+    if(row.deployment==="dpl_EKMz7tsjupmmmCMQFtgXUAmdtcdZ" &&
+      row.hash==="31e5158cb46ed58aec21341c9a850b896e2e2738601087bf55766f06bed13bf1") {
+      return {...row,commit:pr.headRefOid,migration:"20261214170905",
+        reason:"Production upload controls, private storage and anonymous denials verified. A disposable account passed signed-in resubmission in isolation."};
+    }
+  }
   // The database observation applies only to the release checked on December 14.
   const recordHeads = new Map([
     [355,"8e8a5c180eee4fb39a31eb7639be5ad9295c69dc"],
@@ -67,7 +75,7 @@ export function feature(pr,read=get){
   ]);
   if (pr.state==="MERGED" && recordHeads.has(pr.number) && recordHeads.get(pr.number)===pr.headRefOid) {
     const [row]=published(read,[[pr.number,labels[id],"record",["My record summary","/api/record/summary","Confirm removal","playbook-summary.json"]]]);
-    const verified=row.deployment==="dpl_36T14sme98oUUz541FYyKsxzqdPS" &&
+    const verified=["dpl_36T14sme98oUUz541FYyKsxzqdPS","dpl_EKMz7tsjupmmmCMQFtgXUAmdtcdZ"].includes(row.deployment) &&
       row.hash==="ae95659fef41c7311fa191bd0536d5beafeebf6fcf0c766d832be077c24530fd";
     if(verified)return {...row,commit:pr.headRefOid,migration:"20261214162220",
       reason:"Combined release #355 and #356 verified on December 14. Production schema and signed-out boundary checked. Signed-in testing used isolated accounts."};
