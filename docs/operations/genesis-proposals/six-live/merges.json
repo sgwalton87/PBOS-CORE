@@ -1,0 +1,80 @@
+{
+  "338": {
+    "approved": "0932dd8809fb02f1935ec6c796626e20a2fadd05",
+    "merge": "a3438cfd8c245d0b9a56a70eba3c04c6f09aa861",
+    "checks": [
+      "Dependency security audit",
+      "Public browser QA",
+      "validate"
+    ],
+    "paths": [
+      "app/community-events/page.tsx"
+    ]
+  },
+  "337": {
+    "approved": "66cf430d79e5cd3ae68a4bbf3a1366c03e9094d8",
+    "merge": "bf813c344245a2629d68e9c76021303426014054",
+    "checks": [
+      "Dependency security audit",
+      "Public browser QA",
+      "validate"
+    ],
+    "paths": [
+      "app/certificates/page.tsx"
+    ]
+  },
+  "336": {
+    "approved": "59d94a43f434428044cd3fd45469ea67cd335829",
+    "merge": "bef20ad324518b1a08e6a58e02c0677386d53156",
+    "checks": [
+      "Dependency security audit",
+      "Public browser QA",
+      "validate"
+    ],
+    "paths": [
+      "app/badges/page.tsx"
+    ]
+  },
+  "342": {
+    "approved": "0be61a27f5dd38011cd1f615ff7a31fb7bf6d6dd",
+    "merge": "2a5f5e040152b1b438748e68a533217c33679e42",
+    "checks": [
+      "Dependency security audit",
+      "Public browser QA",
+      "validate"
+    ],
+    "paths": [
+      "app/api/community/events/route.ts",
+      "app/events/page.tsx",
+      "tests/unit/availability-events.test.ts"
+    ]
+  },
+  "341": {
+    "approved": "f7e00f2c1796ba3f7b191b22553fc8723b63e83a",
+    "merge": "0a6726564f72a9f2e089284a4c92d8287f64bb01",
+    "checks": [
+      "Dependency security audit",
+      "Public browser QA",
+      "validate"
+    ],
+    "paths": [
+      "app/api/community/mentorship/route.ts",
+      "app/mentorship/page.tsx",
+      "tests/unit/availability-mentorship.test.ts"
+    ]
+  },
+  "340": {
+    "approved": "dc36c3f2161f4ccb9a93ab78602e05d9b27fa31a",
+    "merge": "58b76913244c8ead383f1a827fc4216bd2f78933",
+    "checks": [
+      "Dependency security audit",
+      "Public browser QA",
+      "validate"
+    ],
+    "paths": [
+      "app/api/rewards/store/route.ts",
+      "app/store/page.tsx",
+      "tests/unit/availability-store.test.ts"
+    ]
+  }
+}

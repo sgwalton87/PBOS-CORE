@@ -1,0 +1,6 @@
+badges 200 /login The Playbook
+certificates 200 /login The Playbook
+community-events 200 /login The Playbook
+events 200 /login The Playbook
+mentorship 200 /login The Playbook
+store 200 /login The Playbook

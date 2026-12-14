@@ -1,0 +1,68 @@
+[
+  {
+    "page": "https://app.playbookseriesinc.org/badges",
+    "deployment": "dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/badges/page-211b3fd0a39942f0.js?dpl=dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+    "sha256": "4458155f05e72fb298dc7afbbd012597162f661ec19b17d73925d3d5149f29ec",
+    "matches": [
+      "Clear search",
+      "Search Badges"
+    ],
+    "checked": "2026-12-14T04:41:40.300298+00:00"
+  },
+  {
+    "page": "https://app.playbookseriesinc.org/certificates",
+    "deployment": "dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/certificates/page-9a0e6ab6b51243fa.js?dpl=dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+    "sha256": "057d0f57e303561669d359b4629bc8895d2e4c51001de1e3b5962377f68dc9b2",
+    "matches": [
+      "Clear search",
+      "Search Certificates"
+    ],
+    "checked": "2026-12-14T04:41:41.325487+00:00"
+  },
+  {
+    "page": "https://app.playbookseriesinc.org/community-events",
+    "deployment": "dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/community-events/page-9a38b44d134f3510.js?dpl=dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+    "sha256": "3f77a533d947b025330dc1781a8a6a1d67aa980c4f0bcbb3f7db739504673656",
+    "matches": [
+      "Clear search",
+      "Search Events"
+    ],
+    "checked": "2026-12-14T04:41:41.831782+00:00"
+  },
+  {
+    "page": "https://app.playbookseriesinc.org/events",
+    "deployment": "dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/events/page-93f136bbb97ee645.js?dpl=dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+    "sha256": "3d3ce1a36c6127cbbcbd0c62afe1f6246e1ccb4a1c17efddf389d734913e7f1d",
+    "matches": [
+      "Only show events with spare capacity",
+      "hasAvailability"
+    ],
+    "checked": "2026-12-14T04:41:42.565015+00:00"
+  },
+  {
+    "page": "https://app.playbookseriesinc.org/mentorship",
+    "deployment": "dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/mentorship/page-1bf70e61844e2459.js?dpl=dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+    "sha256": "5142990743748460f6cd93a077b1c74122ff4c4c89c941f7bc49368e169b400c",
+    "matches": [
+      "Only show circles with available seats",
+      "hasAvailability"
+    ],
+    "checked": "2026-12-14T04:41:43.350581+00:00"
+  },
+  {
+    "page": "https://app.playbookseriesinc.org/store",
+    "deployment": "dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/store/page-dbff4ef4c1ebf072.js?dpl=dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+    "sha256": "c4387fff25c3a2abc2db5918de2a5bac95d41ce2b88aea06d667d5ff500a76c0",
+    "matches": [
+      "Only show items that are in-stock and affordable",
+      "hasAvailability"
+    ],
+    "checked": "2026-12-14T04:41:43.850996+00:00"
+  }
+]

@@ -1,0 +1,17 @@
+[
+  {
+    "url": "https://app.playbookseriesinc.org/api/community/events",
+    "anonymous_status": "401",
+    "checked": "2026-12-14T04:41:44.013770+00:00"
+  },
+  {
+    "url": "https://app.playbookseriesinc.org/api/community/mentorship",
+    "anonymous_status": "401",
+    "checked": "2026-12-14T04:41:44.364921+00:00"
+  },
+  {
+    "url": "https://app.playbookseriesinc.org/api/rewards/store",
+    "anonymous_status": "401",
+    "checked": "2026-12-14T04:41:44.636305+00:00"
+  }
+]
