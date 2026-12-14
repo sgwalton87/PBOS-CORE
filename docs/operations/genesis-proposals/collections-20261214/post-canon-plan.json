@@ -1,0 +1,30 @@
+{
+  "mode": "planning-only",
+  "systemId": "PLAYBOOK-SYSTEM-001",
+  "repository": "sgwalton87/playbook-platform",
+  "revision": "846af5261bf8315180fb5d49e2bf9277290e4ad3",
+  "generatedAt": "2026-12-14T04:59:35.380Z",
+  "platform": "linux",
+  "node": "v24.22.3",
+  "sourceCount": 23,
+  "files": 2139,
+  "messages": [
+    "No durable readiness queue exists. Verifying sgwalton87/playbook-platform before initialization…",
+    "Readiness queue checked against governed revision 846af5261bf8315180fb5d49e2bf9277290e4ad3.",
+    "CANON GRAPH: 23 authorities | 15 phases | 58 requirements | 140 visible routes | 85 blockers."
+  ],
+  "stateSha256": "599442e26ae312e61c1f635438c4cb78cc7e0868bae71d811bb2657f51e84fe4",
+  "count": 100,
+  "byStatus": {
+    "COMPLETE": 4,
+    "ELIGIBLE": 43,
+    "BLOCKED": 53
+  },
+  "next": {
+    "id": "048-phase-01",
+    "title": "Advance Identity & Authentication from Playbook canon",
+    "approvalRequired": true
+  },
+  "runs": 0,
+  "sessions": 0
+}

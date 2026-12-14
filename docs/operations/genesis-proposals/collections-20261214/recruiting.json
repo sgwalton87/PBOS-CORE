@@ -1,0 +1,13 @@
+{
+  "model": "Qwen2.5-Coder-7B-Instruct-Q4_K_M",
+  "modelSha": "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c",
+  "revision": "27ff76cf8a2de433312a7298ec55328d97e3d88d",
+  "inputSha256": "7a88e7588c6251ddfbc42a80c175a21241a6c075702c78be0a8388af0b0b7351",
+  "responseSha256": "82746cb5e50d37325e2bc9dc8962b2f6c1a4e610467594b68f064bd90b8a6560",
+  "seed": 67,
+  "result": {
+    "label": "Search Targets",
+    "placeholder": "School, Program, Division, Coach",
+    "predicate": "(row.schoolName ?? '').toLowerCase().includes(term) || (row.athleticProgram ?? '').toLowerCase().includes(term) || (row.division ?? '').toLowerCase().includes(term) || (row.coachName ?? '').toLowerCase().includes(term)"
+  }
+}
