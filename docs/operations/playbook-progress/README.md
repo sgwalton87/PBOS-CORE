@@ -1,12 +1,12 @@
 # Playbook progress
 
-2026-12-14T20:20:24.067Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/885c4348bb071aea924d9bfcb96ca526a3b44d29)
+2026-12-14T22:45:29.691Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/885c4348bb071aea924d9bfcb96ca526a3b44d29)
 
 [All mission checklists](mission-coverage.md) · [Missions 1–9 · What shipped and what remains](mission-plan/first-nine.md) · [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
 ## Tracked feature changes
 
-🟢 43 Live
+🟡 8 In progress · 🟢 43 Live
 
 Green means code was found on the production domain. See the first nine mission rows for signed-in checks by role. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.
 
@@ -14,6 +14,14 @@ A feature is one change. A mission can span many changes and needs separate acce
 
 | Status | Feature | Mission and remaining work | Evidence |
 |---|---|---|---|
+| 🟡 In progress | [Prevent duplicate saves after reopening a draft](https://github.com/sgwalton87/playbook-platform/pull/387/files) | CSR-05 · Partial requirement. Check interrupted saves and receipts on a designated test account. | [#387](https://github.com/sgwalton87/playbook-platform/pull/387) · Independent review pending · applicable checks passed · draft |
+| 🟡 In progress | [Recover network suggestions on reconnect](https://github.com/sgwalton87/playbook-platform/pull/386/files) | ARCH-03 · Partial requirement. Verify reconnection and revoked access on two devices. | [#386](https://github.com/sgwalton87/playbook-platform/pull/386) · Independent review pending · applicable checks passed · draft |
+| 🟡 In progress | [Renew recovery checks after interrupted requests](https://github.com/sgwalton87/playbook-platform/pull/385/files) | PHASE-01 · Suggested area. Verify production mail delivery and interrupted recovery. | [#385](https://github.com/sgwalton87/playbook-platform/pull/385) · Independent review pending · applicable checks passed · draft |
+| 🟡 In progress | [Validate Record downloads before saving](https://github.com/sgwalton87/playbook-platform/pull/384/files) | CSR-06 · Partial requirement. Check owner-only exports and manual saving on a phone. | [#384](https://github.com/sgwalton87/playbook-platform/pull/384) · Independent review pending · applicable checks passed · draft |
+| 🟡 In progress | [Expire open issuer confirmations](https://github.com/sgwalton87/playbook-platform/pull/383/files) | ARCH-09 · Partial requirement. Verify expiry in an assigned issuer session. | [#383](https://github.com/sgwalton87/playbook-platform/pull/383) · Independent review pending · applicable checks passed · draft |
+| 🟡 In progress | [Keep summary drafts after conflicting saves](https://github.com/sgwalton87/playbook-platform/pull/382/files) | ARCH-05 · Partial requirement. Exercise competing signed-in edits and owner changes. | [#382](https://github.com/sgwalton87/playbook-platform/pull/382) · Independent review pending · applicable checks passed · draft |
+| 🟡 In progress | [Retry incomplete Transcript reads](https://github.com/sgwalton87/playbook-platform/pull/381/files) | CSR-04 · Partial requirement. Interrupt each academic source and verify recovery without resubmission. | [#381](https://github.com/sgwalton87/playbook-platform/pull/381) · Independent review pending · applicable checks passed · draft |
+| 🟡 In progress | [Protect private inbox and support responses](https://github.com/sgwalton87/playbook-platform/pull/380/files) | ARCH-10 · Partial requirement. Check cache headers and error messages for authorized and denied requests. | [#380](https://github.com/sgwalton87/playbook-platform/pull/380) · Independent review pending · applicable checks passed · draft |
 | 🟢 Live | [Correct network helper counts and task permissions](https://app.playbookseriesinc.org/network-intelligence) | ARCH-03 · Partial requirement. Confirm real account counts and scope changes across devices. | [#378](https://github.com/sgwalton87/playbook-platform/pull/378) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |
 | 🟢 Live | [Align Transcript with Playbook dashboards](https://app.playbookseriesinc.org/transcript) | CSR-04 · Partial requirement. Verify all academic consumers with incomplete transcripts. | [#379](https://github.com/sgwalton87/playbook-platform/pull/379) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |
 | 🟢 Live | [Limit learner forms to eligible accounts](https://app.playbookseriesinc.org/record) | ARCH-10 · Partial requirement. Verify an eligible learner and a partner after deployment. | [#377](https://github.com/sgwalton87/playbook-platform/pull/377) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |

@@ -1,8 +1,10 @@
 // Read-only report. Never submits a review or changes a PR.
+import {readFileSync} from "node:fs";
 import {execFileSync} from "node:child_process";
 import {pathToFileURL} from "node:url";
 import {missions} from "./missions.mjs";
 const repo="sgwalton87/playbook-platform";
+const launch=JSON.parse(readFileSync(new URL("./launch-reviews.json",import.meta.url),"utf8"));
 const specs=new Map([
   ["edit-res-06",["components/opportunity-toolkit/OpportunityToolkitDashboard.tsx","The résumé editor should prompt for a number check only when an included section contains digits. Keep the exported text unchanged. This reminder cannot verify a claim."]],
   ["career-aspiration",["app/journey/page.tsx",missions.get("aspiration").scope]],
@@ -26,11 +28,15 @@ export function reviewState(pr){
 export function summarize(pr){
   const {approved,known,green,id,spec}=reviewState(pr);
   const sha=pr.headRefOid.slice(0,8);
-  const canSuggest=known&&green&&!approved&&pr.reviewDecision==="REVIEW_REQUIRED"&&pr.state==="OPEN"&&pr.mergeable==="MERGEABLE";
-  const lines=["### [#"+pr.number+" · "+(spec?id:"Review scope manually")+"](https://github.com/"+repo+"/pull/"+pr.number+"/files)",
+  const candidate=launch[id];
+  const verified=candidate && pr.number===candidate.number && pr.headRefName==="agent/pbos-queue-"+id &&
+    pr.baseRefName==="main" && pr.isCrossRepository===false && pr.headRefOid===candidate.commit &&
+    pr.changedFiles===candidate.paths.length && JSON.stringify(pr.files.map(f=>f.path).sort())===JSON.stringify(candidate.paths);
+  const canSuggest=(known||verified)&&green&&!approved&&pr.reviewDecision==="REVIEW_REQUIRED"&&pr.state==="OPEN"&&pr.mergeable==="MERGEABLE";
+  const lines=["### [#"+pr.number+" · "+(verified?candidate.title:spec?id:"Review scope manually")+"](https://github.com/"+repo+"/pull/"+pr.number+"/files)",
     [sha,pr.isDraft?"Draft":"Ready for review",approved?"PlaybookNoReply approved this commit":"No current PlaybookNoReply approval confirmed",green?"Applicable checks passed":approved?"Check validation before merge":"Check validation before approval"].join(" · ")];
   if(pr.statusCheckRollup.some(c=>(c.name?.includes("E2E")||c.name==="Trusted localhost Scholar QA")&&c.conclusion==="SKIPPED"))lines.push("Signed-in CI checks skipped.");
-  if(canSuggest)lines.push("> I approve merging #"+pr.number+" at "+sha+". "+spec[1]+" Production deployment remains subject to existing protections.");
+  if(canSuggest)lines.push("> I approve merging #"+pr.number+" at "+sha+". "+(verified?candidate.review:spec[1])+" Production deployment remains subject to existing protections.");
   return lines.join("\n\n");
 }
 export function queuePRs(previous=[]){

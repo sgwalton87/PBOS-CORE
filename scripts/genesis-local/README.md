@@ -153,6 +153,8 @@ node scripts/genesis-local/progress.mjs "$PLAYBOOK" docs/operations/playbook-pro
 node scripts/genesis-local/review-report.mjs
 ```
 
+For multi-file PRs #380–387, `launch-reviews.json` pins the PR number, branch suffix, full head commit and sorted file paths. The report withholds suggested wording on any mismatch, pending checks or conflicting changes. After a new commit, inspect the new diff before updating the entry. Never regenerate pins from unreviewed branch heads during a report run. The reviewer must inspect the diff and use GitHub's approval action. Approval covers the named commit only and excludes deployment.
+
 The report reads GitHub and public production bundles. It never posts approvals, merges, deploys, enables timers or starts a model. The server-rendered HTML must identify a deployment, and a route-specific bundle must contain the expected implementation markers before a tracked release can be green. This establishes code delivery only. A failed probe blocks confirmation and does not by itself prove an outage. An approved or merged PR does not prove a live release. The launch list uses the original planner against the Git tree for main. A neutral eligible row means dependencies are complete, not that a worker is running.
 
 Commit the refreshed snapshot to share it through GitHub. Serve progress.html beside the interactive index.html for the preview. A snapshot is timestamped and does not update itself while idle. The preview accepts an additional full résumé commit after the Role and Network Intelligence revisions. A compatible local journey page adds the Career Paths tab.

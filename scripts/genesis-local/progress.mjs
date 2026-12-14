@@ -23,6 +23,15 @@ const releases=[
   [342,"Events with spare capacity","events",["Only show events with spare capacity","hasAvailability"]]
 ];
 const labels={
+  "private-support":"Protect private inbox and support responses",
+  "transcript-recovery":"Retry incomplete Transcript reads",
+  "summary-conflict":"Keep summary drafts after conflicting saves",
+  "issuer-expiry":"Expire open issuer confirmations",
+  "record-download":"Validate Record downloads before saving",
+  "reset-retry":"Renew recovery checks after interrupted requests",
+  "network-recovery":"Recover network suggestions on reconnect",
+  "achievement-retry":"Prevent duplicate saves after reopening a draft",
+
   "transcript-design":"Align Transcript with Playbook dashboards",
   "network-counts":"Correct network helper counts and task permissions",
   "learner-screens":"Limit learner forms to eligible accounts",

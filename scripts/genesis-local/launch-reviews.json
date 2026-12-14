@@ -1,0 +1,95 @@
+{
+  "private-support": {
+    "number": 380,
+    "title": "Protect private inbox and support responses",
+    "commit": "9055e008b7749f1962c9e4e6d28cc72453982804",
+    "paths": [
+      "app/api/pbos/application-support/route.ts",
+      "app/api/support-network/messages/route.ts",
+      "docs/ARCHITECTURE.md",
+      "lib/pbos/private-response.ts",
+      "tests/unit/messages/private-responses.test.ts"
+    ],
+    "review": "Keep inbox and support responses private and non-cacheable. Do not expose server errors or change relationship permissions."
+  },
+  "transcript-recovery": {
+    "number": 381,
+    "title": "Retry incomplete Transcript reads",
+    "commit": "c877653110c8071508353d9211e10272aeb69e3e",
+    "paths": [
+      "app/transcript/page.tsx",
+      "docs/UI_DESIGN_SYSTEM.md",
+      "tests/unit/academic/transcript-recovery.test.tsx"
+    ],
+    "review": "Hide incomplete academic totals and print controls until all sources load. Retrying must preserve upload confirmation and never submit the file again."
+  },
+  "summary-conflict": {
+    "number": 382,
+    "title": "Keep summary drafts after conflicting saves",
+    "commit": "25cabe745a6cf95ac24c6789fd6ed5a5dec07edf",
+    "paths": [
+      "components/playbook-record/SummaryReview.tsx",
+      "docs/ARCHITECTURE.md",
+      "tests/unit/application-workspace/summary-conflict.test.tsx"
+    ],
+    "review": "Keep drafts only for the same owner and Record. Require fresh review and confirmation against the latest revision. Never replay removal automatically."
+  },
+  "issuer-expiry": {
+    "number": 383,
+    "title": "Expire open issuer confirmations",
+    "commit": "f58125b94178f0d7fa3d93983076e502048bf7c6",
+    "paths": [
+      "app/record/issuer/page.tsx",
+      "docs/DATABASE.md",
+      "tests/unit/application-workspace/issuer-expiry.test.tsx"
+    ],
+    "review": "Remove expired assignments and cancel stale confirmations. Preserve other assignments and all independent server authorization checks."
+  },
+  "record-download": {
+    "number": 384,
+    "title": "Validate Record downloads before saving",
+    "commit": "c5dc7f838a313a65d95405aefb85c45cb8d4af96",
+    "paths": [
+      "app/api/record/export/route.ts",
+      "app/record/page.tsx",
+      "components/playbook-record/RecordDownload.tsx",
+      "docs/ARCHITECTURE.md",
+      "tests/unit/application-workspace/portable-record.test.ts",
+      "tests/unit/application-workspace/record-download.test.tsx"
+    ],
+    "review": "Reject incomplete exports and account changes. Keep the backup download private and clear it when the account or page changes."
+  },
+  "reset-retry": {
+    "number": 385,
+    "title": "Renew recovery checks after interrupted requests",
+    "commit": "418778de69d7826fbe18f1060f7be4e89caaef92",
+    "paths": [
+      "app/reset-password/page.tsx",
+      "docs/UI_DESIGN_SYSTEM.md",
+      "tests/unit/auth/recovery-retry.test.tsx"
+    ],
+    "review": "Require a fresh security check after each attempt. Preserve the entered email during retry without revealing account existence."
+  },
+  "network-recovery": {
+    "number": 386,
+    "title": "Recover network suggestions on reconnect",
+    "commit": "23925376d7cbcb2907ee5bc6145ec24ef54454f4",
+    "paths": [
+      "components/network-intelligence/NetworkIntelligenceDashboard.tsx",
+      "docs/UI_DESIGN_SYSTEM.md",
+      "tests/unit/network-intelligence/recovery.test.tsx"
+    ],
+    "review": "Clear private recommendations on interruption, recheck permissions on return and ignore late responses. Keep choices local."
+  },
+  "achievement-retry": {
+    "number": 387,
+    "title": "Prevent duplicate saves after reopening a draft",
+    "commit": "31f268aa21c5a87aefffa3bd65ee4803970a4d82",
+    "paths": [
+      "components/playbook-record/CreateAchievementForm.tsx",
+      "docs/ARCHITECTURE.md",
+      "tests/unit/application-workspace/interrupted-review.test.tsx"
+    ],
+    "review": "Reuse the original request ID for an unchanged interrupted draft. Require fresh confirmation for changes and clear retry data on account change."
+  }
+}

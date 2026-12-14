@@ -1,3 +1,4 @@
+import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {summarize} from "./review-report.mjs";
@@ -20,4 +21,17 @@ test("match the latest approval against the full review commit",()=>{
   assert.doesNotMatch(pending,/before approval/);
   assert.match(summarize(item),/approved this commit/);
   assert.doesNotMatch(summarize({...item,headRefOid:"b".repeat(40)}),/approved this commit/);
+});
+
+test("launch review comments require a matching PR, head, file set and passing checks",()=>{
+  const batch=JSON.parse(readFileSync(new URL("./launch-reviews.json",import.meta.url),"utf8"));
+  for(const [id,item] of Object.entries(batch)){
+    const row={...pr,number:item.number,headRefName:"agent/pbos-queue-"+id,headRefOid:item.commit,
+      changedFiles:item.paths.length,files:item.paths.map(path=>({path})).reverse()};
+    assert.ok(summarize(row).includes(item.review));
+    for(const patch of [{number:1},{headRefOid:sha},{baseRefName:"dev"},{files:row.files.slice(1)},
+      {changedFiles:0},{isCrossRepository:true},{statusCheckRollup:[]},{mergeable:"UNKNOWN"},{reviewDecision:"CHANGES_REQUESTED"}]){
+      assert.doesNotMatch(summarize({...row,...patch}),/I approve/);
+    }
+  }
 });

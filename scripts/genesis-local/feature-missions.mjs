@@ -1,5 +1,14 @@
 // Evidence links only. Never write a mission status from a production bundle match.
 const links=[
+  ["ARCH-10", ["Protect private inbox and support responses"], "Check cache headers and error messages for authorized and denied requests."],
+  ["CSR-04", ["Retry incomplete Transcript reads"], "Interrupt each academic source and verify recovery without resubmission."],
+  ["ARCH-05", ["Keep summary drafts after conflicting saves"], "Exercise competing signed-in edits and owner changes."],
+  ["ARCH-09", ["Expire open issuer confirmations"], "Verify expiry in an assigned issuer session."],
+  ["CSR-06", ["Validate Record downloads before saving"], "Check owner-only exports and manual saving on a phone."],
+  ["PHASE-01", ["Renew recovery checks after interrupted requests"], "Verify production mail delivery and interrupted recovery."],
+  ["ARCH-03", ["Recover network suggestions on reconnect"], "Verify reconnection and revoked access on two devices."],
+  ["CSR-05", ["Prevent duplicate saves after reopening a draft"], "Check interrupted saves and receipts on a designated test account."],
+
   ["ARCH-10",["Limit learner forms to eligible accounts"],"Verify an eligible learner and a partner after deployment."],
   ["ARCH-02",["Honor withdrawn support access"],"Confirm denied reads and requests after withdrawal for both parties."],
   ["CSR-04",["Exclude unearned course credit"],"Compare the same course history across academic, Record and portfolio views."],

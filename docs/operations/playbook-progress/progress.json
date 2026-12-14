@@ -1,7 +1,95 @@
 {
-  "at": "2026-12-14T20:20:24.067Z",
+  "at": "2026-12-14T22:45:29.691Z",
   "main": "885c4348bb071aea924d9bfcb96ca526a3b44d29",
   "features": [
+    {
+      "number": 387,
+      "name": "Prevent duplicate saves after reopening a draft",
+      "status": "In progress",
+      "reason": "Independent review pending · applicable checks passed · draft",
+      "commit": "31f268aa21c5a87aefffa3bd65ee4803970a4d82",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/387/files",
+      "missionId": "048-requirement-csr-05",
+      "contribution": "CSR-05 · Partial requirement",
+      "remaining": "Check interrupted saves and receipts on a designated test account."
+    },
+    {
+      "number": 386,
+      "name": "Recover network suggestions on reconnect",
+      "status": "In progress",
+      "reason": "Independent review pending · applicable checks passed · draft",
+      "commit": "23925376d7cbcb2907ee5bc6145ec24ef54454f4",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/386/files",
+      "missionId": "048-requirement-arch-03",
+      "contribution": "ARCH-03 · Partial requirement",
+      "remaining": "Verify reconnection and revoked access on two devices."
+    },
+    {
+      "number": 385,
+      "name": "Renew recovery checks after interrupted requests",
+      "status": "In progress",
+      "reason": "Independent review pending · applicable checks passed · draft",
+      "commit": "418778de69d7826fbe18f1060f7be4e89caaef92",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/385/files",
+      "missionId": "048-phase-01",
+      "contribution": "PHASE-01 · Suggested area",
+      "remaining": "Verify production mail delivery and interrupted recovery."
+    },
+    {
+      "number": 384,
+      "name": "Validate Record downloads before saving",
+      "status": "In progress",
+      "reason": "Independent review pending · applicable checks passed · draft",
+      "commit": "c5dc7f838a313a65d95405aefb85c45cb8d4af96",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/384/files",
+      "missionId": "048-requirement-csr-06",
+      "contribution": "CSR-06 · Partial requirement",
+      "remaining": "Check owner-only exports and manual saving on a phone."
+    },
+    {
+      "number": 383,
+      "name": "Expire open issuer confirmations",
+      "status": "In progress",
+      "reason": "Independent review pending · applicable checks passed · draft",
+      "commit": "f58125b94178f0d7fa3d93983076e502048bf7c6",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/383/files",
+      "missionId": "048-requirement-arch-09",
+      "contribution": "ARCH-09 · Partial requirement",
+      "remaining": "Verify expiry in an assigned issuer session."
+    },
+    {
+      "number": 382,
+      "name": "Keep summary drafts after conflicting saves",
+      "status": "In progress",
+      "reason": "Independent review pending · applicable checks passed · draft",
+      "commit": "25cabe745a6cf95ac24c6789fd6ed5a5dec07edf",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/382/files",
+      "missionId": "048-requirement-arch-05",
+      "contribution": "ARCH-05 · Partial requirement",
+      "remaining": "Exercise competing signed-in edits and owner changes."
+    },
+    {
+      "number": 381,
+      "name": "Retry incomplete Transcript reads",
+      "status": "In progress",
+      "reason": "Independent review pending · applicable checks passed · draft",
+      "commit": "c877653110c8071508353d9211e10272aeb69e3e",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/381/files",
+      "missionId": "048-requirement-csr-04",
+      "contribution": "CSR-04 · Partial requirement",
+      "remaining": "Interrupt each academic source and verify recovery without resubmission."
+    },
+    {
+      "number": 380,
+      "name": "Protect private inbox and support responses",
+      "status": "In progress",
+      "reason": "Independent review pending · applicable checks passed · draft",
+      "commit": "9055e008b7749f1962c9e4e6d28cc72453982804",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/380/files",
+      "missionId": "048-requirement-arch-10",
+      "contribution": "ARCH-10 · Partial requirement",
+      "remaining": "Check cache headers and error messages for authorized and denied requests."
+    },
     {
       "number": 378,
       "name": "Correct network helper counts and task permissions",
@@ -2342,15 +2430,17 @@
       "name": "1 · Sign-in and recovery",
       "id": "PHASE-01",
       "status": "Blocked",
-      "reason": "#359 #363 #374 · Expired links, private sessions and access by shared link",
+      "reason": "#377 #359 #363 #374 · Expired links, private sessions and access by shared link",
       "proof": "Both Brand Partner and Scholar Athlete sessions survived reload and loaded saved profile answers. Live phone and desktop tests sent signed-out users to login on seven private pages. An expired reset showed no password form.",
       "gap": "Confirm production recovery mail and complete the identity checklist. Supabase leaked-password screening is disabled. The hosted option requires Pro. No upgrade was made.",
       "live": [
+        377,
         359,
         363,
         374
       ],
       "refs": [
+        377,
         359,
         363,
         374
@@ -2360,10 +2450,13 @@
       "name": "2 · Permissions",
       "id": "ARCH-10",
       "status": "In progress",
-      "reason": "#360 #365 #367 #370 #372 #373 · Owner, learner and issuer permissions",
-      "proof": "Isolated tests covered 15 roles for selected Record operations. Live private APIs denied signed-out requests. A partner could see learner controls but no saved learner records were observed.",
-      "gap": "Compare API and database permissions for the remaining resource and role combinations.",
+      "reason": "#376 #377 #378 #360 #365 #367 #370 #372 #373 · Owner, learner and issuer permissions",
+      "proof": "Isolated tests covered 15 roles for selected Record operations. Live private APIs denied signed-out requests. Before #377 a partner could see learner controls. The new role check is live.",
+      "gap": "Recheck a partner after #377. Compare API and database permissions for the remaining resource and role combinations.",
       "live": [
+        376,
+        377,
+        378,
         360,
         365,
         367,
@@ -2372,6 +2465,9 @@
         373
       ],
       "refs": [
+        376,
+        377,
+        378,
         360,
         365,
         367,
@@ -2384,16 +2480,20 @@
       "name": "3 · Sharing",
       "id": "ARCH-02",
       "status": "In progress",
-      "reason": "#361 #366 #368 #370 · Limit shared fields and recheck access",
+      "reason": "#376 #378 #361 #366 #368 #370 · Limit shared fields and recheck access",
       "proof": "The live network page required a learner account when opened by a partner. Isolated tests checked scope changes.",
       "gap": "Demonstrate that removing a relationship cuts off access on the next request through each connected engine.",
       "live": [
+        376,
+        378,
         361,
         366,
         368,
         370
       ],
       "refs": [
+        376,
+        378,
         361,
         366,
         368,
@@ -2404,15 +2504,21 @@
       "name": "4 · Academic record",
       "id": "CSR-04",
       "status": "In progress",
-      "reason": "#361 #366 #371 · Preserve source IDs and missing grades or credits",
+      "reason": "#375 #377 #379 #361 #366 #371 · Preserve source IDs and missing grades or credits",
       "proof": "Local cases distinguished missing values from zero. The production transcript includes the reported-subject count. A Scholar Athlete could open Transcript and see the upload control.",
       "gap": "Check empty, partial and full records across all consumers for consistent versions, source IDs and missing values.",
       "live": [
+        375,
+        377,
+        379,
         361,
         366,
         371
       ],
       "refs": [
+        375,
+        377,
+        379,
         361,
         366,
         371
@@ -2422,15 +2528,17 @@
       "name": "5 · Recommendations",
       "id": "ARCH-03",
       "status": "In progress",
-      "reason": "#364 #369 #370 · Edit, defer or dismiss suggestions based on authorized counts",
-      "proof": "Phone and desktop fixtures confirmed no record writes when choosing suggestions. The live Scholar Athlete page failed on load and refresh. Four helper count requests returned HTTP 400.",
-      "gap": "Release #378 with #376 and confirm live counts load after refresh. Verify recommendation choices with authorized accounts across devices and confirm records and badges stay unchanged.",
+      "reason": "#378 #364 #369 #370 · Edit, defer or dismiss suggestions based on authorized counts",
+      "proof": "Phone and desktop fixtures confirmed no record writes when choosing suggestions. The original page failed four helper reads. The corrected filter is deployed.",
+      "gap": "Confirm live counts after refresh. Verify recommendation choices with authorized accounts across devices and confirm records and badges stay unchanged.",
       "live": [
+        378,
         364,
         369,
         370
       ],
       "refs": [
+        378,
         364,
         369,
         370

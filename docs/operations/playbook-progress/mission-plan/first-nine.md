@@ -20,6 +20,21 @@ A change is a specific improvement, such as rejecting a duplicate save. A missio
 
 [All tracked changes](../README.md) · [Acceptance criteria](README.md) · [Earlier Record tests](record-evidence.md)
 
+## Awaiting review · #380–387
+
+These eight drafts contribute no live or completion credit. A local integration branch combined all eight without conflicts. The production build and 346 selected tests passed. Lint reported six warnings and no errors. Chromium saved matching automatic and manual Record downloads at 390 and 1280 pixels with synthetic data. Signed-in production checks remain open.
+
+| Change | Missions | Remaining verification |
+|---|---|---|
+| [#380](https://github.com/sgwalton87/playbook-platform/pull/380/files) · Protect private inbox and support responses | 2, 3 | Check cache headers and error messages for authorized and denied requests. |
+| [#381](https://github.com/sgwalton87/playbook-platform/pull/381/files) · Retry incomplete Transcript reads | 4 | Interrupt each academic source and verify recovery without resubmission. |
+| [#382](https://github.com/sgwalton87/playbook-platform/pull/382/files) · Keep summary drafts after conflicting saves | 6, 7 | Exercise competing signed-in edits and owner changes. |
+| [#383](https://github.com/sgwalton87/playbook-platform/pull/383/files) · Expire open issuer confirmations | 8 | Verify expiry in an assigned issuer session. |
+| [#384](https://github.com/sgwalton87/playbook-platform/pull/384/files) · Validate Record downloads before saving | 2, 9 | Check owner-only exports and manual saving on a phone. |
+| [#385](https://github.com/sgwalton87/playbook-platform/pull/385/files) · Renew recovery checks after interrupted requests | 1 | Verify production mail delivery and interrupted recovery. |
+| [#386](https://github.com/sgwalton87/playbook-platform/pull/386/files) · Recover network suggestions on reconnect | 3, 5 | Verify reconnection and revoked access on two devices. |
+| [#387](https://github.com/sgwalton87/playbook-platform/pull/387/files) · Prevent duplicate saves after reopening a draft | 7 | Check interrupted saves and receipts on a designated test account. |
+
 ## Earlier signed-in observations · Before #375–379
 
 The Brand Partner dashboard survived a full reload. My Profile loaded saved answers. The network page explained that a learner account was required. The issuer page showed no current assignments. No test records were created, edited or downloaded. No organization or personal identifiers are included in this report.
