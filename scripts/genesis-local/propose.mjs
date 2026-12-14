@@ -16,7 +16,7 @@ const modelSha=digest.digest("hex");
 if(modelSha!=="509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c") throw Error("Unknown weights");
 const llama=await getLlama({gpu:false,build:"never"});
 const model=await llama.loadModel({modelPath:resolve(weights),gpuLayers:0});
-const context=await model.createContext({contextSize:8192,threads:4});
+const context=await model.createContext({contextSize:retry==="collection"?2048:8192,threads:retry==="collection"?1:4});
 const sequence=context.getSequence();
 const text={type:"string"};
 async function ask(stage,prompt,properties,maxTokens,seed) {
@@ -34,6 +34,7 @@ async function ask(stage,prompt,properties,maxTokens,seed) {
   return result;
 }
 async function propose(){
+  if(retry==="collection") return (await import("./collections.mjs")).propose(ask,inbox);
   if(retry==="autonomous"||retry==="backlog") return (await import("./autonomous.mjs")).run({ask,root,inbox,save,read,dynamic:retry==="backlog"});
   const redirect=retry==="retarget";
   const prior=redirect ? read("first-selection.json").result : null;
