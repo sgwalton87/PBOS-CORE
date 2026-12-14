@@ -1,23 +1,12 @@
 {
-  "at": "2026-12-14T19:55:16.824Z",
-  "main": "33adadad529138a69ec7b349cef4eaab33818a55",
+  "at": "2026-12-14T20:12:21.410Z",
+  "main": "bd51be82f0018cf02e1eec22a5c557da2d88f0cc",
   "features": [
-    {
-      "number": 379,
-      "name": "Align Transcript with Playbook dashboards",
-      "status": "In progress",
-      "reason": "Independent review pending · checks incomplete · draft",
-      "commit": "f67274f4a23ead8784bc5e0767d9223f1898f010",
-      "url": "https://github.com/sgwalton87/playbook-platform/pull/379/files",
-      "missionId": "048-requirement-csr-04",
-      "contribution": "CSR-04 · Partial requirement",
-      "remaining": "Verify all academic consumers with incomplete transcripts."
-    },
     {
       "number": 378,
       "name": "Correct network helper counts and task permissions",
       "status": "In progress",
-      "reason": "PlaybookNoReply approved · checks incomplete · draft",
+      "reason": "PlaybookNoReply approved · checks incomplete · open",
       "commit": "c10b3d302a3ab35715cb3b22272ed7955226f3f3",
       "url": "https://github.com/sgwalton87/playbook-platform/pull/378/files",
       "missionId": "048-requirement-arch-03",
@@ -25,10 +14,21 @@
       "remaining": "Confirm real account counts and scope changes across devices."
     },
     {
+      "number": 379,
+      "name": "Align Transcript with Playbook dashboards",
+      "status": "In progress",
+      "reason": "Merged. Production verification pending.",
+      "commit": "f67274f4a23ead8784bc5e0767d9223f1898f010",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/379/files",
+      "missionId": "048-requirement-csr-04",
+      "contribution": "CSR-04 · Partial requirement",
+      "remaining": "Verify all academic consumers with incomplete transcripts."
+    },
+    {
       "number": 377,
       "name": "Limit learner forms to eligible accounts",
       "status": "In progress",
-      "reason": "PlaybookNoReply approved · checks incomplete · draft",
+      "reason": "Merged. Production verification pending.",
       "commit": "d6f88ecddaef3f729dc60608bfb0fbdf8020952f",
       "url": "https://github.com/sgwalton87/playbook-platform/pull/377/files",
       "missionId": "048-requirement-arch-10",
@@ -39,7 +39,7 @@
       "number": 376,
       "name": "Honor withdrawn support access",
       "status": "In progress",
-      "reason": "PlaybookNoReply approved · applicable checks passed · draft",
+      "reason": "Merged. Production verification pending.",
       "commit": "6c3ad2d4a3200eea6e9e1d52b62c6e5269c545bf",
       "url": "https://github.com/sgwalton87/playbook-platform/pull/376/files",
       "missionId": "048-requirement-arch-02",
@@ -50,7 +50,7 @@
       "number": 375,
       "name": "Exclude unearned course credit",
       "status": "In progress",
-      "reason": "PlaybookNoReply approved · applicable checks passed · draft",
+      "reason": "Merged. Production verification pending.",
       "commit": "2e70afa9b0e111e3e79af489257f9197391360cb",
       "url": "https://github.com/sgwalton87/playbook-platform/pull/375/files",
       "missionId": "048-requirement-csr-04",

@@ -1,6 +1,6 @@
 # Playbook mission coverage
 
-2026-12-14T19:55:16.824Z · [Detailed evidence for missions 1–9](mission-plan/first-nine.md) · [Release tracker](README.md)
+2026-12-14T20:12:21.410Z · [Detailed evidence for missions 1–9](mission-plan/first-nine.md) · [Release tracker](README.md)
 
 **19 live changes for missions 1–9 · 10 for the rest of the plan · 9 elsewhere**
 

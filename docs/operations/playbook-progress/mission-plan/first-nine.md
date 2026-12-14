@@ -28,7 +28,11 @@ Two screen checks failed. My Record displayed learner controls alongside a misle
 
 The Scholar Athlete session loaded an existing achievement twice, with a visit to another screen in between. No edits, uploads, exports or share links were attempted. Network Intelligence displayed “We couldn’t load your network” again after Refresh network. Aggregate production logs showed four failed helper reads. The installed client produced a PostgreSQL array literal for a JSONB field. A read-only check with constants rejected that literal and confirmed the JSON filter excludes messaging-only access. This failure prevents verifying live recommendation choices.
 
-## In review · Excluded from live totals
+## Release preparation · Excluded from live totals
+
+Merged to main on December 14 — [#375](https://github.com/sgwalton87/playbook-platform/commit/461fc1d8e46e0e97230811ad8ed77fc2957ee7e4), [#376](https://github.com/sgwalton87/playbook-platform/commit/41432538a6b6f177859ad32e73c9737c9b0f6f88), [#377](https://github.com/sgwalton87/playbook-platform/commit/632c3d64fbc0a9bdc61539f8059d8d44703aad16) and [#379](https://github.com/sgwalton87/playbook-platform/commit/bd51be82f0018cf02e1eec22a5c557da2d88f0cc). [#378 received renewed approval](https://github.com/sgwalton87/playbook-platform/pull/378#pullrequestreview-6338690950) against main. Its merge remains outstanding.
+
+The [15-file candidate manifest](release-375-379.sha256) covers 14 application files and one SQL migration relative to 3f376775. All 15 matched the four merged changes plus the reviewed #378 patch. The local build generated 226 pages and 204 tests passed using installed dependencies and the updated tests. The isolated role rerun passed mobile and tablet. The separate localhost Scholar CI step was skipped. Recheck the manifest against merged main before release. No production changes are recorded here.
 
 - [#379 · Mission 4](https://github.com/sgwalton87/playbook-platform/pull/379/files) · f67274f4. Shared dashboard design and stacked subject details. The build and 139 tests passed. Four sample screen widths checked. Verify the live signed-in layout, print and export after release.
 - [#378 · Missions 2, 3 and 5](https://github.com/sgwalton87/playbook-platform/pull/378/files) · c10b3d30. Depends on #376. The client serialization test failed before correction. All 66 targeted tests passed afterwards. Release together and verify learner counts and authorized support requests.
