@@ -39,7 +39,10 @@ export function implementChoice(t,src,r){
   assert.equal(src.split(t.anchor).length,2);
   const indent=src.slice(0,src.indexOf(t.anchor)).split("\n").at(-1).match(/^ */)[0];
   const hook=src.includes('import { useState } from "react";')?src:src.replace('"use client";','"use client";\n\nimport { useState } from "react";');
-  return hook.replace(t.anchor,t.anchor+"\n"+indent+"<RecommendationChoice "+(t.name==="role-intelligence"?"key={role} ":"")+"title={"+t.label+"} />")+ `
+  const placement=t.name==="role-intelligence"
+    ? "<div style={{ minWidth: 0, flex: 1 }}>\n"+indent+"  "+t.anchor+"\n"+indent+"  <RecommendationChoice key={role} title={item} />\n"+indent+"</div>"
+    : t.anchor+"\n"+indent+"<RecommendationChoice title={"+t.label+"} />";
+  return hook.replace(t.anchor,placement)+ `
 function RecommendationChoice({ title }: { title: string }) {
   const [choice, setChoice] = useState<string | null>(null);
   return (

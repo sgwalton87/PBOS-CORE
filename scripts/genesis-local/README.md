@@ -110,3 +110,26 @@ Run node --test scripts/genesis-local/availability.test.mjs scripts/genesis-loca
 The ARCH-08 adapter reads the traceability matrix and checks three known recommendation lists. The model supplies the transition and button labels. Only the reversible selection expression and allowlisted verbs pass reconstruction. The browser exercises the actual components at two widths, including undo and a role switch. Network Intelligence uses demonstration data. This partial implementation never edits, shares or persists decisions and cannot close ARCH-08 by itself.
 
 The scheduled planner needs actions read permission to inspect the same workflow's recent build jobs. A serialized recovery check skips another batch within 60 minutes of a scheduled build. A missing tick, failed plan or empty plan permits a fresh inventory. Incomplete run history fails closed. No compatible work is reported as idle. Setup branch validation and manual runs cannot create drafts. GitHub must still deliver events and permit draft creation.
+
+### On-demand Playbook builds and interactive review
+
+PBOS Engineering · December 14, 2026
+
+Use the [one-shot runner](run-once.mjs) from a trusted, dedicated, clean checkout of Playbook main with dependencies already installed. Use an absolute path to the pinned model and a new output directory outside Playbook. The runner uses the original planner, CPU model, change validators, browser checks and fingerprint packaging. It leaves the checkout changed for inspection. Use a fresh checkout for another run. No scheduler is required.
+
+```sh
+node scripts/genesis-local/run-once.mjs "$PLAYBOOK" "$WEIGHTS" "$OUTPUT"
+```
+
+The default builds the first two compatible unclaimed tasks at most. With no compatible work the receipt says idle. The command does not provision infrastructure or call paid inference. The local build environment contains no GitHub token. Configure Git author and privacy settings before publication. Only append `--open-drafts` when the operator has authorized draft creation. That mode uses the existing GitHub CLI login for separate branches based on the same main revision, rechecks eligibility and refuses branch reuse. The batch runs lint, tests and build together. CI checks each draft independently. These are operator-started runs. Scheduled job permissions and event checks remain unchanged.
+
+Inspect receipt.json, lint.log, test.log, build.log and each task directory. If a write fails after a branch push, reconcile the recorded commit and any existing PR before attempting another run. Nothing here merges or deploys.
+
+The [interactive reviewer](preview.mjs) bundles ten specific Playbook views. This edition expects the two ARCH-08 controls in the checkout plus the exact Git revisions for the Albums and Recruiting drafts available locally. The last six views correspond to the [December 14 release](../../docs/operations/genesis-proposals/six-live). Reconcile release labels and sample records before reusing this edition with a different release. Build only from inspected source. The output is a self-contained HTML file with sample records. Authentication, navigation, external requests and persistence are intentionally unavailable. Use a dedicated empty preview directory.
+
+```sh
+node scripts/genesis-local/preview.mjs "$PLAYBOOK" "$PREVIEW" "$ALBUMS_SHA" "$RECRUITING_SHA"
+node scripts/genesis-local/preview-check.mjs "$PLAYBOOK" http://127.0.0.1:3000/
+```
+
+Serve the preview directory on the chosen private port before running the second command. It checks the download and exercises the controls at phone and desktop widths. Keep the preview separate from signed-in production acceptance.
