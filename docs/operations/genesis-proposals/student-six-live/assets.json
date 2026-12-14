@@ -1,0 +1,78 @@
+[
+  {
+    "page": "https://app.playbookseriesinc.org/albums",
+    "commit": "7bcf9ff129e313300e47c5514947ef05decae036",
+    "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/albums/page-00cb5b3f4deb22d3.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+    "sha256": "9885fc5c09b5728656b971d132e8056a678a2037c621da80bd735726d73bbfbf",
+    "matches": [
+      "Search Albums",
+      "Search by title, category, or description"
+    ],
+    "checked": "2026-12-14T06:48:29.786157+00:00"
+  },
+  {
+    "page": "https://app.playbookseriesinc.org/recruiting",
+    "commit": "7bcf9ff129e313300e47c5514947ef05decae036",
+    "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/recruiting/page-2f8eb7065b0856dd.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+    "sha256": "3c8a7a2746f9e1aa880ae688ab069e46cdf4f67b6d5e3bd29d4e4593e4bacb03",
+    "matches": [
+      "Search Targets",
+      "School, Program, Division, Coach"
+    ],
+    "checked": "2026-12-14T06:48:30.476640+00:00"
+  },
+  {
+    "page": "https://app.playbookseriesinc.org/network-intelligence",
+    "commit": "7bcf9ff129e313300e47c5514947ef05decae036",
+    "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/network-intelligence/page-97655e9c675a1369.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+    "sha256": "120c8034bebec8a073c6fbde00e9b6e8ec84d23df30bea951f6f322522608760",
+    "matches": [
+      "Choice for ",
+      "Press again to undo.",
+      "Demo data."
+    ],
+    "checked": "2026-12-14T06:48:30.852425+00:00"
+  },
+  {
+    "page": "https://app.playbookseriesinc.org/role-intelligence",
+    "commit": "7bcf9ff129e313300e47c5514947ef05decae036",
+    "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/role-intelligence/page-8ca5cdf5e3d6b6cc.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+    "sha256": "21464546ef7bfe37b6e3e2d9e9d5c0419356ac7b588da3f6beebfdfcc26c0ee7",
+    "matches": [
+      "Choice for ",
+      "Press again to undo."
+    ],
+    "checked": "2026-12-14T06:48:31.241011+00:00"
+  },
+  {
+    "page": "https://app.playbookseriesinc.org/opportunity-toolkit",
+    "commit": "7bcf9ff129e313300e47c5514947ef05decae036",
+    "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/opportunity-toolkit/page-557ccbea8c08ff49.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+    "sha256": "b422915c93fc5add1a5afbfcccca82763ca65468882ca858a7f94f02f5fc5834",
+    "matches": [
+      "Download text draft",
+      "resume-draft.txt"
+    ],
+    "checked": "2026-12-14T06:48:31.525033+00:00"
+  },
+  {
+    "page": "https://app.playbookseriesinc.org/journey",
+    "commit": "7bcf9ff129e313300e47c5514947ef05decae036",
+    "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+    "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/journey/page-0e6af326ee2bd925.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+    "sha256": "d82959b60c78c7cea512a0af97ccb6e56a3023016fc87b21cf74cd52b3146f28",
+    "matches": [
+      "Compare career paths",
+      "career-goal.txt",
+      "Add to my goals",
+      "career-options",
+      "Copy goal text"
+    ],
+    "checked": "2026-12-14T06:48:31.908248+00:00"
+  }
+]

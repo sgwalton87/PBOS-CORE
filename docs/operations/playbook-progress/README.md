@@ -1,23 +1,23 @@
 # Playbook progress
 
-2026-12-14T06:40:28.376Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/502c9195be12c02622ae11172eb6db1a01836916)
+2026-12-14T06:48:40.373Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/3484a0cc80a45ee0bcde7c671d731e6939f3aaff)
 
 [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
 ## Tracked feature changes
 
-🟡 6 In progress · 🟢 10 Live
+🟢 16 Live
 
 Green means code was found on the production domain. Signed-in behavior remains unverified. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.
 
 | Status | Feature | Evidence |
 |---|---|---|
-| 🟡 In progress | [Career comparison and goal history](https://github.com/sgwalton87/playbook-platform/pull/352/files) | [#352](https://github.com/sgwalton87/playbook-platform/pull/352) · Independent review pending · checks incomplete · draft |
-| 🟡 In progress | [Résumé editor and text download](https://github.com/sgwalton87/playbook-platform/pull/351/files) | [#351](https://github.com/sgwalton87/playbook-platform/pull/351) · PlaybookNoReply approved · applicable checks passed · draft |
-| 🟡 In progress | [Role recommendation choices](https://github.com/sgwalton87/playbook-platform/pull/350/files) | [#350](https://github.com/sgwalton87/playbook-platform/pull/350) · PlaybookNoReply approved · applicable checks passed · draft |
-| 🟡 In progress | [Network recommendation choices](https://github.com/sgwalton87/playbook-platform/pull/349/files) | [#349](https://github.com/sgwalton87/playbook-platform/pull/349) · PlaybookNoReply approved · applicable checks passed · draft |
-| 🟡 In progress | [Recruiting target search](https://github.com/sgwalton87/playbook-platform/pull/347/files) | [#347](https://github.com/sgwalton87/playbook-platform/pull/347) · PlaybookNoReply approved · applicable checks passed · draft |
-| 🟡 In progress | [Photo album search](https://github.com/sgwalton87/playbook-platform/pull/346/files) | [#346](https://github.com/sgwalton87/playbook-platform/pull/346) · PlaybookNoReply approved · applicable checks passed · draft |
+| 🟢 Live | [Career comparison and goal history](https://app.playbookseriesinc.org/journey) | [#352](https://github.com/sgwalton87/playbook-platform/pull/352) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Résumé editor and text download](https://app.playbookseriesinc.org/opportunity-toolkit) | [#351](https://github.com/sgwalton87/playbook-platform/pull/351) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Role recommendation choices](https://app.playbookseriesinc.org/role-intelligence) | [#350](https://github.com/sgwalton87/playbook-platform/pull/350) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Network recommendation choices](https://app.playbookseriesinc.org/network-intelligence) | [#349](https://github.com/sgwalton87/playbook-platform/pull/349) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Recruiting target search](https://app.playbookseriesinc.org/recruiting) | [#347](https://github.com/sgwalton87/playbook-platform/pull/347) · Production bundle verified. Signed-in behavior unverified. |
+| 🟢 Live | [Photo album search](https://app.playbookseriesinc.org/albums) | [#346](https://github.com/sgwalton87/playbook-platform/pull/346) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Recommendation acceptance and undo](https://app.playbookseriesinc.org/intelligence-platform) | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Scenario Lab estimate explanation](https://app.playbookseriesinc.org/intelligence-platform) | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Scholarship safety checklist](https://app.playbookseriesinc.org/scholarships) | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |

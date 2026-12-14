@@ -1,0 +1,6 @@
+albums 200 /login The Playbook
+recruiting 200 /login The Playbook
+network-intelligence 200 /login The Playbook
+role-intelligence 200 /login The Playbook
+opportunity-toolkit 200 /login The Playbook
+journey 200 /login The Playbook

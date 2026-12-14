@@ -1,0 +1,116 @@
+[
+  {
+    "headRefOid": "ceb3fbecf7fb45162b8e34f1c368fdbe05396abe",
+    "mergeCommit": {
+      "oid": "af00e812f18c36d3036be943a65fd33fe2fa8dd7"
+    },
+    "mergedAt": "2026-12-14T06:45:23Z",
+    "state": "MERGED",
+    "url": "https://github.com/sgwalton87/playbook-platform/pull/346",
+    "file": "app/albums/page.tsx",
+    "sha256": "39c6e9d63830fa9df1f2ae606757ec9b8b8a9988a901163781bf53bc3b15abac",
+    "approval": "PlaybookNoReply",
+    "checks": {
+      "archive": "SKIPPED",
+      "Dependency security audit": "SUCCESS",
+      "Public browser QA": "SUCCESS",
+      "Trusted Scholar + Scholar-Athlete + Family E2E": "SKIPPED",
+      "validate": "SUCCESS"
+    }
+  },
+  {
+    "headRefOid": "9fe47e177aa65b4763bcbd3952695223b53f1ce3",
+    "mergeCommit": {
+      "oid": "52d0f60b80bb4fa543ef8896a696e4765ab94013"
+    },
+    "mergedAt": "2026-12-14T06:45:29Z",
+    "state": "MERGED",
+    "url": "https://github.com/sgwalton87/playbook-platform/pull/347",
+    "file": "app/recruiting/page.tsx",
+    "sha256": "20025b1d0da3e25358a890d974a272858a7eb8007c657ddb9824b99fbe48fdde",
+    "approval": "PlaybookNoReply",
+    "checks": {
+      "archive": "SKIPPED",
+      "Dependency security audit": "SUCCESS",
+      "Public browser QA": "SUCCESS",
+      "Trusted Scholar + Scholar-Athlete + Family E2E": "SKIPPED",
+      "validate": "SUCCESS"
+    }
+  },
+  {
+    "headRefOid": "1aa7cc8386c32dc80ef4963661ee4435466071ea",
+    "mergeCommit": {
+      "oid": "bddd711b45365c4e9b7d1af974c48f063575da13"
+    },
+    "mergedAt": "2026-12-14T06:45:35Z",
+    "state": "MERGED",
+    "url": "https://github.com/sgwalton87/playbook-platform/pull/349",
+    "file": "components/network-intelligence/NetworkIntelligenceDashboard.tsx",
+    "sha256": "56c800599aa99a1e19000207337c68d2a4f9dfff26c2fed0590c0f30fcfb0340",
+    "approval": "PlaybookNoReply",
+    "checks": {
+      "archive": "SKIPPED",
+      "Dependency security audit": "SUCCESS",
+      "Public browser QA": "SUCCESS",
+      "Trusted Scholar + Scholar-Athlete + Family E2E": "SKIPPED",
+      "validate": "SUCCESS"
+    }
+  },
+  {
+    "headRefOid": "5f32db2e6dbe3a77e1aa9b064894959bfce38071",
+    "mergeCommit": {
+      "oid": "e18aa683dd0d58213eea6f1b81db0883b46edc20"
+    },
+    "mergedAt": "2026-12-14T06:45:41Z",
+    "state": "MERGED",
+    "url": "https://github.com/sgwalton87/playbook-platform/pull/350",
+    "file": "components/role-intelligence/RoleIntelligenceCenter.tsx",
+    "sha256": "34eab73f82d7e9509c07a7a206fc74e6654c457bb2ad45b7497d63fc869ab048",
+    "approval": "PlaybookNoReply",
+    "checks": {
+      "archive": "SKIPPED",
+      "Dependency security audit": "SUCCESS",
+      "Public browser QA": "SUCCESS",
+      "Trusted Scholar + Scholar-Athlete + Family E2E": "SKIPPED",
+      "validate": "SUCCESS"
+    }
+  },
+  {
+    "headRefOid": "f354e12182af7275d321dde3a18fdca5bc4ee29d",
+    "mergeCommit": {
+      "oid": "84c73a454a5186ddd38ea183a38d289a33b9c0f4"
+    },
+    "mergedAt": "2026-12-14T06:45:46Z",
+    "state": "MERGED",
+    "url": "https://github.com/sgwalton87/playbook-platform/pull/351",
+    "file": "components/opportunity-toolkit/OpportunityToolkitDashboard.tsx",
+    "sha256": "78799bef4790ba4532a5034e3fcc48db17f24df0b009052b4253c692b1bbc90b",
+    "approval": "PlaybookNoReply",
+    "checks": {
+      "archive": "SKIPPED",
+      "Dependency security audit": "SUCCESS",
+      "Public browser QA": "SUCCESS",
+      "Trusted Scholar + Scholar-Athlete + Family E2E": "SKIPPED",
+      "validate": "SUCCESS"
+    }
+  },
+  {
+    "headRefOid": "1e9aa2cbac17d19190de487356d6ea35cc40e527",
+    "mergeCommit": {
+      "oid": "3484a0cc80a45ee0bcde7c671d731e6939f3aaff"
+    },
+    "mergedAt": "2026-12-14T06:45:52Z",
+    "state": "MERGED",
+    "url": "https://github.com/sgwalton87/playbook-platform/pull/352",
+    "file": "app/journey/page.tsx",
+    "sha256": "d27d7e42390fdde6a1360e612fe3f5f892d867c41a803129efe9bf84c7da4038",
+    "approval": "PlaybookNoReply",
+    "checks": {
+      "archive": "SKIPPED",
+      "Dependency security audit": "SUCCESS",
+      "Public browser QA": "SUCCESS",
+      "Trusted Scholar + Scholar-Athlete + Family E2E": "SKIPPED",
+      "validate": "SUCCESS"
+    }
+  }
+]

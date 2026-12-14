@@ -1,54 +1,78 @@
 {
-  "at": "2026-12-14T06:40:28.376Z",
-  "main": "502c9195be12c02622ae11172eb6db1a01836916",
+  "at": "2026-12-14T06:48:40.373Z",
+  "main": "3484a0cc80a45ee0bcde7c671d731e6939f3aaff",
   "features": [
     {
       "number": 352,
       "name": "Career comparison and goal history",
-      "status": "In progress",
-      "reason": "Independent review pending · checks incomplete · draft",
-      "commit": "1e9aa2cbac17d19190de487356d6ea35cc40e527",
-      "url": "https://github.com/sgwalton87/playbook-platform/pull/352/files"
+      "route": "journey",
+      "url": "https://app.playbookseriesinc.org/journey",
+      "status": "Live",
+      "reason": "Production bundle verified. Signed-in behavior unverified.",
+      "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/journey/page-0e6af326ee2bd925.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "hash": "d82959b60c78c7cea512a0af97ccb6e56a3023016fc87b21cf74cd52b3146f28",
+      "commit": "1e9aa2cbac17d19190de487356d6ea35cc40e527"
     },
     {
       "number": 351,
       "name": "Résumé editor and text download",
-      "status": "In progress",
-      "reason": "PlaybookNoReply approved · applicable checks passed · draft",
-      "commit": "f354e12182af7275d321dde3a18fdca5bc4ee29d",
-      "url": "https://github.com/sgwalton87/playbook-platform/pull/351/files"
+      "route": "opportunity-toolkit",
+      "url": "https://app.playbookseriesinc.org/opportunity-toolkit",
+      "status": "Live",
+      "reason": "Production bundle verified. Signed-in behavior unverified.",
+      "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/opportunity-toolkit/page-557ccbea8c08ff49.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "hash": "b422915c93fc5add1a5afbfcccca82763ca65468882ca858a7f94f02f5fc5834",
+      "commit": "f354e12182af7275d321dde3a18fdca5bc4ee29d"
     },
     {
       "number": 350,
       "name": "Role recommendation choices",
-      "status": "In progress",
-      "reason": "PlaybookNoReply approved · applicable checks passed · draft",
-      "commit": "5f32db2e6dbe3a77e1aa9b064894959bfce38071",
-      "url": "https://github.com/sgwalton87/playbook-platform/pull/350/files"
+      "route": "role-intelligence",
+      "url": "https://app.playbookseriesinc.org/role-intelligence",
+      "status": "Live",
+      "reason": "Production bundle verified. Signed-in behavior unverified.",
+      "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/role-intelligence/page-8ca5cdf5e3d6b6cc.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "hash": "21464546ef7bfe37b6e3e2d9e9d5c0419356ac7b588da3f6beebfdfcc26c0ee7",
+      "commit": "5f32db2e6dbe3a77e1aa9b064894959bfce38071"
     },
     {
       "number": 349,
       "name": "Network recommendation choices",
-      "status": "In progress",
-      "reason": "PlaybookNoReply approved · applicable checks passed · draft",
-      "commit": "1aa7cc8386c32dc80ef4963661ee4435466071ea",
-      "url": "https://github.com/sgwalton87/playbook-platform/pull/349/files"
+      "route": "network-intelligence",
+      "url": "https://app.playbookseriesinc.org/network-intelligence",
+      "status": "Live",
+      "reason": "Production bundle verified. Signed-in behavior unverified.",
+      "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/network-intelligence/page-97655e9c675a1369.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "hash": "120c8034bebec8a073c6fbde00e9b6e8ec84d23df30bea951f6f322522608760",
+      "commit": "1aa7cc8386c32dc80ef4963661ee4435466071ea"
     },
     {
       "number": 347,
       "name": "Recruiting target search",
-      "status": "In progress",
-      "reason": "PlaybookNoReply approved · applicable checks passed · draft",
-      "commit": "9fe47e177aa65b4763bcbd3952695223b53f1ce3",
-      "url": "https://github.com/sgwalton87/playbook-platform/pull/347/files"
+      "route": "recruiting",
+      "url": "https://app.playbookseriesinc.org/recruiting",
+      "status": "Live",
+      "reason": "Production bundle verified. Signed-in behavior unverified.",
+      "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/recruiting/page-2f8eb7065b0856dd.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "hash": "3c8a7a2746f9e1aa880ae688ab069e46cdf4f67b6d5e3bd29d4e4593e4bacb03",
+      "commit": "9fe47e177aa65b4763bcbd3952695223b53f1ce3"
     },
     {
       "number": 346,
       "name": "Photo album search",
-      "status": "In progress",
-      "reason": "PlaybookNoReply approved · applicable checks passed · draft",
-      "commit": "ceb3fbecf7fb45162b8e34f1c368fdbe05396abe",
-      "url": "https://github.com/sgwalton87/playbook-platform/pull/346/files"
+      "route": "albums",
+      "url": "https://app.playbookseriesinc.org/albums",
+      "status": "Live",
+      "reason": "Production bundle verified. Signed-in behavior unverified.",
+      "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/albums/page-00cb5b3f4deb22d3.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "hash": "9885fc5c09b5728656b971d132e8056a678a2037c621da80bd735726d73bbfbf",
+      "commit": "ceb3fbecf7fb45162b8e34f1c368fdbe05396abe"
     },
     {
       "number": 333,
@@ -57,8 +81,8 @@
       "url": "https://app.playbookseriesinc.org/intelligence-platform",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/intelligence-platform/page-2985b33b5eb1c53d.js?dpl=dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+      "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/intelligence-platform/page-2985b33b5eb1c53d.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
       "hash": "faf858e13abd25efb9c7079104c0ace93d663e3dda7414d3937ce3cd0627e018"
     },
     {
@@ -68,8 +92,8 @@
       "url": "https://app.playbookseriesinc.org/intelligence-platform",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/intelligence-platform/page-2985b33b5eb1c53d.js?dpl=dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+      "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/intelligence-platform/page-2985b33b5eb1c53d.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
       "hash": "faf858e13abd25efb9c7079104c0ace93d663e3dda7414d3937ce3cd0627e018"
     },
     {
@@ -79,8 +103,8 @@
       "url": "https://app.playbookseriesinc.org/scholarships",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/scholarships/page-65a774350081ce13.js?dpl=dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+      "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/scholarships/page-65a774350081ce13.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
       "hash": "8a65d98426edc77c70024d0d3dfc8e6b123b521ac6f354a7dad927096c672c08"
     },
     {
@@ -90,8 +114,8 @@
       "url": "https://app.playbookseriesinc.org/mentor-connect",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/mentor-connect/page-54f1e54630803b36.js?dpl=dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+      "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/mentor-connect/page-54f1e54630803b36.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
       "hash": "8ff8d181a056e14a4e27e581137be5e7231b9f8a4a5639fe642082ad98995499"
     },
     {
@@ -101,8 +125,8 @@
       "url": "https://app.playbookseriesinc.org/badges",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/badges/page-211b3fd0a39942f0.js?dpl=dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+      "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/badges/page-211b3fd0a39942f0.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
       "hash": "4458155f05e72fb298dc7afbbd012597162f661ec19b17d73925d3d5149f29ec"
     },
     {
@@ -112,8 +136,8 @@
       "url": "https://app.playbookseriesinc.org/certificates",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/certificates/page-9a0e6ab6b51243fa.js?dpl=dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+      "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/certificates/page-9a0e6ab6b51243fa.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
       "hash": "057d0f57e303561669d359b4629bc8895d2e4c51001de1e3b5962377f68dc9b2"
     },
     {
@@ -123,8 +147,8 @@
       "url": "https://app.playbookseriesinc.org/community-events",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/community-events/page-9a38b44d134f3510.js?dpl=dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+      "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/community-events/page-9a38b44d134f3510.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
       "hash": "3f77a533d947b025330dc1781a8a6a1d67aa980c4f0bcbb3f7db739504673656"
     },
     {
@@ -134,8 +158,8 @@
       "url": "https://app.playbookseriesinc.org/store",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/store/page-dbff4ef4c1ebf072.js?dpl=dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+      "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/store/page-dbff4ef4c1ebf072.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
       "hash": "c4387fff25c3a2abc2db5918de2a5bac95d41ce2b88aea06d667d5ff500a76c0"
     },
     {
@@ -145,8 +169,8 @@
       "url": "https://app.playbookseriesinc.org/mentorship",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/mentorship/page-1bf70e61844e2459.js?dpl=dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+      "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/mentorship/page-1bf70e61844e2459.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
       "hash": "5142990743748460f6cd93a077b1c74122ff4c4c89c941f7bc49368e169b400c"
     },
     {
@@ -156,8 +180,8 @@
       "url": "https://app.playbookseriesinc.org/events",
       "status": "Live",
       "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/events/page-93f136bbb97ee645.js?dpl=dpl_547DHFq4KVJ9WRzaqSBNV8yuLRBR",
+      "deployment": "dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/events/page-93f136bbb97ee645.js?dpl=dpl_GyApwfsaX9e13wx9GJWEgbRRRKKy",
       "hash": "3d3ce1a36c6127cbbcbd0c62afe1f6246e1ccb4a1c17efddf389d734913e7f1d"
     }
   ],
