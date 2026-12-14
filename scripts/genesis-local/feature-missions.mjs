@@ -1,5 +1,7 @@
 // Evidence links only. Never write a mission status from a production bundle match.
 const links=[
+  ["ONBOARDING-COMMUNITY-PARTNER",["Community Partner document resubmission"],"Independent review and student access controls remain separate."],
+  ["CSR-06",["Saved achievement search and download"],"The download is limited to personal achievement fields. Full portability remains open."],
   ["CSR-06",["Record history privacy and authenticated verification (Codex)"],"Validate lifecycle behavior for deleted profiles. Full portability and time-based retention remain open."],
   ["ARCH-05",["Scholar Record corrections and claim history (Codex)"],"Partial work for plan rows 1–9. Verify signed-in corrections, issuer authority and data retention before release."],
   ["ARCH-08",["Recommendation acceptance and undo","Role recommendation choices","Network recommendation choices"],"Save decisions across sessions and verify editing, deferral and consent before sharing."],
@@ -22,7 +24,7 @@ export function linkFeatures(features,missions){
     if(!match)return f;
     const [code,,remaining]=match;
     const phase=code.startsWith("PHASE-");
-    const missionId="048-"+(phase?"":"requirement-")+code.toLowerCase();
+    const missionId="048-"+(phase||code.startsWith("ONBOARDING-")?"":"requirement-")+code.toLowerCase();
     if(!ids.has(missionId))return f;
     return {...f,missionId,contribution:code+(phase?" · Suggested area":" · Partial requirement"),remaining};
   });

@@ -1,7 +1,29 @@
 {
-  "at": "2026-12-14T16:25:58.112Z",
+  "at": "2026-12-14T17:07:29.431Z",
   "main": "3d386690851c4d93f50d45d233ab3e1febc4c216",
   "features": [
+    {
+      "number": 358,
+      "name": "Saved achievement search and download",
+      "status": "In progress",
+      "reason": "Independent review pending · checks incomplete · draft",
+      "commit": "b34d25056a9eb1a0cdbbd0773fc3a16a96972e37",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/358/files",
+      "missionId": "048-requirement-csr-06",
+      "contribution": "CSR-06 · Partial requirement",
+      "remaining": "The download is limited to personal achievement fields. Full portability remains open."
+    },
+    {
+      "number": 357,
+      "name": "Community Partner document resubmission",
+      "status": "In progress",
+      "reason": "PlaybookNoReply approved · applicable checks passed · draft",
+      "commit": "610db689cbecfbecf9149e87a203b5af1fe9a6a3",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/357/files",
+      "missionId": "048-onboarding-community-partner",
+      "contribution": "ONBOARDING-COMMUNITY-PARTNER · Partial requirement",
+      "remaining": "Independent review and student access controls remain separate."
+    },
     {
       "number": 356,
       "name": "Record history privacy and authenticated verification (Codex)",

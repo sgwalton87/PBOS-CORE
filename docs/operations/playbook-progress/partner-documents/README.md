@@ -19,3 +19,11 @@ The PBOS component check covered empty, invalid file, successful selection, expl
 ```sh
 CHROMIUM_PATH=/usr/bin/chromium node scripts/genesis-local/community-upload-check.mjs ../playbook-platform ./preview
 ```
+
+## Signed-in verification
+
+[Commit 610db68](https://github.com/sgwalton87/playbook-platform/commit/610db689cbecfbecf9149e87a203b5af1fe9a6a3) passed [six checks](https://github.com/sgwalton87/playbook-platform/pull/357/checks), including [database certification](https://github.com/sgwalton87/playbook-platform/actions/runs/49337491419) and [isolated profile recovery](https://github.com/sgwalton87/playbook-platform/actions/runs/49337490909). Test 15 of 34 in the Chromium role profile suite used the Community Partner role, named “other” internally. All 34 passed.
+
+The [test steps](https://github.com/sgwalton87/playbook-platform/blob/610db68/tests/acceptance/profile-recovery-roundtrip.spec.ts#L239-L270) seeded a rejected request in an isolated database, opened the profile at 390 px, confirmed submission was disabled, selected a sample PDF through the private uploader and submitted the request. After reload, the database showed identity and service scope pending. The disposable file and account were cleaned up. No real account, student access or production state was changed.
+
+The single-PR release candidate built locally from production cde6b01. All eight files matched the reviewed source. The production rollout requires the migration first. Rollback instructions are in [the release notes](https://github.com/sgwalton87/playbook-platform/blob/610db68/docs/COMMUNITY_DOCUMENT_CORRECTIONS.md).
