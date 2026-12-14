@@ -1,12 +1,12 @@
 {
-  "at": "2026-12-14T08:11:55.833Z",
-  "main": "041ade36b28729f38c1421e3e2caf2a8e949a83e",
+  "at": "2026-12-14T15:27:50.793Z",
+  "main": "576151ff610f4c5c24b80ecab4fb4534d52adbf4",
   "features": [
     {
       "number": 355,
       "name": "Scholar Record corrections and claim history (Codex)",
-      "status": "In progress",
-      "reason": "Independent review pending · applicable checks passed · draft",
+      "status": "Blocked",
+      "reason": "Merged. Conditional release approval recorded. Verifier IDs survived profile deletion in an isolated database. Retention rules and signed-in verification remain unresolved.",
       "commit": "8e8a5c180eee4fb39a31eb7639be5ad9295c69dc",
       "url": "https://github.com/sgwalton87/playbook-platform/pull/355/files",
       "missionId": "048-requirement-arch-05",
