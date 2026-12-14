@@ -1,5 +1,5 @@
 {
-  "at": "2026-12-14T06:20:41.988Z",
+  "at": "2026-12-14T06:29:34.727Z",
   "main": "502c9195be12c02622ae11172eb6db1a01836916",
   "features": [
     {
@@ -7,7 +7,7 @@
       "name": "Career comparison and goal history",
       "status": "In progress",
       "reason": "PlaybookNoReply approved · applicable checks passed · draft",
-      "commit": "5c51c2c88ac100c84b568467552607e15566a66a",
+      "commit": "5e35a390c46bc451678c985dc12c16fcec710010",
       "url": "https://github.com/sgwalton87/playbook-platform/pull/352/files"
     },
     {
