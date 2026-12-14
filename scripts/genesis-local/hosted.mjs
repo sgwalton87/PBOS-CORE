@@ -51,7 +51,7 @@ if(mode==="pack"){
   console.log("Reconstructed verified component",path,sha256);
   if(mode==="publish"){
     assert(process.env.GITHUB_REPOSITORY===repo&&process.env.GITHUB_REF==="refs/heads/main"&&process.env.GITHUB_EVENT_NAME==="schedule");
-    save("checks",{commit:head,summary:"Optional student checklist only. A read-only job passed two isolated Chromium widths, targeted unit tests, lint and production build. No authenticated integration. The wider requirement remains open.",proof:"https://github.com/"+repo+"/actions/runs/"+process.env.GITHUB_RUN_ID});
+    save("checks",{commit:head,summary:"Optional student guidance only. A read-only job passed two isolated Chromium widths, targeted unit tests, lint and production build. No authenticated integration. The wider requirement remains open.",proof:"https://github.com/"+repo+"/actions/runs/"+process.env.GITHUB_RUN_ID});
     console.log(tool("local-pr","publish","0",head));
   }
 }

@@ -1,3 +1,4 @@
+import {scenarioProfile} from "./scenarios.mjs";
 import ts from "typescript";
 import {readFileSync} from "node:fs";
 import {join} from "node:path";
@@ -36,6 +37,12 @@ export function discover(cwd,inbox,excluded=[]){
     const section=row?matrix.slice(0,matrix.indexOf(row)).split("\n## ").at(-1).split("\n")[0]:"";
     const terms=section.toLowerCase().match(/[a-z]{5,}/g)?.filter(t=>!["intelligence","journey","canonical","student","architecture","requirements","cross","cutting"].includes(t))??[];
     const title=task.title.split(": ").slice(1).join(": ");
+    const scenario=scenarioProfile(title,screens,cwd,readFileSync);
+    if(scenario){
+      profiles[task.id]=scenario;
+      audit.push({id:task.id,section,reason:"candidate",kind:"scenario",path:scenario.path});
+      continue;
+    }
     const tokens=title.toLowerCase().match(/[a-z]{5,}/g)?.filter(t=>!["existing","through","without","separate","before","after","never","status","review","include","control","explicit","shared","version","complete"].includes(t))??[];
     const candidates=screens.map(s=>{
       const file=s.path.toLowerCase();

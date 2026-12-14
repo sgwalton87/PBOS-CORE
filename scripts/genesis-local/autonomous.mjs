@@ -1,3 +1,4 @@
+import {checkScenario,scenarioPrompt,exerciseScenario} from "./scenarios.mjs";
 import {join} from "node:path";
 import {createRequire} from "node:module";
 import {readFileSync} from "node:fs";
@@ -21,22 +22,30 @@ const legacyProfiles={
 };
 export function inspect(code,profile){
   assert(!/javascript:|www\.|https?:|\b[A-Za-z0-9-]+\.(com|net|org|io)\b/i.test(code),"No external references");
-  assert(code.length<2400 && !/[{}&\\\x60]|https?:|@/i.test(code),"Use short literal JSX without expressions, entities or links");
+  const scenario=profile.kind==="scenario";
+  const literal=scenario?code.replaceAll("{scenario.title}","").replaceAll("{impact.scholarshipImpact}",""):code;
+  assert(code.length<2400 && !/[{}&\\\x60]|https?:|@/i.test(literal),"Use short literal JSX without expressions, entities or links");
   const tree=ts.createSourceFile("view.tsx",code,ts.ScriptTarget.Latest,true);
   assert(!tree.parseDiagnostics.length && tree.statements.length===1,"Provide exactly one valid JSX element");
   const node=tree.statements[0].expression;
   assert(node && ts.isJsxElement(node)&&node.openingElement.tagName.getText()==="details","Root must be details");
   function walk(n){
     if(ts.isJsxText(n)) return;
+    if(scenario && ts.isJsxExpression(n)){
+      assert(["{scenario.title}","{impact.scholarshipImpact}"].includes(n.getText()),"Invalid expression");
+      return;
+    }
     assert(ts.isJsxElement(n)||ts.isJsxSelfClosingElement(n),"Use literal elements only");
     const tag=n.openingElement??n;
     const name=tag.tagName.getText();
     assert(["details","summary","p","ul","li","label","input","strong","small","div","span","fieldset","legend","br"].includes(name),"Unexpected tag "+name);
+    if(scenario) assert(["details","summary","strong","p"].includes(name),"Use disclosure elements only");
     if(name==="input") assert(/^<input\s+type=["']checkbox["']\s*\/>$/.test(tag.getText()),"Only self-closing checkbox inputs allowed");
     else assert(!tag.attributes.properties.length,"No attributes except checkbox type");
     n.children?.forEach(walk);
   }
   walk(node);
+  if(scenario) return checkScenario(code);
   assert((code.match(/<input\s/g)??[]).length>=3,"Missing inputs. Each label MUST contain a native checkbox input element, not just text.");
   assert(/reload|refresh/i.test(code),"Mention selection reset on reload.");
   for(const term of profile.topics) assert(new RegExp(term,"i").test(code),"Missing topic "+term);
@@ -70,6 +79,12 @@ async function verify(cwd,root,profile,content,n){
       const details=page.locator("details").first(),summary=details.locator("summary");
       await summary.waitFor();
       assert((await summary.innerText()).trim().length>5,"Use a descriptive summary");
+      if(profile.kind==="scenario"){
+        await exerciseScenario(page,details,summary,root,n,width);
+        assert.deepEqual(errors,[]);
+        await page.close();
+        continue;
+      }
       const boxes=details.getByRole("checkbox",{includeHidden:true});
       assert(await boxes.count()>=3,"Include at least three checkboxes");
       assert(!await boxes.first().isVisible(),"Checklist must start collapsed");
@@ -97,7 +112,9 @@ export async function run({ask,root,inbox,save,read,dynamic=false}){
   assert(git("rev-parse","HEAD")===inbox.revision&&!git("status","--porcelain"));
   const {profiles,audit}=dynamic?discover(cwd,inbox,read("occupied.json").paths):{profiles:legacyProfiles};
   if(dynamic) save("coverage.json",audit);
-  const choices=inbox.tasks.filter(t=>profiles[t.id]&&inbox.files.includes(profiles[t.id].path));
+  const compatible=inbox.tasks.filter(t=>profiles[t.id]&&inbox.files.includes(profiles[t.id].path));
+  const contextual=compatible.filter(t=>profiles[t.id].kind==="scenario");
+  const choices=contextual.length?contextual:compatible;
   assert(choices.length>=(dynamic?1:2),"No supported unclaimed work");
   const text={type:"string"};
   const pick=await ask("decision","Choose the most useful student safety improvement to implement as a native interactive self-check. Return its id and a concise reason.\n"+choices.map(t=>t.id+" "+t.title+" "+profiles[t.id].context).join("\n"),{id:{enum:choices.map(t=>t.id)},reason:text},180,76);
@@ -110,7 +127,7 @@ export async function run({ask,root,inbox,save,read,dynamic=false}){
   const history=[];
   let feedback="";
   for(let n=0;n<3;n++){
-    const prompt=`Write an interactive checklist with three real checkbox inputs and a reload notice in JSX for ${path}. ${profile.context}
+    const prompt=profile.kind==="scenario"?scenarioPrompt(profile,feedback):`Write an interactive checklist with three real checkbox inputs and a reload notice in JSX for ${path}. ${profile.context}
 Insertion immediately before: ${anchor}
 Use a closed-by-default native details panel with a clear summary and at least three distinct actionable checkboxes. Wrap each self-closing input of type checkbox inside its own label with descriptive text. Put each label in a separate paragraph or list item. Use concise plain English for students. Mention that checks reset on reload. No JavaScript, expressions, links, styles, IDs, entities, markdown, apostrophes, claims of verification or attributes except input type. Use only details, summary, p, ul, li, label, input and strong. You must include three input tags inside label tags. Include a final paragraph about reset on reload. Return a concise feature title and the complete JSX starting with the details tag. ${feedback}`;
     const proposal=await ask("proposal-"+n,prompt,{title:text,jsx:text},800,79+n);

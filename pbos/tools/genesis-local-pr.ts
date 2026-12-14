@@ -60,18 +60,19 @@ async function main(){
         const proof=read("verified.json");
         if(proof.id!==id||proof.attempt!==Number(attempt)||proof.path!==path||
            !/^048-requirement-[a-z]{3,4}-[0-9]{2}$/.test(id)) throw Error("Wrong checklist evidence");
+        const scenario=existsSync(join(root,"target.json"))&&read("target.json").kind==="scenario";
         const code=id.replace("048-requirement-","").toUpperCase();
         const doc="docs/INTELLIGENCE/"+code+"_SELF_CHECK.md";
         if(realpathSync(join(cwd,"docs/INTELLIGENCE"))!==join(cwd,"docs/INTELLIGENCE")||
            git("ls-tree",base,"--",doc)||(mode==="prepare"&&existsSync(join(cwd,doc)))) throw Error("Unexpected documentation path");
         changes.push({path:doc,content:[
-            "# "+code+" student self-check",
+            "# "+code+(scenario?" scenario estimates":" student self-check"),
             "Playbook OS Engineering · Updated "+receipt.generatedAt.slice(0,10),
             "## Purpose",
-            existsSync(join(root,"target.json")) ? "Help students consider "+task.title.split(": ").slice(1).join(": ")+". This optional checklist does not verify information or change records." : code==="SCH-06" ? "Help students spot scholarship scam risks in Scholarship Finder before applying. Checking items does not certify a listing." :
+            scenario ? "Help students distinguish simulated scholarship estimates from confirmed awards." : existsSync(join(root,"target.json")) ? "Help students consider "+task.title.split(": ").slice(1).join(": ")+". This optional checklist does not verify information or change records." : code==="SCH-06" ? "Help students spot scholarship scam risks in Scholarship Finder before applying. Checking items does not certify a listing." :
             "Help students interpret the educational estimates in Scenario Lab. Checking items does not validate a financial aid award.",
             "## Behavior",
-            "Open the checklist with Enter and toggle individual items with Space. Collapsing the checklist keeps the current selections while the component stays mounted. Playbook does not save or submit these choices.",
+            scenario ? "Open the explanation in Scenario Lab with Enter or Space. Changing the selected scenario updates the title and estimate in the open panel. The calculation is unchanged." : "Open the checklist with Enter and toggle individual items with Space. Collapsing the checklist keeps the current selections while the component stays mounted. Playbook does not save or submit these choices.",
             "## Related documents",
             "[Requirement matrix](PLAYBOOK_TRACEABILITY_MATRIX.md) · [Implementation](../../"+path+")",""
         ].join("\n")});

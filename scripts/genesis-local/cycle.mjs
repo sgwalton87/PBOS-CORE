@@ -51,7 +51,9 @@ for(const [label,args] of Object.entries({
 }
 assert.equal(sha256,hash());
 const proof="https://github.com/sgwalton87/PBOS-CORE/tree/"+code+"/scripts/genesis-local";
-const summary="An optional student self-check appears in `"+path+"`. It does not save selections or complete the broader requirement. Scoped unit tests, lint and production build exited successfully. Isolated Chromium tested labeled checkboxes, keyboard and pointer interactions, and collapse/reopen at 390 and 1100 px with mocked network data. No live accounts were tested. Review content and placement before release.";
+const summary=read("target").kind==="scenario"?
+  "Students can open an explanation of the current simulated scholarship impact. It follows the selected scenario without changing the calculation. Scoped unit tests, lint and production build passed. Chromium checked the live label and estimate across all five scenarios, keyboard and pointer controls, and collapse/reopen at 390 and 1100 px. No accounts or remote data used. This is a partial requirement. Content governance and expert review remain open." :
+  "An optional student self-check appears in `"+path+"`. It does not save selections or complete the broader requirement. Scoped unit tests, lint and production build exited successfully. Isolated Chromium tested labeled checkboxes, keyboard and pointer interactions, and collapse/reopen at 390 and 1100 px with mocked network data. No live accounts were tested. Review content and placement before release.";
 save("checks",{commit:head,summary,proof:"[Pinned worker]("+proof+") · Model response SHA-256 `"+read("proposal-"+n).responseSha256+"`"});
 save("run",{head,base,code,id,path,sha256,mode});
 if(mode==="draft"){
