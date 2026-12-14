@@ -156,3 +156,16 @@ node scripts/genesis-local/review-report.mjs
 The report reads GitHub and public production bundles. It never posts approvals, merges, deploys, enables timers or starts a model. The server-rendered HTML must identify a deployment, and a route-specific bundle must contain the expected implementation markers before a tracked release can be green. This establishes code delivery only. A failed probe blocks confirmation and does not by itself prove an outage. An approved or merged PR does not prove a live release. The launch list uses the original planner against the Git tree for main. A neutral eligible row means dependencies are complete, not that a worker is running.
 
 Commit the refreshed snapshot to share it through GitHub. Serve progress.html beside the interactive index.html for the preview. A snapshot is timestamped and does not update itself while idle. The preview accepts an additional full résumé commit after the Role and Network Intelligence revisions. A compatible local journey page adds the Career Paths tab.
+
+### Delivery planning and operator-run selection
+
+[The 43-mission plan](../../docs/operations/playbook-progress/mission-plan/README.md) is a dated engineering proposal. Each tab-separated row in work.tsv specifies the code, wave, suggested prerequisites, first change and acceptance evidence. To regenerate the snapshot from a verified Playbook revision, run the following from PBOS-CORE with the local dependencies installed.
+
+```sh
+node scripts/genesis-local/mission-plan.mjs "$PLAYBOOK" "$(git -C "$PLAYBOOK" rev-parse origin/main)"
+node --test scripts/genesis-local/*.test.mjs
+```
+
+Publishing a new plan requires reconciling any change in the eligible ID set. The operator-run queue compiles the canonical planner against its current base and ranks recognized requirement tasks in plan order. The additional sequenceAfter fields apply to the full engineering deliverable. They do not prevent a small independent UI change. Collection and availability discovery are separate. Existing duplicate and file ownership checks still apply. The scheduled workflow remains disabled and has no new dependency on the local planner.
+
+Registered requirement work currently covers parts of ARCH-08, RES-04, CAR-04 and CAR-05. A registered capability still needs a matching source file and an unclaimed change. CAR-05 checks for the merged comparison UI, then asks the local model for an evidence predicate and two messages. The worker validates the expression and wording and inserts them at two known locations. This does not verify a credential, grant permission, or complete CAR-05. No unsupported mission is executed from prose.

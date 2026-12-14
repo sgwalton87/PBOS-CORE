@@ -23,7 +23,7 @@ p{color:#364861;max-width:82ch}
 </style>
 <header><div><b>PLAYBOOK / PBOS</b><a href="./index.html">Try features</a><h1>Launch checklist</h1><small id="stamp"></small></div></header>
 <main>
-<nav><button id="features">Feature changes</button><button id="missions">Launch missions</button></nav>
+<nav><button id="features">Feature changes</button><button id="missions">Launch missions</button><button id="plan">Delivery plan</button></nav>
 <div id="filters"></div>
 <p id="note"></p><input type="search" id="q" placeholder="Find a feature, PR or mission" aria-label="Search checklist">
 <div id="total" role="status"></div><div id="rows"></div>
@@ -33,34 +33,39 @@ const data=/*SNAPSHOT*/;
 const el=id=>document.getElementById(id);
 el("stamp").textContent="Checked "+new Date(data.at).toLocaleString()+" · main "+data.main.slice(0,8);
 const tags={"Live":"g","Complete":"g","In progress":"y","Blocked":"r","Eligible":"n"};
-let tab="features",filter="All";
+let tab=location.hash==="#plan"?"plan":"features",filter="All";
 function item(tag,text,cls){const t=document.createElement(tag);t.textContent=text;if(cls)t.className=cls;return t}
 function render(){
  const all=data[tab],product=tab==="features";
- for(const name of ["features","missions"])el(name).setAttribute("aria-pressed",String(name===tab));
+ for(const name of ["features","missions","plan"])el(name).setAttribute("aria-pressed",String(name===tab));
  el("note").textContent=product?"Live means code was verified on the production domain. Signed-in behavior remains unverified. Drafts stay yellow through approval and merge until release verification.":"The planner tracks mission dependencies separately. Eligible work has not necessarily started. One feature can advance part of a larger mission.";
+ if(tab==="plan")el("note").textContent="Proposed order for eligible work. Expand a mission to see what to build and how to verify it. Scheduling and deployment require separate authorization.";
  el("filters").replaceChildren();
- for(const key of ["All",...(product?["Live","In progress","Blocked"]:["Complete","Eligible","Blocked"])]){
-  const count=all.filter(x=>key==="All"||x.status===key).length;
-  const b=item("button",key+" · "+count);b.setAttribute("aria-pressed",String(filter===key));b.onclick=()=>{filter=key;render()};el("filters").append(b);
+ for(const key of ["All",...(tab==="plan"?[1,2,3,4,5,6]:product?["Live","In progress","Blocked"]:["Complete","Eligible","Blocked"])]){
+  const count=all.filter(x=>key==="All"||(tab==="plan"?x.wave:x.status)===key).length;
+  const b=item("button",(typeof key==="number"?"Wave "+key:key)+" · "+count);b.setAttribute("aria-pressed",String(filter===key));b.onclick=()=>{filter=key;render()};el("filters").append(b);
  }
  const q=el("q").value.trim().toLowerCase();
- const selected=all.filter(x=>(filter==="All"||x.status===filter)&&[x.name,x.id,x.reason,x.number?"#"+x.number:""].join(" ").toLowerCase().includes(q));
+ const selected=all.filter(x=>(filter==="All"||(tab==="plan"?x.wave:x.status)===filter)&&[x.name,x.id,x.reason,x.code,x.deliverable,x.acceptance,x.number?"#"+x.number:""].join(" ").toLowerCase().includes(q));
  el("total").textContent=selected.length+" of "+all.length+" shown";
  el("rows").replaceChildren();
  for(const r of selected){
   const a=item("article",""),name=item("div",""),reason=item("div","");
-  name.append(item("strong",r.name));
+  name.append(item("strong",r.order?r.order+". "+r.name:r.name));
   if(r.number){
     const link=item("a","#"+r.number+" · "+(r.route?"Production page":"Review diff"));link.href=r.url;link.target="_blank";link.rel="noopener noreferrer";name.append(link);
     if(r.commit)name.append(item("small"," · "+r.commit.slice(0,8)));
   }else name.append(item("small",r.id));
-  if(r.reason.length>240){const d=item("details","");d.append(item("summary","Show dependencies or criteria"),item("p",r.reason));reason.append(d)}
+  if(r.deliverable){
+    const d=item("details","");
+    d.append(item("summary","Wave "+r.wave+" · Build and verify"),item("p",r.deliverable),item("strong","Acceptance check"),item("p",r.acceptance),item("strong","Suggested prerequisites"),item("p",r.sequenceAfter.join(", ")||"Independent"),item("small",r.reason));
+    reason.append(d);
+  }else if(r.reason.length>240){const d=item("details","");d.append(item("summary","Show dependencies or criteria"),item("p",r.reason));reason.append(d)}
   else reason.textContent=r.reason;
   a.append(item("span",r.status,"tag "+tags[r.status]),name,reason);el("rows").append(a);
  }
 }
-for(const name of ["features","missions"])el(name).onclick=()=>{tab=name;filter="All";el("q").value="";render()};
+for(const name of ["features","missions","plan"])el(name).onclick=()=>{tab=name;filter="All";el("q").value="";render()};
 el("q").oninput=render;render();
 </script>
 </html>

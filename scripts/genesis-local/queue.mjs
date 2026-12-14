@@ -1,3 +1,4 @@
+const {canonical,compile,prioritize}=process.env.GITHUB_ACTIONS?{}:await import("./mission-plan.mjs");
 import {discoverMissions,missions} from "./missions.mjs";
 // No npm dependencies in the writer. Rebuild each patch from trusted main.
 import {recentBatch} from "./cadence.mjs";
@@ -54,7 +55,9 @@ function candidates(){
   });
   const refs=gh("api","--paginate","repos/"+repo+"/pulls?state=all&per_page=100","--jq",'.[] | select(.head.repo.full_name=="sgwalton87/playbook-platform" and (.head.ref|startswith("agent/pbos-queue-"))) | .head.ref');
   const seen=refs.split("\n").map(headRefName=>({headRefName,state:"CLOSED"}));
-  return plan(root,[...prs,...seen],[...discoverMissions(root),...available(root,[...prs,...seen])]);
+  const discovered=discoverMissions(root);
+  const supported=env.GITHUB_ACTIONS ? discovered : prioritize(discovered,compile(canonical(root,base)));
+  return plan(root,[...prs,...seen],[...supported,...available(root,[...prs,...seen])]);
 }
 function render(proposal){
   assert(task && proposal.revision===base);

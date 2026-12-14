@@ -4,6 +4,7 @@ import {pathToFileURL} from "node:url";
 import {missions} from "./missions.mjs";
 const repo="sgwalton87/playbook-platform";
 const specs=new Map([
+  ["career-aspiration",["app/journey/page.tsx",missions.get("aspiration").scope]],
   ["albums",["app/albums/page.tsx","Search already-loaded albums by title, category or description. Clearing must restore the full list without changing album permissions."]],
   ["recruiting",["app/recruiting/page.tsx","Filter loaded recruiting targets by school, program, division or coach. Clearing must restore the original ranking."]],
   ["choice-network-intelligence",["components/network-intelligence/NetworkIntelligenceDashboard.tsx",missions.get("choice").scope]],

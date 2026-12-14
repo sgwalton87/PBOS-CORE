@@ -1,3 +1,4 @@
+import {compile} from "./mission-plan.mjs";
 import {execFileSync} from "node:child_process";
 import {dirname,join,resolve} from "node:path";
 import {existsSync,readFileSync,writeFileSync,mkdirSync,renameSync} from "node:fs";
@@ -19,10 +20,11 @@ const releases=[
   [341,"Mentorship open seats","mentorship",["Only show circles with available seats","hasAvailability"]],
   [342,"Events with spare capacity","events",["Only show events with spare capacity","hasAvailability"]]
 ];
-const labels={"albums":"Photo album search","recruiting":"Recruiting target search","choice-network-intelligence":"Network recommendation choices","choice-role-intelligence":"Role recommendation choices","resume-draft":"Résumé editor and text download","career-comparison":"Career comparison and goal history"};
+const labels={"career-aspiration":"Career aspiration and evidence labels","albums":"Photo album search","recruiting":"Recruiting target search","choice-network-intelligence":"Network recommendation choices","choice-role-intelligence":"Role recommendation choices","resume-draft":"Résumé editor and text download","career-comparison":"Career comparison and goal history"};
 const run=(bin,args)=>execFileSync(bin,args,{encoding:"utf8",timeout:65000,maxBuffer:16777216}).trim();
 const get=url=>execFileSync("curl",["--max-time","15","--retry","1","--fail","-sS",url],{maxBuffer:16777216});
 const pendingReleases=new Map([
+  ["career-aspiration",["journey",["No verified skill claimed.","data-career-evidence"]]],
   ["albums",["albums",["Search Albums","Search by title, category, or description"]]],
   ["recruiting",["recruiting",["Search Targets","School, Program, Division, Coach"]]],
   ["choice-network-intelligence",["network-intelligence",["Choice for ","Press again to undo.","Demo data."]]],
@@ -67,7 +69,7 @@ export function markdown(data){
   const escape=s=>s.replaceAll("|"," / ").replaceAll("\n"," ");
   const counts=rows=>[...new Set(rows.map(r=>r.status))].map(key=>stamp[key]+" "+rows.filter(r=>r.status===key).length+" "+key).join(" · ");
   return ["# Playbook progress","",data.at+" · [Playbook main]("+github+"/commit/"+data.main+")","",
-    "[Review queue](reviews.md) · [Release evidence and hashes](progress.json)","","## Tracked feature changes","",counts(data.features),"",
+    "[43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)","","## Tracked feature changes","",counts(data.features),"",
     "Green means code was found on the production domain. Signed-in behavior remains unverified. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.","",
     "| Status | Feature | Evidence |","|---|---|---|",
     ...data.features.map(r=>"| "+stamp[r.status]+" "+r.status+" | ["+r.name+"]("+r.url+") | "+(r.number?"[#"+r.number+"]("+github+"/pull/"+r.number+") · ":"")+r.reason+" |"),
@@ -88,9 +90,10 @@ export function refresh(root,output,report){
     const failed=report.status==="failed";
     features.push({name:labels[job.id]??job.id,status:failed?"Blocked":"In progress",reason:failed?"Run stopped during "+report.failedDuring:"Local build only. No PR yet.",url:github+"/tree/"+main});
   }
-  const data={at:new Date().toISOString(),main,features,missions};
+  const plan=compile(missions).filter(r=>r.status==="Eligible");
+  const data={at:new Date().toISOString(),main,features,missions,plan};
   if(run("gh",["api","repos/"+repo+"/commits/main","--jq",".sha"])!==main)throw Error("Main changed during snapshot");
-  const reviews=prs.filter(p=>p.state==="OPEN").map(summarize).join("\n\n");
+  const reviews=prs.filter(p=>p.state==="OPEN").map(summarize).join("\n\n")||"No open PBOS feature reviews in this snapshot.";
   const html=readFileSync(join(here,"progress.html"),"utf8").replace("/*SNAPSHOT*/",()=>JSON.stringify(data).replaceAll("<","\\u003c"));
   mkdirSync(output,{recursive:true});
   for(const [file,contents] of Object.entries({"progress.json":JSON.stringify(data,null,2)+"\n","README.md":markdown(data),"reviews.md":"# Independent review queue\n\n"+data.at+" · Suggested wording only after inspecting the diff.\n\n"+reviews+"\n","progress.html":html})){

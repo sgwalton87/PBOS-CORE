@@ -1,8 +1,8 @@
 # Playbook progress
 
-2026-12-14T06:48:40.373Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/3484a0cc80a45ee0bcde7c671d731e6939f3aaff)
+2026-12-14T06:58:27.231Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/3484a0cc80a45ee0bcde7c671d731e6939f3aaff)
 
-[Review queue](reviews.md) · [Release evidence and hashes](progress.json)
+[43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
 ## Tracked feature changes
 
