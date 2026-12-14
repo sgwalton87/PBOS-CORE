@@ -1,12 +1,23 @@
 {
-  "at": "2026-12-14T19:49:25.795Z",
+  "at": "2026-12-14T19:55:16.824Z",
   "main": "33adadad529138a69ec7b349cef4eaab33818a55",
   "features": [
+    {
+      "number": 379,
+      "name": "Align Transcript with Playbook dashboards",
+      "status": "In progress",
+      "reason": "Independent review pending · checks incomplete · draft",
+      "commit": "f67274f4a23ead8784bc5e0767d9223f1898f010",
+      "url": "https://github.com/sgwalton87/playbook-platform/pull/379/files",
+      "missionId": "048-requirement-csr-04",
+      "contribution": "CSR-04 · Partial requirement",
+      "remaining": "Verify all academic consumers with incomplete transcripts."
+    },
     {
       "number": 378,
       "name": "Correct network helper counts and task permissions",
       "status": "In progress",
-      "reason": "Independent review pending · checks incomplete · draft",
+      "reason": "PlaybookNoReply approved · checks incomplete · draft",
       "commit": "c10b3d302a3ab35715cb3b22272ed7955226f3f3",
       "url": "https://github.com/sgwalton87/playbook-platform/pull/378/files",
       "missionId": "048-requirement-arch-03",

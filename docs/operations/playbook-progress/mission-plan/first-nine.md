@@ -30,6 +30,7 @@ The Scholar Athlete session loaded an existing achievement twice, with a visit t
 
 ## In review · Excluded from live totals
 
+- [#379 · Mission 4](https://github.com/sgwalton87/playbook-platform/pull/379/files) · f67274f4. Shared dashboard design and stacked subject details. The build and 139 tests passed. Four sample screen widths checked. Verify the live signed-in layout, print and export after release.
 - [#378 · Missions 2, 3 and 5](https://github.com/sgwalton87/playbook-platform/pull/378/files) · c10b3d30. Depends on #376. The client serialization test failed before correction. All 66 targeted tests passed afterwards. Release together and verify learner counts and authorized support requests.
 - [#377 · Missions 1, 2 and 4](https://github.com/sgwalton87/playbook-platform/pull/377/files) · d6f88ecd. Restrict Record and Transcript forms to eligible learners. All 15 roles covered locally. Recheck both screens as a partner and Scholar after release.
 

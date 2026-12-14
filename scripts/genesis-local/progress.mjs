@@ -23,6 +23,7 @@ const releases=[
   [342,"Events with spare capacity","events",["Only show events with spare capacity","hasAvailability"]]
 ];
 const labels={
+  "transcript-design":"Align Transcript with Playbook dashboards",
   "network-counts":"Correct network helper counts and task permissions",
   "learner-screens":"Limit learner forms to eligible accounts",
   "relationship-withdrawal":"Honor withdrawn support access",

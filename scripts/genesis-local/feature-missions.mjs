@@ -4,7 +4,7 @@ const links=[
   ["ARCH-02",["Honor withdrawn support access"],"Confirm denied reads and requests after withdrawal for both parties."],
   ["CSR-04",["Exclude unearned course credit"],"Compare the same course history across academic, Record and portfolio views."],
   ["ARCH-03", ["Authorized network suggestions","Correct network helper counts and task permissions"], "Confirm real account counts and scope changes across devices."],
-  ["CSR-04", ["Preserve unknown credits and A–G totals"], "Verify all academic consumers with incomplete transcripts."],
+  ["CSR-04", ["Preserve unknown credits and A–G totals","Align Transcript with Playbook dashboards"], "Verify all academic consumers with incomplete transcripts."],
   ["ARCH-05", ["Confirmed profile edits"], "Verify deployed revisions, retries and competing sessions."],
   ["ARCH-09", ["Assigned issuer decisions"], "Verify withdrawal with an independently assigned issuer."],
   ["CSR-06", ["Expiring portfolio links"], "Verify signed-out links and retention rules."],
