@@ -1,7 +1,63 @@
 {
-  "at": "2026-12-14T23:09:05.931Z",
-  "main": "c6e889150dd30c27712ec5cb6ae23ba73ae57bfb",
+  "at": "2026-12-15T00:44:17.000Z",
+  "main": "3220a69ca9e95d27f997a433ea5fb6899d5215c4",
   "features": [
+    {
+      "number": 390,
+      "name": "Start a support request from the first application",
+      "route": "application-workspaces",
+      "commit": "b87687aa180cb4fc323f542a66bfa2e0152751a9",
+      "remaining": "Retest workspace creation and selection signed in.",
+      "status": "Live",
+      "deployment": "dpl_46DVVgSqfVgrNPjnMmd2DVWzuz5Z",
+      "url": "https://app.playbookseriesinc.org/application-workspaces",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/application-workspaces/page-b6a79507d4514a06.js?dpl=dpl_46DVVgSqfVgrNPjnMmd2DVWzuz5Z",
+      "reason": "Production route checked. See missions 1–9 for signed-in limits.",
+      "missionId": "048-phase-09",
+      "contribution": "PHASE-09 · Suggested area"
+    },
+    {
+      "number": 389,
+      "name": "Start another support request from a receipt",
+      "route": "application-workspaces?view=request",
+      "commit": "63093c1f332e1cd6f64560725ff73cfcda5a08d1",
+      "remaining": "Verify delivery, retries and a second receipt with a consenting test recipient.",
+      "status": "Live",
+      "deployment": "dpl_46DVVgSqfVgrNPjnMmd2DVWzuz5Z",
+      "url": "https://app.playbookseriesinc.org/application-workspaces?view=request",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/application-workspaces/page-b6a79507d4514a06.js?dpl=dpl_46DVVgSqfVgrNPjnMmd2DVWzuz5Z",
+      "reason": "Production route checked. See missions 1–9 for signed-in limits.",
+      "missionId": "048-requirement-csr-05",
+      "contribution": "CSR-05 · Partial requirement"
+    },
+    {
+      "number": 388,
+      "name": "Open pending invitations and review support requests",
+      "route": "network-intelligence",
+      "commit": "d8ca79f199638563322ca3522bb85fd9e6201676",
+      "remaining": "Repeat on a phone and after a permission change.",
+      "status": "Live",
+      "deployment": "dpl_46DVVgSqfVgrNPjnMmd2DVWzuz5Z",
+      "url": "https://app.playbookseriesinc.org/network-intelligence",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/network-intelligence/page-1371288b172dbbe2.js?dpl=dpl_46DVVgSqfVgrNPjnMmd2DVWzuz5Z",
+      "reason": "Production route checked. See missions 1–9 for signed-in limits.",
+      "missionId": "048-requirement-arch-03",
+      "contribution": "ARCH-03 · Partial requirement"
+    },
+    {
+      "number": 326,
+      "name": "Retry workspace loading",
+      "route": "application-workspaces",
+      "commit": "c03f37fe241d1cde5ea8349afca4a473adae5567",
+      "remaining": "Check recovery after a failed read with an existing application.",
+      "status": "Live",
+      "deployment": "dpl_46DVVgSqfVgrNPjnMmd2DVWzuz5Z",
+      "url": "https://app.playbookseriesinc.org/application-workspaces",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/application-workspaces/page-b6a79507d4514a06.js?dpl=dpl_46DVVgSqfVgrNPjnMmd2DVWzuz5Z",
+      "reason": "Production route checked. See missions 1–9 for signed-in limits.",
+      "missionId": "048-phase-09",
+      "contribution": "PHASE-09 · Suggested area"
+    },
     {
       "number": 387,
       "name": "Prevent duplicate saves after reopening a draft",
@@ -1021,21 +1077,6 @@
       "remaining": "Save decisions across sessions and verify editing, deferral and consent before sharing."
     },
     {
-      "number": 349,
-      "name": "Network recommendation choices",
-      "route": "network-intelligence",
-      "url": "https://app.playbookseriesinc.org/network-intelligence",
-      "status": "Live",
-      "reason": "Production bundle verified. Signed-in behavior unverified.",
-      "deployment": "dpl_6uum6pCknu4hNcLZmknKGcdHWGd2",
-      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/network-intelligence/page-2bfb2f9f699cad6b.js?dpl=dpl_6uum6pCknu4hNcLZmknKGcdHWGd2",
-      "hash": "4dc4d19994e74f4cf337660e66fdf130523c44d81956fd9e2059cd4dbacb6e96",
-      "commit": "1aa7cc8386c32dc80ef4963661ee4435466071ea",
-      "missionId": "048-requirement-arch-08",
-      "contribution": "ARCH-08 · Partial requirement",
-      "remaining": "Save decisions across sessions and verify editing, deferral and consent before sharing."
-    },
-    {
       "number": 347,
       "name": "Recruiting target search",
       "route": "recruiting",
@@ -1105,7 +1146,7 @@
     },
     {
       "number": 369,
-      "name": "Editable role and network recommendations",
+      "name": "Editable role recommendations",
       "route": "role-intelligence",
       "markers": [
         "Edit suggested action",
@@ -1122,15 +1163,6 @@
           ],
           "hash": "a67d5750e4546a5597166f6d3455773bfc597819ab49feb095223005a9d74c92",
           "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/role-intelligence/page-13c9a60ee1bf31e1.js?dpl=dpl_6uum6pCknu4hNcLZmknKGcdHWGd2"
-        },
-        {
-          "route": "network-intelligence",
-          "markers": [
-            "Edit suggested action",
-            "No action is sent"
-          ],
-          "hash": "4dc4d19994e74f4cf337660e66fdf130523c44d81956fd9e2059cd4dbacb6e96",
-          "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/network-intelligence/page-2bfb2f9f699cad6b.js?dpl=dpl_6uum6pCknu4hNcLZmknKGcdHWGd2"
         }
       ],
       "commit": "b2ccf52eb914a76e6093d3df4e1199038a711361",
@@ -2567,7 +2599,7 @@
       "id": "PHASE-01",
       "status": "Blocked",
       "reason": "#385 #377 #359 #363 #374 · Expired links, private sessions and access by shared link",
-      "proof": "Both Brand Partner and Scholar Athlete sessions survived reload and loaded saved profile answers. Live phone and desktop tests sent signed-out users to login on seven private pages. An expired reset showed no password form.",
+      "proof": "A signed-in Scholar Athlete reloaded Profile and saw saved answers. Earlier checks covered a partner session and expired reset links.",
       "gap": "Confirm production recovery mail and complete the identity checklist. Supabase leaked-password screening is disabled. The hosted option requires Pro. No upgrade was made.",
       "live": [
         385,
@@ -2589,7 +2621,7 @@
       "id": "ARCH-10",
       "status": "In progress",
       "reason": "#380 #384 #376 #377 #378 #360 #365 #367 #370 #372 #373 · Owner, learner and issuer permissions",
-      "proof": "Isolated tests covered 15 roles for selected Record operations. Live private APIs denied signed-out requests. Before #377 a partner could see learner controls. The new role check is live.",
+      "proof": "Network showed one task-enabled helper. Both invitation management and support APIs rejected signed-out reads with HTTP 401 and private, no-store headers.",
       "gap": "Recheck a partner after #377. Compare API and database permissions for the remaining resource and role combinations.",
       "live": [
         380,
@@ -2623,7 +2655,7 @@
       "id": "ARCH-02",
       "status": "In progress",
       "reason": "#380 #386 #376 #378 #361 #366 #368 #370 · Limit shared fields and recheck access",
-      "proof": "The live network page required a learner account when opened by a partner. Isolated tests checked scope changes.",
+      "proof": "The invitation list matched the pending count. A reminder draft matched the invitee and received-invitations link. Cancelling withdrawal and refreshing preserved the invitation.",
       "gap": "Demonstrate that removing a relationship cuts off access on the next request through each connected engine.",
       "live": [
         380,
@@ -2651,7 +2683,7 @@
       "id": "CSR-04",
       "status": "In progress",
       "reason": "#381 #375 #377 #379 #361 #366 #371 · Preserve source IDs and missing grades or credits",
-      "proof": "Local cases distinguished missing values from zero. The production transcript includes the reported-subject count. A Scholar Athlete could open Transcript and see the upload control.",
+      "proof": "The signed-in Transcript showed its upload control, A–G requirements and reported subjects. No visible load alert or horizontal overflow at the tested width.",
       "gap": "Check empty, partial and full records across all consumers for consistent versions, source IDs and missing values.",
       "live": [
         381,
@@ -2676,10 +2708,11 @@
       "name": "5 · Recommendations",
       "id": "ARCH-03",
       "status": "In progress",
-      "reason": "#386 #378 #364 #369 #370 · Edit, defer or dismiss suggestions based on authorized counts",
-      "proof": "Phone and desktop fixtures confirmed no record writes when choosing suggestions. The original page failed four helper reads. The corrected filter is deployed.",
-      "gap": "Confirm live counts after refresh. Verify recommendation choices with authorized accounts across devices and confirm records and badges stay unchanged.",
+      "reason": "#388 #386 #378 #364 #369 #370 · Direct invitation follow-up and reviewed requests for help",
+      "proof": "Refresh preserved one active connection, one pending invitation and one task helper. After previewing a reminder the settled Record and badge views matched their earlier contents. Dismissing a wording suggestion left the reloaded Record unchanged.",
+      "gap": "Repeat on a phone and after a permission change. Verify durable proposal decisions separately from invitation navigation.",
       "live": [
+        388,
         386,
         378,
         364,
@@ -2687,6 +2720,7 @@
         370
       ],
       "refs": [
+        388,
         386,
         378,
         364,
@@ -2699,7 +2733,7 @@
       "id": "ARCH-05",
       "status": "In progress",
       "reason": "#382 #355 #367 #372 · Check revisions before saving",
-      "proof": "Isolated PostgreSQL rejected stale, malformed and unauthorized edits. A fresh connection read the winning value and revision.",
+      "proof": "Opening and cancelling an edit and a removal preserved the visible Record. Isolated database checks rejected stale revisions.",
       "gap": "Confirm the complete save and reload flow in both editors, including competing signed-in sessions.",
       "live": [
         382,
@@ -2718,10 +2752,11 @@
       "name": "7 · Consent and retries",
       "id": "CSR-05",
       "status": "In progress",
-      "reason": "#382 #387 #360 #367 #372 · Save receipts and reject conflicting retries",
-      "proof": "In isolation, missing and false consent produced no writes. Retrying after reconnect returned one receipt. Changed retries failed.",
-      "gap": "Verify recovery from an interrupted save across every command entry point with the same consent and receipt guarantees.",
+      "reason": "#389 #382 #387 #360 #367 #372 · Save receipts and reject conflicting retries",
+      "proof": "Before #390 the request link opened the creation prompt. The learner has no application workspace. Isolated tests covered retries and a fresh receipt. No live request was sent.",
+      "gap": "Verify the first-workspace handoff, then use a designated workspace and consenting test recipient for interrupted sends, unique receipts and delivery. Repeat for all save commands.",
       "live": [
+        389,
         382,
         387,
         360,
@@ -2729,6 +2764,7 @@
         372
       ],
       "refs": [
+        389,
         382,
         387,
         360,
@@ -2741,7 +2777,7 @@
       "id": "ARCH-09",
       "status": "In progress",
       "reason": "#383 #362 #365 #373 · Assigned issuer decisions and withdrawals",
-      "proof": "The live issuer API denied anonymous reads and writes. Neither signed-in account had issuer assignments. Isolated tests covered assignment and revocation.",
+      "proof": "The signed-in issuer page showed no current assignments. Isolated tests covered assignment and revocation.",
       "gap": "An independently assigned issuer must verify and withdraw evidence. Check every badge and audit entry afterwards.",
       "live": [
         383,
@@ -2761,7 +2797,7 @@
       "id": "CSR-06",
       "status": "Blocked",
       "reason": "#384 #356 #358 #368 #374 · Downloads, removal and expiring shares",
-      "proof": "On both screen sizes a nonexistent link showed “Portfolio unavailable” without revealing a record. Isolated tests covered expiry and revocation.",
+      "proof": "The JSON download control was visible. Removal required separate confirmation and was cancelled. Prior missing-link checks exposed no Record data.",
       "gap": "Confirm a real share stops working after withdrawal and exports contain only the owner’s data. The privacy owner must approve retention and erasure rules before permanent deletion.",
       "live": [
         384,

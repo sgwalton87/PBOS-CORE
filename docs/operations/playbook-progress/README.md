@@ -1,12 +1,12 @@
 # Playbook progress
 
-2026-12-14T23:09:05.931Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/c6e889150dd30c27712ec5cb6ae23ba73ae57bfb)
+2026-12-15T00:44:17.000Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/3220a69ca9e95d27f997a433ea5fb6899d5215c4)
 
 [Launch readiness](launch-readiness.md) · [All mission checklists](mission-coverage.md) · [Missions 1–9 · What shipped and what remains](mission-plan/first-nine.md) · [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
 ## Tracked feature changes
 
-🟢 51 Live
+🟢 54 Live
 
 Green means code was found on the production domain. See the first nine mission rows for signed-in checks by role. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.
 
@@ -14,6 +14,10 @@ A feature is one change. A mission can span many changes and needs separate acce
 
 | Status | Feature | Mission and remaining work | Evidence |
 |---|---|---|---|
+| 🟢 Live | [Start a support request from the first application](https://app.playbookseriesinc.org/application-workspaces) | PHASE-09 · Suggested area. Retest workspace creation and selection signed in. | [Start a support request from the first application #390](https://github.com/sgwalton87/playbook-platform/pull/390) |
+| 🟢 Live | [Start another support request from a receipt](https://app.playbookseriesinc.org/application-workspaces?view=request) | CSR-05 · Partial requirement. Verify delivery, retries and a second receipt with a consenting test recipient. | [Start another support request from a receipt #389](https://github.com/sgwalton87/playbook-platform/pull/389) |
+| 🟢 Live | [Open pending invitations and review support requests](https://app.playbookseriesinc.org/network-intelligence) | ARCH-03 · Partial requirement. Repeat on a phone and after a permission change. | [Open pending invitations and review support requests #388](https://github.com/sgwalton87/playbook-platform/pull/388) |
+| 🟢 Live | [Retry workspace loading](https://app.playbookseriesinc.org/application-workspaces) | PHASE-09 · Suggested area. Check recovery after a failed read with an existing application. | [Retry workspace loading #326](https://github.com/sgwalton87/playbook-platform/pull/326) |
 | 🟢 Live | [Prevent duplicate saves after reopening a draft](https://app.playbookseriesinc.org/record) | CSR-05 · Partial requirement. Check interrupted saves and receipts on a designated test account. | [#387](https://github.com/sgwalton87/playbook-platform/pull/387) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |
 | 🟢 Live | [Recover network suggestions on reconnect](https://app.playbookseriesinc.org/network-intelligence) | ARCH-03 · Partial requirement. Verify reconnection and revoked access on two devices. | [#386](https://github.com/sgwalton87/playbook-platform/pull/386) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |
 | 🟢 Live | [Renew recovery checks after interrupted requests](https://app.playbookseriesinc.org/reset-password) | PHASE-01 · Suggested area. Verify production mail delivery and interrupted recovery. | [#385](https://github.com/sgwalton87/playbook-platform/pull/385) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |
@@ -50,11 +54,10 @@ A feature is one change. A mission can span many changes and needs separate acce
 | 🟢 Live | [Career comparison and goal history](https://app.playbookseriesinc.org/journey) | CAR-04 · Partial requirement. Save a goal with consent and restore versions after signing in again. | [#352](https://github.com/sgwalton87/playbook-platform/pull/352) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Résumé editor and text download](https://app.playbookseriesinc.org/opportunity-toolkit) | RES-04 · Partial requirement. Save edits, order and selections across sessions and explain tailoring. | [#351](https://github.com/sgwalton87/playbook-platform/pull/351) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Role recommendation choices](https://app.playbookseriesinc.org/role-intelligence) | ARCH-08 · Partial requirement. Save decisions across sessions and verify editing, deferral and consent before sharing. | [#350](https://github.com/sgwalton87/playbook-platform/pull/350) · Production bundle verified. Signed-in behavior unverified. |
-| 🟢 Live | [Network recommendation choices](https://app.playbookseriesinc.org/network-intelligence) | ARCH-08 · Partial requirement. Save decisions across sessions and verify editing, deferral and consent before sharing. | [#349](https://github.com/sgwalton87/playbook-platform/pull/349) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Recruiting target search](https://app.playbookseriesinc.org/recruiting) | PHASE-10 · Suggested area. Recruiting. Verify permitted target management and follow-up. | [#347](https://github.com/sgwalton87/playbook-platform/pull/347) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Photo album search](https://app.playbookseriesinc.org/albums) | PHASE-05 · Suggested area. Network and feed is the closest suggested area. Confirm album visibility and sharing permissions. | [#346](https://github.com/sgwalton87/playbook-platform/pull/346) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Six-section Record download](https://app.playbookseriesinc.org/record) | CSR-06 · Partial requirement. Verify authenticated downloads and the retention policy. | [#368](https://github.com/sgwalton87/playbook-platform/pull/368) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |
-| 🟢 Live | [Editable role and network recommendations](https://app.playbookseriesinc.org/role-intelligence) | ARCH-03 · Partial requirement. Check proposal decisions without record changes across devices. | [#369](https://github.com/sgwalton87/playbook-platform/pull/369) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |
+| 🟢 Live | [Editable role recommendations](https://app.playbookseriesinc.org/role-intelligence) | ARCH-03 · Partial requirement. Check proposal decisions without record changes across devices. | [#369](https://github.com/sgwalton87/playbook-platform/pull/369) · Verified production deployment and asset hashes. See the mission checklist for role-specific evidence. |
 | 🟢 Live | [Recommendation acceptance and undo](https://app.playbookseriesinc.org/intelligence-platform) | ARCH-08 · Partial requirement. Save decisions across sessions and verify editing, deferral and consent before sharing. | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Scenario Lab estimate explanation](https://app.playbookseriesinc.org/intelligence-platform) | FIN-06 · Partial requirement. Show assumptions and demonstrate reviewed educational content without using private financial data. | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |
 | 🟢 Live | [Scholarship safety checklist](https://app.playbookseriesinc.org/scholarships) | SCH-06 · Partial requirement. Add protected reporting and track the application outcome. | [#333](https://github.com/sgwalton87/playbook-platform/pull/333) · Production bundle verified. Signed-in behavior unverified. |
