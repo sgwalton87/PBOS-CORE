@@ -12,7 +12,7 @@
       "deployment": "dpl_FQTRUX3UvwuibQRNTiCHEtnYf6qc",
       "url": "https://app.playbookseriesinc.org/record",
       "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-eb4daf5194fc7c4f.js?dpl=dpl_FQTRUX3UvwuibQRNTiCHEtnYf6qc",
-      "reason": "Live Record script contains undo and explicit confirmation. Signed-out summary reads returned 401. Signed-in retest pending.",
+      "reason": "Live Record script contains undo and explicit confirmation. Signed-out summary reads returned 401. Signed-in desktop passed at 1212 and 404 CSS px. Saved Record, badges and PBOS outbox matched before and after. Physical phone and permission change still pending.",
       "missionId": "048-requirement-arch-03",
       "contribution": "ARCH-03 · Partial requirement"
     },
@@ -2723,8 +2723,8 @@
       "id": "ARCH-03",
       "status": "In progress",
       "reason": "#391 #388 #386 #378 #364 #369 #370 · Direct invitation follow-up and reviewed requests for help",
-      "proof": "Refresh preserved one active connection, one pending invitation and one task helper. After previewing a reminder the settled Record and badge views matched their earlier contents. Dismissing a wording suggestion left the reloaded Record unchanged. The new undo and review controls were verified in the production script. All three browser sizes passed with synthetic data and zero writes.",
-      "gap": "On the same release, repeat on signed-in phone and desktop after reconnect and a test permission change. Compare Record revisions and badge counts. Confirm accessibility and the PBOS boundary.",
+      "proof": "Signed-in desktop and 404 px layout passed draft decisions, undo and dismissal. Record, badges and PBOS outbox matched before and after. Network refresh and reload kept one connection, one pending invitation and one helper. The new undo and review controls were verified in the production script. All three browser sizes passed with synthetic data and zero writes.",
+      "gap": "Repeat on a physical phone and after a network reconnect. Verify revocation using a designated test helper. Finish mobile accessibility and denied-access checks.",
       "live": [
         391,
         388,
