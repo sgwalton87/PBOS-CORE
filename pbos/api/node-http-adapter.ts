@@ -9,7 +9,8 @@ export class PbosNodeHttpAdapter {
         private readonly rateLimiter?: ConnectorRateLimiter,
         private readonly maximumBodyBytes = 1_048_576,
         private readonly allowedOrigins: readonly string[] = [],
-        private readonly requestTimeoutMs = 15_000) {}
+        private readonly requestTimeoutMs = 15_000,
+        private readonly commit?: () => Promise<void>) {}
 
     async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
         if (request.method !== "POST" || request.url !== this.route) {
@@ -42,14 +43,24 @@ export class PbosNodeHttpAdapter {
                 throw new Error("Connector authentication does not authorize a different connector boundary.");
             }
             const result = await this.api.handle(payload);
-            this.respond(response, result.success ? 200 : 400, result);
+            await this.finish(response, result.success ? 200 : 400, result);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             const status = /body exceeds/i.test(message) ? 413 : /rate limit/i.test(message) ? 429
                 : /origin is not allowed/i.test(message) ? 403
                 : /authentication|credential|signature|timestamp|replay|scope denies/i.test(message) ? 401 : 400;
-            this.respond(response, status, { error: message });
+            await this.finish(response, status, { error: message });
         }
+    }
+
+    private async finish(response: ServerResponse, status: number, body: unknown): Promise<void> {
+        try {
+            await this.commit?.();
+        } catch {
+            this.respond(response, 503, { error: "Integration state unavailable." });
+            return;
+        }
+        this.respond(response, status, body);
     }
 
     private respond(response: ServerResponse, statusCode: number, body: unknown): void {

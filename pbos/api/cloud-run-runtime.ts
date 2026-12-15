@@ -1,3 +1,5 @@
+import { CloudStorageState } from "./cloud-storage-state";
+import type { IntegrationStateRepository } from "../integration";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import {
@@ -70,8 +72,7 @@ export function cloudRunRuntimeConfig(environment: NodeJS.ProcessEnv = process.e
 }
 
 export function createCloudRunIntegrationService(config: CloudRunRuntimeConfig): PbosIntegrationService {
-    mkdirSync(dirname(config.statePath), { recursive: true });
-    const repository = new FileIntegrationStateRepository(config.statePath);
+
     const credentials = new InMemoryConnectorCredentialRegistry();
     const secrets = new InMemoryConnectorSecretProvider();
     for (const source of config.trustBundle.credentials) {
@@ -96,33 +97,58 @@ export function createCloudRunIntegrationService(config: CloudRunRuntimeConfig):
     const domainApprovals = new Set(config.trustBundle.domainApprovalIds ?? []);
     const lifecycleApprovals = new Set(config.trustBundle.lifecycleApprovalIds ?? []);
     const runtimeActions = new Set(config.trustBundle.allowedRuntimeActions ?? []);
-    const api = new PbosV1Api(
-        command => certificationApprovals.has(command.approvalId),
-        command => domainApprovals.has(command.approvalId),
-        (actorId, action): AuthorizationDecision => ({
-            allowed: runtimeActions.has(action), actorId, action,
-            authorityId: "PBOS-CLOUD-RUN-GOVERNANCE",
-            reason: runtimeActions.has(action) ? "Action permitted by the deployed PBOS governance bundle."
-                : "Action denied by the deployed PBOS governance bundle."
-        }),
-        repository,
-        config.organizationId,
-        command => lifecycleApprovals.has(command.approvalId),
-        {
-            LIFECYCLE_EVENT: async payload => ({ accepted: true, payload }),
-            DATA_EXCHANGE: async payload => ({ accepted: true, payload })
-        }
-    );
-    const authenticator = new ConnectorHmacAuthenticator(credentials, secrets,
-        new RepositoryReplayNonceStore(repository));
-    return new PbosIntegrationService(new PbosNodeHttpAdapter(api, "/pbos/v1", authenticator,
-        new ConnectorRateLimiter(120, 60_000), 1_048_576, config.allowedOrigins));
+    const limiter = new ConnectorRateLimiter(120, 60_000);
+    const adapter = (repository: IntegrationStateRepository, commit?: () => Promise<void>) => {
+        const api = new PbosV1Api(
+            command => certificationApprovals.has(command.approvalId),
+            command => domainApprovals.has(command.approvalId),
+            (actorId, action): AuthorizationDecision => ({
+                allowed: runtimeActions.has(action), actorId, action,
+                authorityId: "PBOS-CLOUD-RUN-GOVERNANCE",
+                reason: runtimeActions.has(action) ? "Action permitted by the deployed PBOS governance bundle."
+                    : "Action denied by the deployed PBOS governance bundle."
+            }),
+            repository,
+            config.organizationId,
+            command => lifecycleApprovals.has(command.approvalId),
+            {
+                LIFECYCLE_EVENT: async payload => ({ accepted: true, payload }),
+                DATA_EXCHANGE: async payload => ({ accepted: true, payload })
+            }
+        );
+        const authenticator = new ConnectorHmacAuthenticator(credentials, secrets,
+            new RepositoryReplayNonceStore(repository));
+        return new PbosNodeHttpAdapter(api, "/pbos/v1", authenticator,
+            limiter, 1_048_576, config.allowedOrigins, 15_000, commit);
+    };
+    if (config.statePath.startsWith("gs://")) {
+        const storage = new CloudStorageState(config.statePath, config.organizationId);
+        return new PbosIntegrationService({ async handle(request, response) {
+            if (request.method !== "POST" || request.url !== "/pbos/v1") {
+                response.writeHead(404).end();
+                return;
+            }
+            try {
+                const transaction = await storage.open();
+                await adapter(transaction.repository, transaction.commit).handle(request, response);
+            } catch {
+                if (!response.headersSent) response.writeHead(503, { "Cache-Control": "no-store",
+                    "Content-Type": "application/json" }).end(JSON.stringify({error: "Integration state unavailable."}));
+            }
+        }});
+    }
+    if (config.statePath.includes("://")) throw new Error("Unsupported integration state URI.");
+    mkdirSync(dirname(config.statePath), { recursive: true });
+    return new PbosIntegrationService(adapter(new FileIntegrationStateRepository(config.statePath)));
 }
 
 export async function startCloudRunIntegrationService(
     environment: NodeJS.ProcessEnv = process.env
 ): Promise<PbosIntegrationService> {
     const config = cloudRunRuntimeConfig(environment);
+    if (config.statePath.startsWith("gs://")) {
+        await new CloudStorageState(config.statePath, config.organizationId).open();
+    }
     const service = createCloudRunIntegrationService(config);
     await service.start(config.port, config.host);
     return service;
