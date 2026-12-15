@@ -28,7 +28,7 @@ export interface RuntimeResilienceObservation {
 }
 
 const sha256 = /^sha256:[a-f0-9]{64}$/;
-const whole = (value: number): boolean => Number.isInteger(value) && value >= 0;
+const whole = (value: number): boolean => Number.isSafeInteger(value) && value >= 0;
 
 export function verifyRuntimeResilience(observation: RuntimeResilienceObservation): unknown {
     if (!observation.service.trim() || !observation.scenarioId.trim()) {
@@ -46,26 +46,28 @@ export function verifyRuntimeResilience(observation: RuntimeResilienceObservatio
     if (observation.successfulRequests + observation.rateLimitedRequests !== observation.totalRequests) {
         throw new Error("Every resilience request must be classified as successful or rate limited.");
     }
-    if (observation.rateLimitedRequests === 0 || observation.peakConcurrency > observation.configuredConcurrency) {
+    if (observation.rateLimitedRequests === 0 || observation.peakConcurrency === 0 || observation.peakConcurrency > observation.configuredConcurrency) {
         throw new Error("Rate or concurrency enforcement was not proven.");
     }
     if (observation.unexpectedFailures !== 0) throw new Error("Resilience exercise contains unexpected failures.");
-    if (observation.p95LatencyMs < 0 || observation.maximumP95LatencyMs <= 0
+    if (!Number.isFinite(observation.p95LatencyMs) || !Number.isFinite(observation.maximumP95LatencyMs)
+        || observation.p95LatencyMs < 0 || observation.maximumP95LatencyMs <= 0
         || observation.p95LatencyMs > observation.maximumP95LatencyMs) {
         throw new Error("Observed p95 latency exceeds the approved boundary.");
     }
     if (observation.anonymousConnectorStatus !== 401) throw new Error("Protected connector boundary did not fail closed.");
-    if (!sha256.test(observation.stateDigestBefore) || observation.stateDigestBefore !== observation.stateDigestAfter) {
+    if (typeof observation.stateDigestBefore !== "string" || !sha256.test(observation.stateDigestBefore) || observation.stateDigestBefore !== observation.stateDigestAfter) {
         throw new Error("Durable runtime state changed during the resilience exercise.");
     }
-    if (observation.failureInjections.length === 0 || observation.failureInjections.some(injection =>
+    if (!Array.isArray(observation.failureInjections) || observation.failureInjections.length === 0 || observation.failureInjections.some(injection =>
         !injection.dependency.trim() || !whole(injection.attempts) || injection.attempts === 0
-        || injection.denied !== injection.attempts || injection.sensitiveDataExposed)) {
+        || injection.denied !== injection.attempts || injection.sensitiveDataExposed !== false)) {
         throw new Error("Dependency failure injection did not deny every attempt without data exposure.");
     }
     const startedAt = Date.parse(observation.startedAt);
     const completedAt = Date.parse(observation.completedAt);
-    if (Number.isNaN(startedAt) || Number.isNaN(completedAt) || completedAt < startedAt) {
+    if (typeof observation.startedAt !== "string" || typeof observation.completedAt !== "string"
+        || Number.isNaN(startedAt) || Number.isNaN(completedAt) || completedAt < startedAt) {
         throw new Error("Resilience evidence contains an invalid execution window.");
     }
     return {

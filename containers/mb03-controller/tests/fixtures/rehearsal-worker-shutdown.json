@@ -1,0 +1,87 @@
+{
+  "providerPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAiY4oP+JlXEYk82radGb4tZhZUrSm+f+IkSP9HodJYYQ=\n-----END PUBLIC KEY-----\n",
+  "providerPublicKeySha256": "98eca66e1cee54f9fceff7c25190edb938f7877d1fe019a791e5e1613a2437c0",
+  "providerId": "fixture-provider",
+  "pins": {
+    "workerImage": "vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker@sha256:d3e2be0f9ca1b27e5fc839bef3f42fdafed1a04a4c227b600faf5110cae87b52",
+    "sandboxTeam": "team_uEIqx3HHy04a9D2ePf3NwRdl",
+    "sandboxProject": "prj_1zGe3VEqWFxaBgxRfKYPI9hafyg9",
+    "codexBinary": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+    "model": "gpt-4.1-mini",
+    "modelOrigin": "https://mb03-model-ingress.playbookseriesinc.org",
+    "modelAdminOrigin": "https://mb03-model-admin.playbookseriesinc.org"
+  },
+  "archive": {
+    "value": {
+      "binding": {
+        "approvalDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "authorityId": "reviewed-authority",
+        "deadline": "2026-12-02T23:59:45.000Z",
+        "fence": "97c62fe1-0b6f-4bf4-9a76-d508d1d8c5fb",
+        "mission": {
+          "allowedPaths": [
+            "docs/pbos-missions/MB03-MISSION-001.md"
+          ],
+          "attemptId": "964d9946-79c8-4185-bbdf-3594d0a735b5",
+          "environment": "DISPOSABLE",
+          "missionId": "MB03-MISSION-001",
+          "repository": "sgwalton87/playbook-platform",
+          "sourceSha": "b2c2259d67f30ca068f32cd1889542991f294e42",
+          "stateNamespace": "mb03-rehearsal-964d9946-79c8-4185-bbdf-3594d0a735b5",
+          "workerId": "vercel-pbos-canary-01"
+        }
+      },
+      "provision": {
+        "payload": {
+          "providerId": "fixture-provider",
+          "sandboxId": "sbx_fixture",
+          "bindingDigest": "dde9c7806c5d56b3930abf9bca687a7c9c85cd31457616ebce9413ff60e68e37",
+          "isolationProfile": "ef5b9794d9cd3ea42037e86d6c639de8aa18d66abdb8e9cbc3e8a4617f081367",
+          "issuedAt": "2026-12-02T23:58:42.000Z",
+          "expiresAt": "2026-12-02T23:59:45.000Z",
+          "credentialExpiresAt": "2026-12-02T23:59:45.000Z"
+        },
+        "signature": "b9deb9da21e3639e3d484b3e84dac8e8e16cb8a3b5473335d21302377a8a09e6ad13598ecd90691194bf0b894dae7667887baa55bd2ec4b69ee04cd0341c7503"
+      },
+      "receipt": {
+        "payload": {
+          "providerId": "fixture-provider",
+          "sandboxId": "sbx_fixture",
+          "bindingDigest": "dde9c7806c5d56b3930abf9bca687a7c9c85cd31457616ebce9413ff60e68e37",
+          "status": "SUCCEEDED",
+          "completedAt": "2026-12-02T23:58:53.000Z",
+          "outputsDigest": "dc3d964748a9683a3d76b58470f9f0428d974ed996e6a7789d7482c9646e3c19"
+        },
+        "signature": "95367a330b3bdb0103732b7a38accbb4833ea4cb6f2c24ab0add55a0f0097c72438a25952941600f149df98f7ac0f85c7f8bcd4029e5f8f2528ce7b46d2f350f"
+      },
+      "disposal": {
+        "payload": {
+          "providerId": "fixture-provider",
+          "sandboxId": "sbx_fixture",
+          "bindingDigest": "dde9c7806c5d56b3930abf9bca687a7c9c85cd31457616ebce9413ff60e68e37",
+          "status": "STOPPED_AND_REVOKED",
+          "disposedAt": "2026-12-02T23:58:56.000Z"
+        },
+        "signature": "ab9dbc8815f336add55b39eb00415a433ca4bb1e327560cff8c68c0c00eaa1fdffb307d6d7c1242bf81968ce8bab250d1cdeb0dc4184c528b003b34b2921d707"
+      },
+      "manifest": [
+        {
+          "path": "docs/pbos-missions/MB03-MISSION-001.md",
+          "digest": "07a79862f00be32b81657198b9a69e0d590cce401f4318508b523b5746277af6"
+        }
+      ],
+      "schema": "pbos.mb03.hosted-remote-worker.v1"
+    },
+    "retainUntil": "2027-03-02T23:59:00.000Z"
+  },
+  "otherSession": {
+    "payload": {
+      "providerId": "fixture-provider",
+      "sandboxId": "sbx_other",
+      "bindingDigest": "dde9c7806c5d56b3930abf9bca687a7c9c85cd31457616ebce9413ff60e68e37",
+      "status": "STOPPED_AND_REVOKED",
+      "disposedAt": "2026-12-02T23:58:56.000Z"
+    },
+    "signature": "66788933957a1c25d0c017d2db82918bc05b4fe6bb094577dcd949db8a46e6adc1231317397bb1bb94aa0f611eec08e539bd18ef447a6e4b5b029320d0e8b101"
+  }
+}

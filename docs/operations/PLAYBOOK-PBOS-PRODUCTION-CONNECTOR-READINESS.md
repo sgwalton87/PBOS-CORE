@@ -2,7 +2,9 @@
 
 **State: BLOCKED — production authority not verified.** This is an operator checklist, not an authorization or deployment receipt.
 
-## Current verified boundary
+The local preflight requires the exact HTTPS path `/pbos/v1` and canonical Base64 encoding of at least 32 signing bytes. It performs no network calls.
+
+## Historical boundary at issue creation
 - The deployed integration described by CIP-047 is **staging**, in `pbos-genesis-staging`, `us-west1`, service `pbos-v1-integration-staging`.
 - The Playbook Vercel project currently has fourteen `PBOS_*` variables scoped to Preview only; none to Production.
 - In production, Playbook's governed message publishing checks `PBOS_MESSAGING_JOURNEY_APPROVAL_ID` before attempting the signed PBOS request. The missing setting fails closed. Other PBOS endpoint and connector credentials are also missing, so adding only the journey ID is insufficient.

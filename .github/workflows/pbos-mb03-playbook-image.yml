@@ -1,0 +1,85 @@
+name: MB-03 Playbook Source Image (offline verification only)
+
+on:
+  pull_request:
+    paths:
+      - "containers/mb03-playbook/**"
+      - "pbos/master-builder/playbook-remote-mission.ts"
+      - "pbos/master-builder/hosted-playbook-proposal.ts"
+      - "pbos/boot/pps-canon-snapshot-verifier.ts"
+      - "pbos/production-runtime/tests/fixtures/mission-001-reviewed-output.md"
+      - "infra/mb03/mission-001-continuation-review.json"
+      - "pbos/master-builder/vercel-remote-provider.ts"
+      - "pbos/master-builder/codex-model-lease-broker.ts"
+      - "pbos/master-builder/remote-model-credential.ts"
+      - "pbos/tools/mb03-staging-model-broker-http.ts"
+      - "pbos/master-builder/tests/mb03-model-broker-http-stream.test.ts"
+      - "pbos/master-builder/tests/fixture-codex-tool-turn.py"
+      - "pbos/master-builder/tests/offline-worker/**"
+      - "pbos/master-builder/tests/mb03-playbook-vercel-provider.test.ts"
+      - "pbos/application-readiness/playbook-canon-phase-executor.ts"
+      - ".github/workflows/pbos-mb03-playbook-image.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - source: 'b2c2259d67f30ca068f32cd1889542991f294e42'
+            profile: rehearsal
+            check: 'verify (b2c2259d67f30ca068f32cd1889542991f294e42)'
+          - source: '1c313d5f1ce98569a2db940ee7a64e311459c1bf'
+            profile: rehearsal
+            check: 'verify (1c313d5f1ce98569a2db940ee7a64e311459c1bf)'
+          - source: 'b2c2259d67f30ca068f32cd1889542991f294e42'
+            profile: ack-drill
+            check: 'verify lost-ack worker and scripted patch (offline)'
+          - source: 'b2c2259d67f30ca068f32cd1889542991f294e42'
+            profile: mission
+            check: 'verify Mission 001 worker and canonical output (offline)'
+    env:
+      PLAYBOOK_SOURCE_SHA: ${{ matrix.source }}
+      MB03_OFFLINE_EDIT_PROFILE: ${{ matrix.profile }}
+    # Keep the disposable guest kernel on the Ubuntu LTS runner image.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check exact unmerged proposal SHA
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Build separate Playbook image locally (never publish)
+        run: |
+          docker build --platform linux/amd64 --build-arg "PLAYBOOK_SOURCE_SHA=$PLAYBOOK_SOURCE_SHA" --tag pbos-mb03-playbook:ci containers/mb03-playbook
+      - name: Verify pinned Playbook source and Codex without any network
+        run: |
+          docker run --rm --network none --read-only --entrypoint /bin/sh \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/containers/mb03-playbook/smoke.sh,dst=/checks/smoke.sh,readonly" \
+            pbos-mb03-playbook:ci /checks/smoke.sh "$PLAYBOOK_SOURCE_SHA"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install Ubuntu packages and prepare KVM
+        timeout-minutes: 8
+        run: |
+          apt_network=(-o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25)
+          sudo apt-get "${apt_network[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_network[@]}" install -y --no-install-recommends qemu-system-x86 linux-image-virtual initramfs-tools
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+      - name: Rehearse bootstrap, unprivileged Codex transport and exact-file collection offline
+        timeout-minutes: 5
+        run: bash pbos/master-builder/tests/offline-worker/rehearse.sh
+      - name: Assert no publication or execution
+        run: |
+          echo "Image was built only on the ephemeral GitHub runner."
+          echo "No registry push, protected dispatch, sandbox, model call, or mission approval."

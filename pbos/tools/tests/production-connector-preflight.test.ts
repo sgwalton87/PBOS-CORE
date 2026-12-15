@@ -3,14 +3,25 @@ import { inspectProductionConnector } from "../production-connector-preflight";
 
 const valid = {
   PBOS_ENVIRONMENT:"production",
-  PBOS_API_URL:"https://pbos.example.com",
+  PBOS_API_URL:"https://pbos.example.com/pbos/v1",
   PBOS_ORGANIZATION_ID:"org-prod",
   PBOS_CONNECTOR_ID:"connector-prod",
   PBOS_CONNECTOR_KEY_ID:"key-prod",
-  PBOS_CONNECTOR_SECRET_BASE64:"cHJvZC1jb25uZWN0b3I=",
+  PBOS_CONNECTOR_SECRET_BASE64:Buffer.alloc(32, 7).toString("base64"),
   PBOS_MESSAGING_JOURNEY_APPROVAL_ID:"approval-prod-001",
 };
 describe("production connector preflight", () => {
+  it.each(["", "/pbos", "/pbos/v1/", "/other", "/pbos/v1?debug=1"])("rejects endpoint suffix %j", suffix => {
+    const result = inspectProductionConnector({ ...valid, PBOS_API_URL: "https://pbos.example.com" + suffix });
+    expect(result.readyForOperatorVerification).toBe(false);
+    expect(result.invalid).toHaveLength(1);
+  });
+  it.each([Buffer.alloc(31, 7).toString("base64"), valid.PBOS_CONNECTOR_SECRET_BASE64 + "!"])(
+    "rejects truncated or malformed material without echoing it", key => {
+      const result = inspectProductionConnector({ ...valid, PBOS_CONNECTOR_SECRET_BASE64: key });
+      expect(result.readyForOperatorVerification).toBe(false);
+      expect(JSON.stringify(result)).not.toContain(key);
+    });
   it("fails closed without configuration", () => {
     const result = inspectProductionConnector({});
     expect(result.readyForOperatorVerification).toBe(false);

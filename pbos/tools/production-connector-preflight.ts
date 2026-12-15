@@ -22,13 +22,19 @@ export function inspectProductionConnector(env: Record<string,string|undefined>)
     try {
       const url = new URL(endpoint);
       if (url.protocol !== "https:") invalid.push("PBOS_API_URL must use HTTPS");
+      if (url.pathname !== "/pbos/v1") invalid.push("PBOS_API_URL must target /pbos/v1");
       if (url.username || url.password || url.search || url.hash) invalid.push("PBOS_API_URL must not embed credentials or query parameters");
       if (/(?:staging|preview|localhost|127\.0\.0\.1)/i.test(url.hostname)) invalid.push("PBOS_API_URL points to a non-production host");
     } catch { invalid.push("PBOS_API_URL is not a valid URL"); }
   }
   if (env.PBOS_ENVIRONMENT !== "production") invalid.push("PBOS_ENVIRONMENT must explicitly equal production");
   const secret = env.PBOS_CONNECTOR_SECRET_BASE64;
-  if (secret?.trim() && !/^[a-zA-Z0-9+/]+={0,2}$/.test(secret.trim())) invalid.push("PBOS_CONNECTOR_SECRET_BASE64 must be base64");
+  if (secret?.trim()) {
+    const bytes = Buffer.from(secret, "base64");
+    if (bytes.length < 32 || bytes.toString("base64") !== secret) {
+      invalid.push("PBOS_CONNECTOR_SECRET_BASE64 must encode at least 32 bytes in canonical base64");
+    }
+  }
   if (env.PBOS_MESSAGING_JOURNEY_APPROVAL_ID && /(?:staging|preview|synthetic|test)/i.test(env.PBOS_MESSAGING_JOURNEY_APPROVAL_ID))
     invalid.push("Messaging journey approval appears scoped to staging or synthetic testing");
   return { readyForOperatorVerification: missing.length === 0 && invalid.length === 0, missing, invalid };
