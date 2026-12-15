@@ -8,35 +8,181 @@ on:
     paths:
       - Dockerfile.mb03-playbook-controller
       - containers/mb03-playbook/controller-smoke.sh
-      - .github/workflows/mb03-playbook-controller-image.yml
+      # Runtime-owned inputs only; audit-only scripts must not republish or rerun readiness.
+      - containers/mb03-controller/stage-secrets.sh
+      - containers/mb03-controller/staging-smoke.sh
+      - containers/mb03-controller/pin-readiness.sh
+      - job.mb03-readiness.yaml
+      - infra/mb03/mission-001-continuation-review.json
       - pbos/tools/mb03-protected-playbook-codex.ts
+      - pbos/tools/mb03-mission-package.ts
+      - pbos/genesis-state/gcs-disposable-state.ts
+      - pbos/genesis-state/gcs-state-request.cjs
+      - pbos/genesis-state/mb03-storage-routes.*
       - pbos/production-runtime/**
       - pbos/master-builder/**
       - package-lock.json
       - package.json
   pull_request:
     paths:
+      - package.json
+      - package-lock.json
+      - scripts/verify-mb03-forward.sh
+      - tests/mission-forward-*.test.ts
+      - pbos/production-runtime/mission-forward-*.ts
+      - pbos/production-runtime/forward-host-observation.ts
+      - pbos/production-runtime/hosted-forward-continuation.ts
+      - pbos/tools/mb03-verify-terminal-delivery.ts
+      - infra/neon/**
+      - pbos/production-runtime/github-app-playbook-pr-api.ts
+      - tests/github-app-playbook-pr-api.test.ts
+      - pbos/production-runtime/tests/disposable-publication.test.ts
+      - pbos/production-runtime/tests/fixtures/disposable-publication-provider.ts
+      - pbos/production-runtime/neon-fenced-lease-provider.ts
+      - pbos/production-runtime/neon-fenced-mission-checkpoint.ts
+      - pbos/production-runtime/neon-mission-approval-nonce-ledger.ts
+      - tests/hosted-postgres-persistence.ts
+      - infra/mb03/hosted-lease-controller.index.json
       - Dockerfile.mb03-playbook-controller
       - containers/mb03-playbook/controller-smoke.sh
+      - containers/mb03-controller/stage-secrets.sh
+      - containers/mb03-controller/staging-smoke.sh
+      - containers/mb03-controller/pin-readiness.sh
+      - job.mb03-readiness.yaml
+      - infra/mb03/**
+      - pbos/tools/mb03-protected-playbook-codex.ts
+      - pbos/tools/mb03-mission-package.ts
+      - pbos/tools/mb03-rehearsal-state.ts
+      - pbos/genesis-state/gcs-disposable-state.ts
+      - pbos/genesis-state/gcs-state-request.cjs
+      - pbos/genesis-state/mb03-storage-routes.*
+      - pbos/tools/tests/mb03-*.test.ts
       - .github/workflows/mb03-playbook-controller-image.yml
+      - containers/mb03-controller/verify-existing-readiness.py
+      - containers/mb03-controller/tests/test_existing_readiness.py
+      - containers/mb03-controller/worker_boot.py
+      - containers/mb03-controller/tests/test_worker_boot.py
+      - containers/mb03-controller/successor_handoff.py
+      - containers/mb03-controller/continuation_review.py
+      - containers/mb03-controller/tests/test_continuation_review.py
+      - containers/mb03-controller/tests/test_terminal_handoff.py
+      - containers/mb03-controller/recovery_handoff.py
+      - containers/mb03-controller/recovery_custodian.py
+      - containers/mb03-controller/rehearsal_gate.py
+      - containers/mb03-controller/rehearsal_manifest.py
+      - containers/mb03-controller/rehearsal_readiness.py
+      - containers/mb03-controller/rehearsal_execution_manifest.py
+      - containers/mb03-controller/rehearsal_execution_preflight.py
+      - containers/mb03-controller/rehearsal_storage_access.py
+      - pbos/tools/mb03-verify-rehearsal-shutdown.ts
+      - containers/mb03-controller/tests/fixtures/rehearsal-worker-shutdown.json
+      - containers/mb03-controller/tests/test_rehearsal_gate.py
+      - containers/mb03-controller/tests/test_rehearsal_manifest.py
+      - containers/mb03-controller/tests/test_rehearsal_readiness.py
+      - containers/mb03-controller/tests/test_rehearsal_storage_access.py
+      - pbos/master-builder/remote-model-credential.ts
+      - pbos/master-builder/remote-dispatch-journal.ts
+      - pbos/master-builder/tests/mb032-vercel-canary.test.ts
+      - .github/workflows/mb03-rehearse-worker-edit.yml
+      - containers/mb03-controller/tests/test_recovery_handoff.py
+      - containers/mb03-controller/writer_handoff.py
+      - containers/mb03-controller/writer_custodian.py
+      - containers/mb03-controller/tests/test_writer_handoff.py
+      - containers/mb03-controller/writer-readiness.py
+      - containers/mb03-controller/tests/test_writer_readiness.py
   workflow_dispatch:
+    inputs:
+      publish_image_source_sha:
+        description: Optional exact main SHA for protected image publication only
+        required: false
+        type: string
+      readiness_manifest_sha256:
+        description: Exact authorized manifest for one update and check of the existing staging readiness job (leave both inputs blank for build only)
+        required: false
+        type: string
+      successor_image_digest:
+        description: Exact published controller digest for the reviewed promotion or continuation
+        type: string
+      writer_action:
+        description: Separate protected action on the existing readiness job
+        type: choice
+        options: [none, update, check, inspect-completed, verify-worker-boot, recover-mission-001, promote-mission-001-continuation, mission-001-continuation]
+        default: none
+      writer_manifest_sha256:
+        description: Approved writer manifest SHA-256, or the deployed signed job spec SHA-256 for recovery
+        type: string
+      writer_secret_version:
+        description: Approved unused writer version for check or recovery (never a credential)
+        type: string
 
 permissions:
   contents: read
 concurrency:
-  group: mb03-cloudrun-controller-image-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ (inputs.readiness_manifest_sha256 || (inputs.writer_action && inputs.writer_action != 'none')) && 'mb03-existing-readiness' || format('mb03-cloudrun-controller-image-{0}', github.ref) }}
+  cancel-in-progress: ${{ inputs.readiness_manifest_sha256 == '' && (inputs.writer_action == '' || inputs.writer_action == 'none') }}
 
 jobs:
-  offline-build:
-    name: Build and test protected controller image — no mission
-    if: github.repository == 'sgwalton87/PBOS-CORE'
+  successor-contract:
+    name: Test terminal successor on exact PR head
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - name: Verify the operator forward command on exact PR head
+        run: npm run verify:mb03:forward
+      - name: Verify lease contention, checkpoint fencing and restore on isolated PostgreSQL
+        run: node --import tsx tests/hosted-postgres-persistence.ts
+      - name: Verify the custodian and signer display the same continuation
+        shell: bash
+        env:
+          PYTHONPATH: containers/mb03-controller
+        run: |
+          set -euo pipefail
+          node --import tsx pbos/tools/mb03-sign-mission.ts --preview-terminal-successor |
+            python3 -c 'import json, sys; from recovery_custodian import TerminalCustody; TerminalCustody(None, None, None).check_preview(json.load(sys.stdin))'
+      - run: ./node_modules/.bin/vitest run pbos/master-builder/tests/mb032-vercel-canary.test.ts pbos/master-builder/tests/mb03-playbook-vercel-provider.test.ts
+      - run: ./node_modules/.bin/vitest run pbos/tools/tests/mb03-rehearsal-storage.test.ts pbos/tools/tests/mb03-rehearsal-state.test.ts pbos/tools/tests/mb03-disposable-state-writer.test.ts pbos/master-builder/tests/gcs-hosted-evidence.test.ts
+  offline-build:
+    name: Build and test protected controller image — no mission
+    if: github.repository == 'sgwalton87/PBOS-CORE' && (!inputs.writer_action || inputs.writer_action == 'none') && (!inputs.readiness_manifest_sha256 || inputs.publish_image_source_sha)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Validate manual image publication scope
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_image_source_sha
+        shell: bash
+        env:
+          REQUESTED_SHA: ${{ inputs.publish_image_source_sha }}
+          READINESS_MANIFEST: ${{ inputs.readiness_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          test -z "$READINESS_MANIFEST"
+          test "$GITHUB_REF" = refs/heads/main
+          test "$REQUESTED_SHA" = "$GITHUB_SHA"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Exercise the one-shot readiness guards without cloud credentials
+        run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_existing_readiness.py
+      - name: Test writer readiness handoff offline
+        run: python3 -m unittest discover -s containers/mb03-controller/tests -p 'test_writer*.py'
+      - name: Rehearse terminal successor handoff offline
+        run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_terminal_handoff.py
+      - name: Rehearse paired recovery handoff offline
+        run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_recovery_handoff.py
+      - name: Exercise the single boot and historical receipt guards offline
+        run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_worker_boot.py
       - name: Verify source and build non-root controller
         shell: bash
         run: |
@@ -48,15 +194,193 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+          docker run --rm --user node --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
             --mount "type=bind,src=$GITHUB_WORKSPACE/containers/mb03-playbook/controller-smoke.sh,dst=/checks/smoke.sh,readonly" \
             --entrypoint /bin/sh pbos-mb03-controller:offline /checks/smoke.sh
+      - name: Exercise root-owned synthetic secret staging, privilege drop and fail-closed paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            --tmpfs /run:rw,nosuid,nodev,size=4m \
+            --tmpfs /var/lib:rw,nosuid,nodev,size=4m \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/containers/mb03-controller/staging-smoke.sh,dst=/checks/staging-smoke.sh,readonly" \
+            --entrypoint /bin/sh pbos-mb03-controller:offline /checks/staging-smoke.sh
+      - name: Validate digest pinning is fail-closed without cloud access
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:$(printf 'a%.0s' {1..64})"
+          sh containers/mb03-controller/pin-readiness.sh "$image" "$RUNNER_TEMP/mb03-pinned-smoke.yaml"
+          grep -Fq "image: $image" "$RUNNER_TEMP/mb03-pinned-smoke.yaml"
+          if sh containers/mb03-controller/pin-readiness.sh "not-a-digest" "$RUNNER_TEMP/mb03-invalid.yaml"; then
+            echo "invalid image accepted" >&2
+            exit 1
+          fi
+
+  update-existing-readiness:
+    name: Check the interrupted Mission 001 recovery package once
+    if: >-
+      github.event_name == 'workflow_dispatch' && (!inputs.writer_action || inputs.writer_action == 'none') && !inputs.publish_image_source_sha && github.run_attempt == '1' &&
+      github.repository == 'sgwalton87/PBOS-CORE' && github.ref == 'refs/heads/main' &&
+      inputs.readiness_manifest_sha256 == '5e816c2d9e840f1ee88ab34427dd4f1c361f8b12bc78f9a5a5d129b72e27aa57'
+    runs-on: ubuntu-latest
+    environment: pbos-genesis-staging
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check one-shot update and execution guards
+        run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_existing_readiness.py
+      - name: Verify pinned recovery-package manifest before authentication
+        run: echo "5e816c2d9e840f1ee88ab34427dd4f1c361f8b12bc78f9a5a5d129b72e27aa57  infra/mb03/job.recovery-package.review-only.yaml" | sha256sum --check
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Update existing readiness job and capture the single execution ID
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -u containers/mb03-controller/verify-existing-readiness.py "infra/mb03/job.recovery-package.review-only.yaml" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  writer-readiness:
+    name: Writer readiness ${{ inputs.writer_action }} only ${{ inputs.writer_secret_version }}
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      (inputs.writer_action == 'update' || inputs.writer_action == 'check' || inputs.writer_action == 'inspect-completed') &&
+      !inputs.publish_image_source_sha && !inputs.readiness_manifest_sha256 &&
+      github.repository == 'sgwalton87/PBOS-CORE' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: pbos-genesis-staging
+    permissions:
+      contents: read
+      issues: read
+      id-token: write
+    env:
+      MODE: ${{ inputs.writer_action }}
+      MANIFEST_SHA: ${{ inputs.writer_manifest_sha256 }}
+      VERSION: ${{ inputs.writer_secret_version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify reviewed writer manifest before cloud authentication
+        run: |
+          set -euo pipefail
+          test "$MANIFEST_SHA" = "4193f009fe11cd68e1f6742ac510546a50e28872bdb1d7737ecec6d831125de8"
+          if [[ "$MODE" == check ]]; then [[ "$VERSION" =~ ^[1-9][0-9]{0,17}$ && "$VERSION" -gt 4 ]]; else test -z "$VERSION"; fi
+          echo "$MANIFEST_SHA  infra/mb03/job.writer-readiness.review-only.yaml" | sha256sum --check
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read the completed writer execution and its receipt only
+        if: inputs.writer_action == 'inspect-completed'
+        shell: bash
+        run: python3 -u containers/mb03-controller/writer-readiness.py inspect-completed "$MANIFEST_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Verify interrupted readiness baseline
+        if: inputs.writer_action == 'check'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api 'repos/sgwalton87/PBOS-CORE/issues/95/comments?per_page=1' --silent
+          python3 containers/mb03-controller/writer-readiness.py preflight "$MANIFEST_SHA" "$VERSION"
+          echo "WRITER_BASELINE_TIME=$(date -u +%s)" >> "$GITHUB_ENV"
+      - name: Await approved custodian grant and check readiness
+        if: inputs.writer_action == 'check'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -u containers/mb03-controller/writer-readiness.py check "$MANIFEST_SHA" "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: Apply independently approved readiness update
+        if: inputs.writer_action == 'update'
+        run: |
+          set -euo pipefail
+          python3 -u containers/mb03-controller/writer-readiness.py update "$MANIFEST_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  worker-boot:
+    name: Verify the staging worker boots and stops once
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.actor_id == '294628948' && github.repository == 'sgwalton87/PBOS-CORE' &&
+      github.ref == 'refs/heads/main' && inputs.writer_action == 'verify-worker-boot' &&
+      !inputs.publish_image_source_sha && !inputs.readiness_manifest_sha256 &&
+      inputs.writer_manifest_sha256 == '13720790fb13f8f438cd86a3d00cb089bd73251bc5b3acdbbf9705fe5865b816' && !inputs.writer_secret_version
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: pbos-genesis-staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Update only readiness image and verify one boot execution
+        run: python3 -u containers/mb03-controller/worker_boot.py | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
+  recover-mission-001:
+    name: Recover interrupted Mission 001 once / writer ${{ inputs.writer_secret_version }}
+    env:
+      RECOVERY_WRITER_VERSION: ${{ inputs.writer_secret_version }}
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.actor_id == '294628948' && github.repository == 'sgwalton87/PBOS-CORE' &&
+      github.ref == 'refs/heads/main' && inputs.writer_action == 'recover-mission-001' &&
+      inputs.writer_manifest_sha256 == 'a6835b2bea93cb8a89f40df553392cd9fbdeba04fe8a9e8a0212742d383918f9' &&
+      inputs.writer_secret_version && !inputs.publish_image_source_sha && !inputs.readiness_manifest_sha256
+    runs-on: ubuntu-latest
+    environment: pbos-genesis-staging
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      issues: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Verify signed job and prior writer receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api 'repos/sgwalton87/PBOS-CORE/issues/95/comments?per_page=1' --silent
+          python3 -u containers/mb03-controller/recovery_handoff.py preflight
+          echo "RECOVERY_BASELINE_TIME=$(date -u +%s)" >> "$GITHUB_ENV"
+      - name: Await exact recovery authorization and submit once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -u containers/mb03-controller/recovery_handoff.py handoff
 
   publish-staging-image:
     name: Publish controller image to existing pbos-executor — no Cloud Run deploy
     needs: offline-build
     if: >-
-      github.event_name == 'push' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+        (!inputs.writer_action || inputs.writer_action == 'none') && !inputs.readiness_manifest_sha256 && inputs.publish_image_source_sha == github.sha)) &&
       github.repository == 'sgwalton87/PBOS-CORE' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -91,8 +415,114 @@ jobs:
           gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
           docker build --pull --file Dockerfile.mb03-playbook-controller --tag "$IMAGE" .
           docker push "$IMAGE"
+          DIGEST="$(gcloud artifacts docker images describe "$IMAGE" --format='value(image_summary.digest)')"
+          PINNED="us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@$DIGEST"
+          docker buildx imagetools inspect --raw "$PINNED" > "$RUNNER_TEMP/mb03-controller-manifest.json"
+          test "sha256:$(sha256sum "$RUNNER_TEMP/mb03-controller-manifest.json" | cut -d ' ' -f 1)" = "$DIGEST"
+          sh containers/mb03-controller/pin-readiness.sh "$PINNED" "$RUNNER_TEMP/mb03-readiness-pinned.yaml"
+          echo "PINNED=$PINNED" >> "$GITHUB_ENV"
           echo "## MB-03 dedicated controller staging image" >> "$GITHUB_STEP_SUMMARY"
           echo "- Image reference: $IMAGE" >> "$GITHUB_STEP_SUMMARY"
           echo "- Code commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Pinned image: $PINNED" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Readiness manifest artifact generated; no Cloud Run job replaced" >> "$GITHUB_STEP_SUMMARY"
           echo "- Existing repository: pbos-executor / us-west1" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Not** an activated job; no secrets, Genesis mounts, mission or Cloud Run execution." >> "$GITHUB_STEP_SUMMARY"
+      - name: Validate image-pinned readiness manifest offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          readiness=pbos-mb03-playbook-readiness
+          manifest="$RUNNER_TEMP/mb03-readiness-pinned.yaml"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -f "$manifest"
+          grep -Fqx "  name: $readiness" "$manifest"
+          grep -Fq "image: $PINNED" "$manifest"
+          grep -Fq -- "- --verify-bindings" "$manifest"
+          grep -Fq -- 'value: "false"' "$manifest"
+          grep -Fq 'readOnly: true' "$manifest"
+          grep -Fq "maxRetries: 0" "$manifest"
+          if grep -Fq "mb03-provider-signing-key" "$manifest" ||
+             grep -Fq 'value: "true"' "$manifest" ||
+             grep -Fq "name: pbos-mb03-playbook-codex" "$manifest"; then
+            echo "BLOCKED: readiness manifest could enable signed execution" >&2
+            exit 2
+          fi
+      - name: Preserve digest-pinned non-mission readiness manifest for separate review
+        uses: actions/upload-artifact@v4
+        with:
+          name: mb03-readiness-pinned-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/mb03-readiness-pinned.yaml
+            ${{ runner.temp }}/mb03-controller-manifest.json
+          if-no-files-found: error
+          retention-days: 7
+
+  mission-001-continuation:
+    name: Mission 001 reviewed continuation
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.actor_id == '294628948' && github.repository == 'sgwalton87/PBOS-CORE' &&
+      github.ref == 'refs/heads/main' && inputs.successor_image_digest &&
+      !inputs.publish_image_source_sha && !inputs.readiness_manifest_sha256 &&
+      inputs.writer_manifest_sha256 == 'a237997d338592f635826878c3b9b7763adbaf90ca68429175e3a89f92e56ec4' &&
+      ((inputs.writer_action == 'promote-mission-001-continuation' && !inputs.writer_secret_version) ||
+       (inputs.writer_action == 'mission-001-continuation' && inputs.writer_secret_version == '13'))
+    runs-on: ubuntu-latest
+    environment: pbos-genesis-staging
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      issues: read
+      id-token: write
+    env:
+      SUCCESSOR_IMAGE: ${{ inputs.successor_image_digest }}
+      RECOVERY_WRITER_VERSION: ${{ inputs.writer_secret_version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Verify protected controller publication and Linux image
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SUCCESSOR_IMAGE" =~ ^sha256:[a-f0-9]{64}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          repo=us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller
+          image_source="$GITHUB_SHA"
+          if [[ -n "$RECOVERY_WRITER_VERSION" ]]; then
+            image_source=$(python3 containers/mb03-controller/successor_handoff.py --deployed-image-source)
+          fi
+          test "$(gcloud artifacts docker images describe "$repo:$image_source" --format='value(image_summary.digest)')" = "$SUCCESSOR_IMAGE"
+          gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
+          docker buildx imagetools inspect --raw "$repo@$SUCCESSOR_IMAGE" > "$RUNNER_TEMP/manifest.json"
+          if jq -e 'has("manifests")' "$RUNNER_TEMP/manifest.json" >/dev/null; then
+            amd64=$(jq -er '[.manifests[] | select(.platform.os=="linux" and .platform.architecture=="amd64") | .digest] | select(length==1) | .[0]' "$RUNNER_TEMP/manifest.json")
+          else
+            docker buildx imagetools inspect "$repo@$SUCCESSOR_IMAGE" --format '{{json .Image}}' | jq -e '.os=="linux" and .architecture=="amd64"' >/dev/null
+            amd64=$SUCCESSOR_IMAGE
+          fi
+          [[ "$amd64" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "SUCCESSOR_AMD64=$amd64" >> "$GITHUB_ENV"
+      - name: Apply independently approved image-only rollout
+        if: inputs.writer_action == 'promote-mission-001-continuation'
+        run: python3 -u containers/mb03-controller/successor_handoff.py --apply
+      - name: Verify successor controller and prior receipts
+        if: inputs.writer_action == 'mission-001-continuation'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api 'repos/sgwalton87/PBOS-CORE/issues/95/comments?per_page=1' --silent
+          python3 -u containers/mb03-controller/successor_handoff.py preflight
+          echo "RECOVERY_BASELINE_TIME=$(date -u +%s)" >> "$GITHUB_ENV"
+      - name: Await successor signature and owner nonce
+        if: inputs.writer_action == 'mission-001-continuation'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -u containers/mb03-controller/successor_handoff.py handoff

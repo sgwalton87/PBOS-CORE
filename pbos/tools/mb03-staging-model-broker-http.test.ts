@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Readable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 import { CodexModelLeaseBroker } from "../master-builder/codex-model-lease-broker";
@@ -22,19 +22,21 @@ function fixture() {
     input.method = method;
     input.url = path;
     input.headers = { host, "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) };
-    let code = 200;
-    let payload: Buffer = Buffer.alloc(0);
+    const chunks: Buffer[] = [];
     const headers: Record<string, string> = {};
-    const response = {
-      get headersSent() { return false; },
-      setHeader(key: string, value: string) { headers[key.toLowerCase()] = value; return this; },
-      writeHead(status: number) { code = status; return this; },
-      end(data?: Buffer | string) { payload = Buffer.isBuffer(data) ? data : Buffer.from(data ?? ""); return this; },
-      get statusCode() { return code; },
-      set statusCode(status: number) { code = status; },
-    } as unknown as ServerResponse;
-    await handler(input, response);
-    return { code, body: payload.length ? payload.toString("utf8") : "", headers };
+    const response = Object.assign(new Writable({
+      write(chunk, _encoding, done) { chunks.push(Buffer.from(chunk)); done(); },
+    }), {
+      statusCode: 200,
+      headersSent: false,
+      writeHead(status: number) { response.statusCode = status; return response; },
+      setHeader(name: string, value: string) { headers[name.toLowerCase()] = value; },
+      removeHeader(name: string) { delete headers[name.toLowerCase()]; },
+    });
+    await handler(input, response as unknown as ServerResponse);
+    expect(response.listenerCount("close")).toBe(0);
+    expect(response.writableEnded).toBe(true);
+    return { code: response.statusCode, body: Buffer.concat(chunks).toString("utf8"), headers };
   };
   return { send, upstream };
 }

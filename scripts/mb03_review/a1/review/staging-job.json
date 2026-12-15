@@ -1,0 +1,24 @@
+{
+  "classification": "VERIFIED LIVE, authorized read-only job metadata",
+  "collectedAt": "2026-12-13T00:01:36.945925+00:00",
+  "project": "pbos-genesis-staging",
+  "region": "us-west1",
+  "job": "pbos-mb03-playbook-rehearsal",
+  "jobUid": "485557e6-0c7a-4bfa-9a7c-178a996e7b38",
+  "generation": 26,
+  "observedGeneration": 26,
+  "executionCount": 24,
+  "ready": "True",
+  "controllerImage": "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:ce27d24d25f4e2111d6ba9e1b291ed805270fc674b9e5af5c54a7741b17c2c38",
+  "args": [
+    "./node_modules/.bin/tsx",
+    "pbos/tools/mb03-protected-playbook-codex.ts",
+    "--verify-rehearsal-bindings"
+  ],
+  "flags": {
+    "PBOS_MISSION_EXECUTION_APPROVED": "false",
+    "PBOS_REHEARSAL_EXECUTION_APPROVED": "false"
+  },
+  "maxRetries": 0,
+  "serviceAccount": "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com"
+}

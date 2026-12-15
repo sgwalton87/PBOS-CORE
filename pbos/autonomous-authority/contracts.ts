@@ -1,26 +1,29 @@
-export type AuthorityMode = "READ_ONLY" | "HUMAN_GATED" | "DELEGATED_AUTONOMY";
+export const AUTHORITY_MODES = ["READ_ONLY", "HUMAN_GATED", "DELEGATED_AUTONOMY"] as const;
+export type AuthorityMode = typeof AUTHORITY_MODES[number];
 export type ActionRisk = "LOW" | "MEDIUM" | "HIGH" | "IRREVERSIBLE";
 
-export type BuildAction =
-    | "INSPECT_REPOSITORY"
-    | "READ_SYSTEM_STATUS"
-    | "CREATE_BUILD_PLAN"
-    | "PROPOSE_CHANGE"
-    | "MODIFY_APPLICATION_CODE"
-    | "CREATE_TESTS"
-    | "UPDATE_DOCUMENTATION"
-    | "CREATE_COMMIT"
-    | "PUSH_BRANCH"
-    | "OPEN_DRAFT_PR"
-    | "RUN_VALIDATION"
-    | "APPLY_STAGING_MIGRATION"
-    | "DEPLOY_STAGING"
-    | "MERGE_MAIN"
-    | "DEPLOY_PRODUCTION"
-    | "DESTRUCTIVE_MIGRATION"
-    | "MANAGE_SECRETS"
-    | "CERTIFY_SYSTEM"
-    | "CROSS_REPOSITORY_CHANGE";
+export const BUILD_ACTIONS = [
+    "INSPECT_REPOSITORY",
+    "READ_SYSTEM_STATUS",
+    "CREATE_BUILD_PLAN",
+    "PROPOSE_CHANGE",
+    "MODIFY_APPLICATION_CODE",
+    "CREATE_TESTS",
+    "UPDATE_DOCUMENTATION",
+    "CREATE_COMMIT",
+    "PUSH_BRANCH",
+    "OPEN_DRAFT_PR",
+    "RUN_VALIDATION",
+    "APPLY_STAGING_MIGRATION",
+    "DEPLOY_STAGING",
+    "MERGE_MAIN",
+    "DEPLOY_PRODUCTION",
+    "DESTRUCTIVE_MIGRATION",
+    "MANAGE_SECRETS",
+    "CERTIFY_SYSTEM",
+    "CROSS_REPOSITORY_CHANGE",
+] as const;
+export type BuildAction = typeof BUILD_ACTIONS[number];
 
 export const PROTECTED_BUILD_ACTIONS: readonly BuildAction[] = [
     "MERGE_MAIN",
@@ -48,6 +51,11 @@ export interface AutonomousBuildGrant {
     readonly expiresAt: Date;
     readonly revokedAt?: Date;
     readonly revocationReason?: string;
+}
+
+/** A partial historical revocation also closes the grant until independently reconciled. */
+export function hasBuildGrantRevocation(grant: AutonomousBuildGrant): boolean {
+    return grant.revokedAt !== undefined || grant.revocationReason !== undefined;
 }
 
 export interface BuildAuthorityRequest {

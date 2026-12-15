@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 const homes: string[] = [];
 const home = () => { const p = mkdtempSync(join(tmpdir(), "mb03-new-epoch-")); homes.push(p); return p; };
 const run = (dir: string, approved = "true") => spawnSync(process.execPath, [
-  "node_modules/tsx/dist/cli.mjs", "pbos/tools/mb03-new-genesis-epoch-bootstrap.ts"
+  "--import", "tsx", "pbos/tools/mb03-new-genesis-epoch-bootstrap.ts"
 ], { cwd: process.cwd(), encoding: "utf8", env: {
   ...process.env, PBOS_STATE_HOME: dir, PBOS_NEW_EPOCH_APPROVED: approved,
   PBOS_EPOCH_ORGANIZATION_ID: "playbook-series-inc",

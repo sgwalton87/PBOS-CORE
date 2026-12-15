@@ -11,6 +11,7 @@ import { hostedMissionScopeDigest } from "../hosted-signed-mission-approval";
 import type { HostedExecutionDependencies } from "../hosted-approved-mission";
 import { evidenceDigest, evidenceJson, evidenceSignatureInput } from "../../master-builder/remote-attestation";
 import { RemoteEvidenceArchive } from "../../master-builder/remote-evidence-archive";
+import { inspectMb03Recovery } from "../../master-builder/mb03-disposable-mission";
 import {
     REMOTE_DISPOSAL_DOMAIN, REMOTE_PROVISION_DOMAIN, REMOTE_RETURN_DOMAIN
 } from "../../master-builder/trusted-remote-worker";
@@ -149,6 +150,9 @@ describe("MB-03 hosted signed remote worker boundary", () => {
         expect(f.provider.provision).toHaveBeenCalledOnce();
         expect(f.provider.execute).toHaveBeenCalledOnce();
         expect(f.provider.dispose).toHaveBeenCalledOnce();
+        // Hosted dispatch is journaled outside Genesis. Its local state alone
+        // cannot establish that dispatch never happened, even after a return.
+        expect(inspectMb03Recovery(f.state, result.runs[0].runId).phase).toBe("HOSTED_JOURNAL_REQUIRED");
         expect(f.commit).toHaveBeenCalledOnce();
         const checkpoint = JSON.parse(Buffer.from(f.sealCheckpoint.mock.calls[0][0]).toString("utf8"));
         expect(checkpoint.contentBase64).toBe(Buffer.from(f.content).toString("base64"));
@@ -195,6 +199,43 @@ describe("MB-03 hosted signed remote worker boundary", () => {
         })).rejects.toThrow("disposal");
         expect(f.commit).not.toHaveBeenCalled();
         expect(f.provider.execute).toHaveBeenCalledOnce();
+    });
+
+    it("retains independently verifiable cleanup when remote execution fails after provisioning", async () => {
+        const f = fixture();
+        const archive = vi.spyOn(f.adapters.trust.archive, "preserve");
+        vi.mocked(f.provider.execute).mockRejectedValueOnce(new Error("broker request failed"));
+
+        await expect(executeHostedRemoteWorkerMission(f.input, f.adapters)).rejects.toThrow(
+            /broker request failed.*Verified worker disposal [a-f0-9]{64}/);
+        expect(archive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            schema: "pbos.mb03.failed-worker-disposal.v1",
+            provision: expect.objectContaining({ payload: expect.objectContaining({ sandboxId: "sandbox-fixture-1" }) }),
+            disposal: expect.objectContaining({ payload: expect.objectContaining({
+                sandboxId: "sandbox-fixture-1", status: "STOPPED_AND_REVOKED"
+            }) })
+        }));
+        expect(f.provider.dispose).toHaveBeenCalledOnce();
+        expect(f.commit).not.toHaveBeenCalled();
+    });
+
+    it("rejects a forged cleanup receipt after remote execution fails", async () => {
+        const f = fixture();
+        const archive = vi.spyOn(f.adapters.trust.archive, "preserve");
+        vi.mocked(f.provider.execute).mockRejectedValueOnce(new Error("broker request failed"));
+        const provider: TrustedRemoteWorkerProvider = {
+            ...f.provider,
+            dispose: async binding => {
+                const receipt = await f.provider.dispose(binding);
+                if (!receipt) throw Error("Missing fixture disposal receipt");
+                return { ...receipt, signature: "0".repeat(128) };
+            }
+        };
+
+        await expect(executeHostedRemoteWorkerMission(f.input, { ...f.adapters, provider })).rejects.toThrow(
+            /broker request failed.*Signed disposal evidence could not be verified or retained/);
+        expect(archive).not.toHaveBeenCalled();
+        expect(f.commit).not.toHaveBeenCalled();
     });
 
     it("stops before remote execution when durable lease ownership is lost", async () => {
