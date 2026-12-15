@@ -10,7 +10,8 @@ export class PbosNodeHttpAdapter {
         private readonly maximumBodyBytes = 1_048_576,
         private readonly allowedOrigins: readonly string[] = [],
         private readonly requestTimeoutMs = 15_000,
-        private readonly commit?: () => Promise<void>) {}
+        private readonly commit?: () => Promise<void>,
+        private readonly authorized?: (request: PbosApiRequest) => boolean) {}
 
     async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
         if (request.method !== "POST" || request.url !== this.route) {
@@ -41,6 +42,9 @@ export class PbosNodeHttpAdapter {
             if (authenticated && typeof requestedConnectorId === "string" &&
                 requestedConnectorId !== authenticated.connectorId) {
                 throw new Error("Connector authentication does not authorize a different connector boundary.");
+            }
+            if (this.authorized && !this.authorized(payload)) {
+                throw new Error("Connector scope denies this request.");
             }
             const result = await this.api.handle(payload);
             await this.finish(response, result.success ? 200 : 400, result);
