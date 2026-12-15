@@ -1,12 +1,12 @@
 # Playbook progress
 
-2026-12-15T00:44:17.000Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/3220a69ca9e95d27f997a433ea5fb6899d5215c4)
+2026-12-15T00:59:30.000Z · [Playbook main](https://github.com/sgwalton87/playbook-platform/commit/0986ebc756560a04f62eb1fff5a673655332a787)
 
 [Launch readiness](launch-readiness.md) · [All mission checklists](mission-coverage.md) · [Missions 1–9 · What shipped and what remains](mission-plan/first-nine.md) · [43-mission plan](mission-plan/README.md) · [Review queue](reviews.md) · [Release evidence and hashes](progress.json)
 
 ## Tracked feature changes
 
-🟢 54 Live
+🟢 55 Live
 
 Green means code was found on the production domain. See the first nine mission rows for signed-in checks by role. Yellow means a draft, review or release is still pending. Red means a failed check, conflict or missing release evidence. The list covers tracked PBOS changes only.
 
@@ -14,6 +14,7 @@ A feature is one change. A mission can span many changes and needs separate acce
 
 | Status | Feature | Mission and remaining work | Evidence |
 |---|---|---|---|
+| 🟢 Live | [Undo suggested wording without losing an unsaved draft](https://app.playbookseriesinc.org/record) | ARCH-03 · Partial requirement. Verify undo, reconnect and changed permissions with designated live accounts on two devices. | [#391](https://github.com/sgwalton87/playbook-platform/pull/391) · [Live script](https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-eb4daf5194fc7c4f.js?dpl=dpl_FQTRUX3UvwuibQRNTiCHEtnYf6qc) |
 | 🟢 Live | [Start a support request from the first application](https://app.playbookseriesinc.org/application-workspaces) | PHASE-09 · Suggested area. Retest workspace creation and selection signed in. | [Start a support request from the first application #390](https://github.com/sgwalton87/playbook-platform/pull/390) |
 | 🟢 Live | [Start another support request from a receipt](https://app.playbookseriesinc.org/application-workspaces?view=request) | CSR-05 · Partial requirement. Verify delivery, retries and a second receipt with a consenting test recipient. | [Start another support request from a receipt #389](https://github.com/sgwalton87/playbook-platform/pull/389) |
 | 🟢 Live | [Open pending invitations and review support requests](https://app.playbookseriesinc.org/network-intelligence) | ARCH-03 · Partial requirement. Repeat on a phone and after a permission change. | [Open pending invitations and review support requests #388](https://github.com/sgwalton87/playbook-platform/pull/388) |

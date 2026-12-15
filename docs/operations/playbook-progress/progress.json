@@ -1,7 +1,21 @@
 {
-  "at": "2026-12-15T00:44:17.000Z",
-  "main": "3220a69ca9e95d27f997a433ea5fb6899d5215c4",
+  "at": "2026-12-15T00:59:30.000Z",
+  "main": "0986ebc756560a04f62eb1fff5a673655332a787",
   "features": [
+    {
+      "number": 391,
+      "name": "Undo suggested wording without losing an unsaved draft",
+      "route": "record",
+      "commit": "6b54ee4a380660dcd6d75e301067340d451cbbd0",
+      "remaining": "Verify undo, reconnect and changed permissions with designated live accounts on two devices.",
+      "status": "Live",
+      "deployment": "dpl_FQTRUX3UvwuibQRNTiCHEtnYf6qc",
+      "url": "https://app.playbookseriesinc.org/record",
+      "asset": "https://app.playbookseriesinc.org/_next/static/chunks/app/record/page-eb4daf5194fc7c4f.js?dpl=dpl_FQTRUX3UvwuibQRNTiCHEtnYf6qc",
+      "reason": "Live Record script contains undo and explicit confirmation. Signed-out summary reads returned 401. Signed-in retest pending.",
+      "missionId": "048-requirement-arch-03",
+      "contribution": "ARCH-03 · Partial requirement"
+    },
     {
       "number": 390,
       "name": "Start a support request from the first application",
@@ -2708,10 +2722,11 @@
       "name": "5 · Recommendations",
       "id": "ARCH-03",
       "status": "In progress",
-      "reason": "#388 #386 #378 #364 #369 #370 · Direct invitation follow-up and reviewed requests for help",
-      "proof": "Refresh preserved one active connection, one pending invitation and one task helper. After previewing a reminder the settled Record and badge views matched their earlier contents. Dismissing a wording suggestion left the reloaded Record unchanged.",
-      "gap": "Repeat on a phone and after a permission change. Verify durable proposal decisions separately from invitation navigation.",
+      "reason": "#391 #388 #386 #378 #364 #369 #370 · Direct invitation follow-up and reviewed requests for help",
+      "proof": "Refresh preserved one active connection, one pending invitation and one task helper. After previewing a reminder the settled Record and badge views matched their earlier contents. Dismissing a wording suggestion left the reloaded Record unchanged. The new undo and review controls were verified in the production script. All three browser sizes passed with synthetic data and zero writes.",
+      "gap": "On the same release, repeat on signed-in phone and desktop after reconnect and a test permission change. Compare Record revisions and badge counts. Confirm accessibility and the PBOS boundary.",
       "live": [
+        391,
         388,
         386,
         378,
@@ -2720,6 +2735,7 @@
         370
       ],
       "refs": [
+        391,
         388,
         386,
         378,
