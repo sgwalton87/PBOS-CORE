@@ -1,3 +1,4 @@
+import { Writable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 import { createStagingModelBrokerHandler } from "../tools/mb03-staging-model-broker-http";
@@ -11,24 +12,26 @@ function fixture() {
   const respond = vi.fn(async () => Response.json({ accepted: "model" }, { status: 200 }));
   const handler = createStagingModelBrokerHandler({ administer, respond } as unknown as CodexModelLeaseBroker, admin, model);
   async function send(host: string, path: string, body = "{}", method = "POST") {
-    let status = 200;
-    let responseBody = "";
-    const headers: Record<string, string> = {};
     const req = {
       headers: { host, authorization: "Bearer fixture-credential", "content-type": "application/json" },
       method, url: path,
       async *[Symbol.asyncIterator]() { yield Buffer.from(body); },
     } as unknown as IncomingMessage;
-    const res = {
+    const chunks: Buffer[] = [];
+    const headers: Record<string, string> = {};
+    const response = Object.assign(new Writable({
+      write(chunk, _encoding, done) { chunks.push(Buffer.from(chunk)); done(); },
+    }), {
+      statusCode: 200,
       headersSent: false,
-      setHeader(name: string, value: string) { headers[name] = value; },
-      writeHead(code: number) { status = code; return this; },
-      get statusCode() { return status; },
-      set statusCode(code: number) { status = code; },
-      end(payload?: Buffer) { if (payload) responseBody = payload.toString("utf8"); return this; },
-    } as unknown as ServerResponse;
-    await handler(req, res);
-    return { status, body: responseBody, headers };
+      writeHead(status: number) { response.statusCode = status; return response; },
+      setHeader(name: string, value: string) { headers[name.toLowerCase()] = value; },
+      removeHeader(name: string) { delete headers[name.toLowerCase()]; },
+    });
+    await handler(req, response as unknown as ServerResponse);
+    expect(response.listenerCount("close")).toBe(0);
+    expect(response.writableEnded).toBe(true);
+    return { status: response.statusCode, body: Buffer.concat(chunks).toString("utf8"), headers };
   }
   return { send, administer, respond };
 }

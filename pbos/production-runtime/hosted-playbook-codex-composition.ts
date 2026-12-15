@@ -15,14 +15,20 @@ import {
     VercelPlaybookProvider, type VercelPlaybookPolicy
 } from "../master-builder/vercel-remote-provider";
 import { remoteKeyFingerprint } from "../master-builder/remote-attestation";
+import type { GcsRemoteDispatchJournal } from "../master-builder/remote-dispatch-journal";
+import type { HttpsModelLeaseIssuer } from "../master-builder/remote-model-credential";
 import {
-    executeHostedRemoteWorkerMission,
-    type HostedRemoteWorkerInput, type HostedRemoteWorkerAdapters
+    continueHostedRemoteWorkerMission, executeHostedRemoteWorkerMission, executeHostedRemoteWorkerRehearsal,
+    type HostedRemoteWorkerInput, type HostedRemoteWorkerAdapters, type HostedRehearsalPublication
 } from "./hosted-remote-worker-mission";
-import { hostedMissionScopeDigest } from "./hosted-signed-mission-approval";
+import { withHostedFence, type HostedExecutionLease } from "./hosted-approved-mission";
+import type { GitHubAppPlaybookPrApi } from "./github-app-playbook-pr-api";
+import { publishPlanReadyOutput } from "./hosted-plan-ready-publication";
+import { hostedMissionScopeDigest, hostedRehearsalScopeDigest, verifyPlanReadyRecoveryApproval,
+    type PlanReadyRecoveryAuthorization, type SignedHostedMissionApproval, type SignedHostedRehearsalApproval } from "./hosted-signed-mission-approval";
 
-export interface HostedPlaybookCodexComposition {
-    readonly input: HostedRemoteWorkerInput;
+export interface HostedPlaybookCodexComposition<Approval = SignedHostedMissionApproval> {
+    readonly input: HostedRemoteWorkerInput<Approval>;
     readonly policy: VercelPlaybookPolicy;
     readonly adapters: Omit<HostedRemoteWorkerAdapters, "provider" | "trustedWorkerId">;
 }
@@ -35,6 +41,11 @@ export function prepareHostedPlaybookCodexMission(
     input: HostedPlaybookCodexComposition,
     sandbox?: ConstructorParameters<typeof VercelPlaybookProvider>[1]
 ): HostedRemoteWorkerAdapters {
+    return prepareHostedWorker(input, hostedMissionScopeDigest(input.input.scope), sandbox);
+}
+
+function prepareHostedWorker(input: HostedPlaybookCodexComposition<SignedHostedMissionApproval | SignedHostedRehearsalApproval>,
+    scopeDigest: string, sandbox?: ConstructorParameters<typeof VercelPlaybookProvider>[1]): HostedRemoteWorkerAdapters {
     const { request, approval, mission, scope } = input.input;
     const { policy, adapters } = input;
     const target = assertPlaybookRemoteTarget(policy.playbook);
@@ -52,7 +63,7 @@ export function prepareHostedPlaybookCodexMission(
         scope.path !== target.path ||
         scope.contentSha256 !== target.afterSha256 ||
         scope.branch !== request.branch ||
-        hostedMissionScopeDigest(scope) !== approval.payload.scopeDigest ||
+        scopeDigest !== approval.payload.scopeDigest ||
         request.autonomousContinuation !== false || request.maximumMissions !== 1 ||
         request.approvedMissionIds?.length !== 1 ||
         request.approvedMissionIds[0] !== expected.missionId ||
@@ -86,4 +97,63 @@ export async function executeHostedPlaybookCodexMission(
 ) {
     const adapters = prepareHostedPlaybookCodexMission(composition, sandbox);
     return executeHostedRemoteWorkerMission(composition.input, adapters);
+}
+
+/** A disposable rehearsal keeps the source fence through exact-output publication. */
+export async function executeHostedPlaybookCodexRehearsal(
+    composition: HostedPlaybookCodexComposition<SignedHostedRehearsalApproval>,
+    publication: HostedRehearsalPublication & { journal: GcsRemoteDispatchJournal; modelLeases: HttpsModelLeaseIssuer },
+    sandbox?: ConstructorParameters<typeof VercelPlaybookProvider>[1], request?: typeof fetch
+) {
+    const digest = hostedRehearsalScopeDigest(composition.input.scope, composition.adapters.admission.disposableNamespace,
+        publication.writerBotId, publication.ackDrill);
+    const adapters = prepareHostedWorker({ ...composition, policy: { ...composition.policy,
+        scriptedAckDrill: publication.ackDrill === true, dispatch: publication.journal.forRehearsal(),
+        modelLeases: publication.modelLeases.forRehearsal(publication.ackDrill ? "ack-drill" : "full") } }, digest, sandbox);
+    return executeHostedRemoteWorkerRehearsal(composition.input, adapters, publication, request);
+}
+
+/** Continue one reviewed interruption under the same live fence through draft publication.
+ * Reserve the fresh nonce before transferring the old lock. An ambiguous response stops here. */
+export async function recoverHostedPlaybookCodexMission(
+    composition: HostedPlaybookCodexComposition, recovery: PlanReadyRecoveryAuthorization,
+    github: GitHubAppPlaybookPrApi,
+    prepareTransfer: (fence: HostedExecutionLease) => Promise<(guard: () => Promise<void>) => Promise<void>>,
+    sandbox?: ConstructorParameters<typeof VercelPlaybookProvider>[1]
+) {
+    const { input } = composition;
+    const adapters = prepareHostedPlaybookCodexMission(composition, sandbox);
+    const admission = adapters.admission;
+    const lineage = { missionId: input.mission.missionId, repository: input.request.repository,
+        commit: input.request.commit, operatorId: input.request.actorId, scope: input.scope };
+    const authorized = () => verifyPlanReadyRecoveryApproval(recovery, lineage, admission.trustedPublicKeyPem);
+    if (!authorized()) throw Error("RECOVERY_AUTHORIZATION");
+    if (!await admission.hostAttested() || !await admission.canonicalStateVerified() ||
+        !await admission.durableStateVerified?.()) throw Error("RECOVERY_HOST_BINDINGS");
+    await github.assertRecoveryPublicationBase(lineage.repository, lineage.commit, recovery.publicationBase);
+    if (await github.findPullRequest(lineage.repository, input.scope.branch, "main")) throw Error("RECOVERY_EXISTING_PR");
+    try {
+        await github.getBranchSha(lineage.repository, input.scope.branch);
+        throw Error("RECOVERY_EXISTING_BRANCH");
+    } catch (error) {
+        if (!(error instanceof Error) || error.message !== "GITHUB_BRANCH_NOT_FOUND") throw error;
+    }
+    const resource = "pbos:mission:" + lineage.repository + ":" + lineage.missionId;
+    return withHostedFence(resource, admission, async (fence, assertCurrent) => {
+        const guard = async () => {
+            if (!authorized() || !await assertCurrent(fence)) throw Error("RECOVERY_FENCE_OR_EXPIRY");
+        };
+        await guard();
+        const transfer = await prepareTransfer(fence);
+        let checkpoint: Uint8Array | undefined;
+        const sequence = await continueHostedRemoteWorkerMission(input,
+            { ...adapters, admission: { ...admission, assertFencedLease: assertCurrent } },
+            recovery, fence, github, () => transfer(guard), bytes => { checkpoint = bytes; });
+        if (sequence.stopReason !== "INDEPENDENT_VERIFICATION_REQUIRED" ||
+            sequence.runs.length !== 1 || !checkpoint) throw Error("RECOVERY_OUTPUT_UNAVAILABLE");
+        await guard();
+        const draft = await publishPlanReadyOutput(github, fence, assertCurrent, sequence.runs[0],
+            recovery, input.scope, admission.trustedPublicKeyPem, checkpoint);
+        return { sequence, draft };
+    });
 }

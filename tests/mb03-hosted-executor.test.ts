@@ -43,6 +43,13 @@ describe("MB03 hosted executable configuration", () => {
     const pem = publicKey.export({ type: "spki", format: "pem" }).toString();
     const fingerprint = createHash("sha256").update(publicKey.export({ type: "spki", format: "der" })).digest("hex");
     expect(verifyHostedOperatorKey(pem, fingerprint)).toBe(pem.trim());
+    const crlfPem = pem.replace(/\n/g, "\r\n");
+    expect(verifyHostedOperatorKey(crlfPem, fingerprint)).toBe(crlfPem.trim());
+    const padded = Buffer.concat([publicKey.export({ type: "spki", format: "der" }), Buffer.from([0])]);
+    const extraBytes = ["-----BEGIN PUBLIC KEY-----", padded.toString("base64"), "-----END PUBLIC KEY-----"].join("\n");
+    expect(() => verifyHostedOperatorKey(extraBytes, fingerprint)).toThrow("public key only");
+    const otherKey = generateKeyPairSync("x25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+    expect(() => verifyHostedOperatorKey(otherKey, fingerprint)).toThrow("public key only");
     expect(() => verifyHostedOperatorKey(pem, "0".repeat(64))).toThrow("approved fingerprint");
     expect(() => verifyHostedOperatorKey(privateKey.export({ type: "pkcs8", format: "pem" }).toString(), fingerprint))
       .toThrow("public key only");

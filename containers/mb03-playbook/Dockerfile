@@ -12,7 +12,7 @@ RUN set -eux; \
       >/etc/apt/sources.list.d/pbos-snapshot.list; \
     apt-get -o Acquire::Retries=3 -o Acquire::Languages=none update; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      bubblewrap ca-certificates curl libcurl4 libexpat1 libssl3 passwd python3 util-linux zlib1g; \
+      bubblewrap ca-certificates curl libcurl4 libexpat1 libssl3 passwd python3 sudo util-linux zlib1g; \
     rm -rf /var/lib/apt/lists/*
 
 # The Sandbox source initializer uses git clone --revision (Git 2.49+).
@@ -49,7 +49,10 @@ RUN set -eux; \
 # required from the deny-all Sandbox at creation or during worker bootstrap.
 ARG PLAYBOOK_SOURCE_SHA=b2c2259d67f30ca068f32cd1889542991f294e42
 RUN set -eux; \
-    test "$PLAYBOOK_SOURCE_SHA" = "b2c2259d67f30ca068f32cd1889542991f294e42"; \
+    case "$PLAYBOOK_SOURCE_SHA" in \
+      b2c2259d67f30ca068f32cd1889542991f294e42|1c313d5f1ce98569a2db940ee7a64e311459c1bf) ;; \
+      *) echo "Unreviewed Playbook source revision" >&2; exit 1 ;; \
+    esac; \
     GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 --revision "$PLAYBOOK_SOURCE_SHA" \
       https://github.com/sgwalton87/playbook-platform.git /opt/pbos-source; \
     test "$(git -C /opt/pbos-source rev-parse HEAD)" = "$PLAYBOOK_SOURCE_SHA"; \

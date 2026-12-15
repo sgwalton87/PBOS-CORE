@@ -31,6 +31,18 @@ export function requireRemoteSignature<T>(domain: string, signed: SignedRemoteEv
     return payload;
 }
 
+export function ed25519PublicPemFingerprint(pem: string): string {
+    const match = /^-----BEGIN PUBLIC KEY-----\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n-----END PUBLIC KEY-----$/.exec(pem.trim());
+    if (!match) throw Error("Expected one Ed25519 SPKI public key only.");
+    const der = Buffer.from(match[1], "base64");
+    const key = createPublicKey({ key: der, format: "der", type: "spki" });
+    const spki = key.export({ type: "spki", format: "der" });
+    if (key.asymmetricKeyType !== "ed25519" || match[1].replace(/[\r\n]/g, "") !== spki.toString("base64")) {
+        throw Error("Expected one Ed25519 SPKI public key only.");
+    }
+    return evidenceDigest(spki);
+}
+
 export function remoteKeyFingerprint(key: KeyObject): string {
     return evidenceDigest((key.type === "public" ? key : createPublicKey(key)).export({ format: "der", type: "spki" }));
 }

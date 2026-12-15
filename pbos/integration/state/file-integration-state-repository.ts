@@ -5,9 +5,28 @@ import { InMemoryIntegrationStateRepository } from "./in-memory-integration-stat
 import { DurableIntegrationState, IntegrationTenantState } from "./contracts";
 import { defaultIntegrationMigrations, emptyIntegrationState, IntegrationStateMigrationRegistry } from "./integration-state-core";
 
-const dateKeys = new Set(["registeredAt", "updatedAt", "mappedAt", "occurredAt", "revokedAt", "recordedAt", "expiresAt"]);
-const revive = (text: string): DurableIntegrationState => JSON.parse(text, (key, value) =>
-    dateKeys.has(key) && typeof value === "string" ? new Date(value) : value) as DurableIntegrationState;
+const recordDates = {
+    connectors: ["registeredAt"], domains: ["registeredAt", "updatedAt"], identities: ["mappedAt"],
+    events: ["occurredAt"], revocations: ["revokedAt"], idempotency: ["recordedAt"], replayNonces: ["expiresAt"]
+} as const;
+
+export function reviveIntegrationState(text: string): DurableIntegrationState {
+    const state = JSON.parse(text);
+    // Only PBOS record metadata has date semantics. Provider responses and event details are opaque JSON.
+    for (const tenant of state.tenants ?? []) {
+        for (const [collection, fields] of Object.entries(recordDates)) {
+            for (const record of tenant[collection] ?? []) {
+                for (const field of fields) {
+                    if (typeof record[field] !== "string") continue;
+                    const date = new Date(record[field]);
+                    if (!Number.isFinite(date.getTime())) throw new Error(`Invalid integration timestamp in ${collection}.${field}`);
+                    record[field] = date;
+                }
+            }
+        }
+    }
+    return state;
+}
 
 export class FileIntegrationStateRepository extends InMemoryIntegrationStateRepository {
     private readonly lockPath: string;
@@ -15,7 +34,7 @@ export class FileIntegrationStateRepository extends InMemoryIntegrationStateRepo
         super();
         this.lockPath = `${path}.lock`;
         this.state = this.readMigrated();
-        if (existsSync(path) && this.state.schemaVersion !== revive(readFileSync(path, "utf8")).schemaVersion) this.persist(this.state);
+        if (existsSync(path) && this.state.schemaVersion !== reviveIntegrationState(readFileSync(path, "utf8")).schemaVersion) this.persist(this.state);
     }
 
     override revision(): number { this.reload(); return super.revision(); }
@@ -45,7 +64,7 @@ export class FileIntegrationStateRepository extends InMemoryIntegrationStateRepo
     restore(backupPath: string): void {
         this.withLock(() => {
             this.reload();
-            const restored = this.migrations.migrate(revive(readFileSync(backupPath, "utf8")));
+            const restored = this.migrations.migrate(reviveIntegrationState(readFileSync(backupPath, "utf8")));
             const promoted = { ...restored, revision: this.state.revision + 1 };
             this.persist(promoted);
             this.state = promoted;
@@ -55,7 +74,7 @@ export class FileIntegrationStateRepository extends InMemoryIntegrationStateRepo
     private reload(): void { this.state = this.readMigrated(); }
     private readMigrated(): DurableIntegrationState {
         if (!existsSync(this.path)) return emptyIntegrationState();
-        return this.migrations.migrate(revive(readFileSync(this.path, "utf8")));
+        return this.migrations.migrate(reviveIntegrationState(readFileSync(this.path, "utf8")));
     }
     private persist(state: DurableIntegrationState): void {
         mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });

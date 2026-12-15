@@ -1,7 +1,25 @@
-import { MissionQueueItem } from "./contracts";
+import { MissionQueueItem, ProductionRun } from "./contracts";
+
+export function boundMissionId(run: ProductionRun): string | undefined {
+    const ids = [run.selectedMissionId, run.disposableAttempt?.missionId, run.executionPlan?.missionId]
+        .filter((id): id is string => id !== undefined);
+    if (new Set(ids).size > 1) throw new Error(`Conflicting mission identities for run ${run.runId}.`);
+    return ids[0];
+}
+
+const queueStatuses: ReadonlySet<MissionQueueItem["status"]> = new Set(["QUEUED", "ELIGIBLE", "ACTIVE", "COMPLETE", "BLOCKED"]);
+
+export function assertMissionQueueEntry(item: MissionQueueItem): void {
+    if (typeof item?.missionId !== "string" || !item.missionId.trim() ||
+        typeof item.systemId !== "string" || !item.systemId.trim() ||
+        !queueStatuses.has(item.status) || typeof item.approvalRequired !== "boolean") {
+        throw new Error("Invalid mission queue identity, status or approval requirement.");
+    }
+}
 
 export class GovernedMissionQueue {
     reconcile(items: readonly MissionQueueItem[]): readonly MissionQueueItem[] {
+        items.forEach(assertMissionQueueEntry);
         const ids = new Set(items.map(item => item.missionId));
         if (ids.size !== items.length) throw new Error("Mission queue contains duplicate mission identifiers.");
         items.forEach(item => item.dependencies.forEach(dependency => {

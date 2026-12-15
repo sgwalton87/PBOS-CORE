@@ -1,0 +1,148 @@
+name: MB-03 Deploy signed controller — staging only
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/mb03-deploy-signed-controller.yml
+      - containers/mb03-controller/rotate-operator-trust.py
+      - containers/mb03-controller/tests/test_rotate_operator_trust.py
+      - pbos/tools/mb03-sign-mission.ts
+      - containers/mb03-controller/promote-recovery-image.py
+      - containers/mb03-controller/verify-existing-readiness.py
+      - infra/mb03/job.recovery-package.review-only.yaml
+      - infra/mb03/recovery-package-controller.index.json
+      - containers/mb03-controller/validate-writer-reference.py
+      - containers/mb03-controller/tests/test_validate_writer_reference.py
+      - containers/mb03-controller/tests/test_promote_recovery_image.py
+  workflow_dispatch:
+    inputs:
+      confirm_staging_only:
+        description: PROMOTE-RECOVERY-IMAGE-STAGING or ROTATE-STAGING-OPERATOR-V2
+        required: true
+        type: string
+      playbook_source_sha:
+        description: Exact approved Playbook source SHA
+        required: true
+        type: string
+
+      recovery_manifest_sha256:
+        description: Exact approved recovery manifest digest (promotion only)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('mb03-rollout-test-{0}', github.event.pull_request.number) || 'mb03-signed-controller-staging' }}
+  cancel-in-progress: false
+
+jobs:
+  recovery-rollout-tests:
+    if: github.event_name == 'pull_request' || inputs.confirm_staging_only == 'PROMOTE-RECOVERY-IMAGE-STAGING'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m unittest discover -s containers/mb03-controller/tests -p test_rotate_operator_trust.py -v
+          python3 -m unittest discover -s containers/mb03-controller/tests -p test_promote_recovery_image.py -v
+          python3 -m unittest discover -s containers/mb03-controller/tests -p test_validate_writer_reference.py -v
+
+  promote-recovery:
+    name: Promote published recovery controller to staging (no execution)
+    needs: recovery-rollout-tests
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'sgwalton87/PBOS-CORE' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      inputs.confirm_staging_only == 'PROMOTE-RECOVERY-IMAGE-STAGING' &&
+      inputs.playbook_source_sha == 'b2c2259d67f30ca068f32cd1889542991f294e42' &&
+      inputs.recovery_manifest_sha256 == '49e2e6f75ac2b362577339aa012b96f7be589c03f3a4a45c1811d8e802d5f390'
+    runs-on: ubuntu-latest
+    environment: pbos-genesis-staging
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Validate the live generation, promote once, and verify read-back
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 containers/mb03-controller/promote-recovery-image.py --verified-package --apply | tee -a "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    if: >-
+      github.repository == 'sgwalton87/PBOS-CORE' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.confirm_staging_only == 'ROTATE-STAGING-OPERATOR-V2' && github.run_attempt == 1 && !inputs.recovery_manifest_sha256 &&
+      inputs.playbook_source_sha == 'b2c2259d67f30ca068f32cd1889542991f294e42'
+    runs-on: ubuntu-latest
+    environment: pbos-genesis-staging
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check rotation source against current main
+        if: inputs.confirm_staging_only == 'ROTATE-STAGING-OPERATOR-V2'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+      - name: Verify exact source and offline controller tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m unittest discover -s containers/mb03-controller/tests -p test_rotate_operator_trust.py -v
+          npm ci --ignore-scripts
+          npx tsc --noEmit
+          npx vitest run pbos/tools/tests/mb03-sign-mission.test.ts pbos/tools/tests/mb03-mission-package.test.ts pbos/production-runtime/tests/hosted-playbook-codex-composition.test.ts pbos/production-runtime/tests/hosted-remote-worker-mission.test.ts
+          test "$(git show HEAD:infra/mb03/job.signed-mission.review-only.yaml >/dev/null; echo ok)" = ok
+      - name: Authenticate to staging with protected workload identity
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Build and publish immutable controller image
+        id: image
+        env:
+          ROLLOUT_MODE: ${{ inputs.confirm_staging_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=pbos-genesis-staging
+          region=us-west1
+          repo=us-west1-docker.pkg.dev/$project/pbos-executor
+          image="$repo/mb03-playbook-controller:$GITHUB_SHA"
+          gcloud artifacts repositories describe pbos-executor --project="$project" --location="$region" --format='value(name)'
+          gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
+          docker build --pull --file Dockerfile.mb03-playbook-controller --tag "$image" .
+          if [[ "$ROLLOUT_MODE" == ROTATE-STAGING-OPERATOR-V2 ]]; then
+            docker run --rm --network none --entrypoint ./node_modules/.bin/tsx "$image" \
+              pbos/tools/mb03-sign-mission.ts --preview-plan-ready | \
+              jq -e '.operatorPublicKeySha256 == "44f5ac7bb1e41e9f979ca0733a3eae1b73bf4745151f1071c7dfda630da0e99a"' >/dev/null
+          fi
+          docker push "$image"
+          digest="$(gcloud artifacts docker images describe "$image" --format='value(image_summary.digest)')"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          pinned="$repo/mb03-playbook-controller@$digest"
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+          echo "- Immutable controller image: $pinned" >> "$GITHUB_STEP_SUMMARY"
+      - name: Activate reviewed staging operator key on the current recovery job (no execution)
+        if: inputs.confirm_staging_only == 'ROTATE-STAGING-OPERATOR-V2'
+        env:
+          IMAGE: ${{ steps.image.outputs.pinned }}
+        run: |
+          set -euo pipefail
+          python3 containers/mb03-controller/rotate-operator-trust.py "$IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"

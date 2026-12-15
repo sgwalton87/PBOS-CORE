@@ -1,0 +1,7 @@
+{
+  "serviceAccount": "pbos-mb03-a1-controller@pbos-genesis-staging.iam.gserviceaccount.com",
+  "launcher": "pbos-mb03-a1-launcher@pbos-genesis-staging.iam.gserviceaccount.com",
+  "observer": "pbos-mb03-a1-observer@pbos-genesis-staging.iam.gserviceaccount.com",
+  "inertGeneration": "53",
+  "armedGeneration": "54"
+}

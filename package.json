@@ -49,6 +49,7 @@
     "build:cloud-run": "tsc --project tsconfig.cloud-run.json",
     "clean": "rm -rf dist",
     "typecheck": "tsc --noEmit",
+    "verify:mb03:forward": "bash scripts/verify-mb03-forward.sh",
     "test": "vitest",
     "test:run": "vitest run",
     "test:watch": "vitest"

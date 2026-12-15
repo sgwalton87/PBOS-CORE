@@ -39,4 +39,14 @@ describe("CIP-047 runtime resilience evidence", () => {
             { dependency: "STATE_STORE_UNAVAILABLE", attempts: 5, denied: 4, sensitiveDataExposed: false }
         ] })).toThrow("did not deny every attempt");
     });
+
+    it.each([
+        ["missing latency", { p95LatencyMs: undefined }],
+        ["text latency", { p95LatencyMs: "12" }],
+        ["missing latency objective", { maximumP95LatencyMs: null }],
+        ["zero peak concurrency", { peakConcurrency: 0 }],
+        ["missing disclosure result", { failureInjections: [{ dependency: "state", attempts: 1, denied: 1 }] }],
+    ] as const)("holds resilience evidence with %s", (_reason, change) => {
+        expect(() => verifyRuntimeResilience({ ...valid(), ...change } as RuntimeResilienceObservation)).toThrow();
+    });
 });

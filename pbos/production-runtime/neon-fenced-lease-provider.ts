@@ -40,8 +40,10 @@ export class NeonFencedLeaseProvider {
     return result.rows[0]?.renewed === true;
   }
   async release(lease: HostedExecutionLease): Promise<void> {
-    await this.db.query(
+    const result = await this.db.query<{ released: boolean }>(
       "SELECT pbos_runner.release_execution_lease($1,$2::uuid,$3::bigint) AS released",
       [lease.resource,lease.ownerId,lease.fencingToken.toString()]);
+    if (result.rows.length !== 1 || result.rows[0].released !== true)
+      throw new Error("Fenced lease release was not confirmed.");
   }
 }

@@ -1,12 +1,15 @@
-import { GovernedMissionQueue } from "../production-runtime/mission-queue";
-import { AutonomousBuildGrant } from "../autonomous-authority";
+import { isDeepStrictEqual } from "node:util";
+import { assertMissionQueueEntry, boundMissionId, GovernedMissionQueue } from "../production-runtime/mission-queue";
+import { AutonomousBuildGrant, hasBuildGrantRevocation } from "../autonomous-authority";
 import { GenesisBuildSession } from "../genesis-console/genesis-control-plane";
 import { GenesisSystemDefinition } from "../genesis-console/system-definition";
 import { SystemBlueprint } from "../system-blueprint";
+import { GenerationObject, GenerationStateStore } from "./generation-state-store";
 import { JsonStateStore } from "./json-state-store";
 import { lstatSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { hostname } from "node:os";
+import { disposableLeaseHost } from "../production-runtime/disposable-lease-host";
 import { createHash, randomUUID } from "node:crypto";
 import { DISPOSABLE_EVIDENCE_STAGES, TERMINAL_PRODUCTION_STATUSES } from "../production-runtime/contracts";
 import type { RemediationRun } from "../validation-automation/contracts";
@@ -51,22 +54,47 @@ const revive = <T>(value: unknown): T => JSON.parse(JSON.stringify(value), (key,
     dateKeys.has(key) && typeof item === "string" ? new Date(item) : item) as T;
 
 export class GenesisStateRepository {
-    private readonly store: JsonStateStore<DurableGenesisState>;
+    private readonly store: Pick<JsonStateStore<DurableGenesisState>, "read" | "update">;
     private readonly disposableAuthorityId?: string;
     private readonly disposablePlacement?: DurableGenesisState["disposablePlacement"];
-    constructor(path: string, private readonly requireDisposableNamespace?: string) {
-        this.store = new JsonStateStore(path, () => ({ systems: [], blueprints: [], sessions: [], grants: [], audit: [] }),
-            !requireDisposableNamespace, requireDisposableNamespace ? value => {
-                const current = value as DurableGenesisState;
-                if (current.disposableNamespace !== requireDisposableNamespace ||
-                    (this.disposableAuthorityId && current.disposableAuthorityId !== this.disposableAuthorityId) ||
-                    (this.disposablePlacement && JSON.stringify(current.disposablePlacement) !== JSON.stringify(disposablePlacement(path)))) {
-                    throw new Error("Disposable authority changed or is inconsistent.");
-                }
-            } : undefined);
+    constructor(path: string, private readonly requireDisposableNamespace?: string,
+        options?: { readonly readOnlyRemote?: boolean; readonly managedRemote?: boolean;
+            readonly versionedObject?: GenerationObject; readonly readOnlySnapshot?: string }) {
+        const readOnlyRemote = options?.readOnlyRemote === true;
+        const managedRemote = options?.managedRemote === true;
+        const validate = (current: DurableGenesisState) => {
+            if (current.disposableNamespace !== requireDisposableNamespace ||
+                (this.disposableAuthorityId && current.disposableAuthorityId !== this.disposableAuthorityId) ||
+                (!readOnlyRemote && !managedRemote && this.disposablePlacement &&
+                    JSON.stringify(current.disposablePlacement) !== JSON.stringify(disposablePlacement(path)))) {
+                throw new Error("Disposable authority changed or is inconsistent.");
+            }
+        };
+        const snapshot = options?.readOnlySnapshot;
+        if (snapshot !== undefined) {
+            if (!requireDisposableNamespace || !readOnlyRemote || managedRemote || options?.versionedObject) {
+                throw new Error("A disposable snapshot requires the read-only observer boundary.");
+            }
+            this.store = {
+                read() {
+                    const state = JSON.parse(snapshot) as DurableGenesisState;
+                    validate(state);
+                    return state;
+                },
+                update() { throw new Error("Disposable snapshot is read-only."); }
+            };
+        } else if (options?.versionedObject) {
+            if (!requireDisposableNamespace || !managedRemote || readOnlyRemote) throw new Error("Invalid hosted writer boundary.");
+            this.store = new GenerationStateStore(options.versionedObject, validate);
+        } else {
+            this.store = new JsonStateStore<DurableGenesisState>(path,
+                () => ({ systems: [], blueprints: [], sessions: [], grants: [], audit: [] }),
+                !requireDisposableNamespace, requireDisposableNamespace ? value => validate(value as DurableGenesisState) : undefined);
+        }
         if (requireDisposableNamespace) {
             const metadata = lstatSync(path);
-            if (realpathSync(path) !== resolve(path) || !metadata.isFile() || (metadata.mode & 0o077) !== 0 ||
+            if ((!readOnlyRemote && realpathSync(path) !== resolve(path)) || !metadata.isFile() ||
+                (!readOnlyRemote && (metadata.mode & 0o077) !== 0) ||
                 this.store.read().disposableNamespace !== requireDisposableNamespace) {
                 throw new Error("Expected a private, initialized disposable Genesis state.");
             }
@@ -84,15 +112,16 @@ export class GenesisStateRepository {
         }
     }
 
-    static createDisposable(path: string, namespace: string): GenesisStateRepository {
+    static createDisposable(path: string, namespace: string, initialQueue?: readonly MissionQueueItem[]): GenesisStateRepository {
         const directory = lstatSync(dirname(path));
         if (!/^[A-Za-z0-9._-]+$/.test(namespace) || realpathSync(dirname(path)) !== resolve(dirname(path)) ||
             !directory.isDirectory() || (directory.mode & 0o077) !== 0) {
             throw new Error("Disposable Genesis requires a canonical private directory and namespace.");
         }
+        const queue = initialQueue === undefined ? {} : { missionQueue: new GovernedMissionQueue().reconcile(initialQueue) };
         writeFileSync(path, JSON.stringify({ disposableNamespace: namespace, disposableAuthorityId: randomUUID(),
             disposablePlacement: disposablePlacement(path), systems: [], blueprints: [],
-            sessions: [], grants: [], audit: [] }) + "\n", { flag: "wx", mode: 0o600 });
+            sessions: [], grants: [], audit: [], ...queue }) + "\n", { flag: "wx", mode: 0o600 });
         return new GenesisStateRepository(path, namespace);
     }
 
@@ -222,7 +251,7 @@ export class GenesisStateRepository {
             }
             if (stage === "BUILD") {
                 const lease = state.executionLeases?.find(item => item.runId === runId && item.status === "ACTIVE");
-                if (!lease || lease.leaseId !== fence || lease.host !== hostname() || lease.processId !== process.pid ||
+                if (!lease || lease.leaseId !== fence || lease.host !== disposableLeaseHost() || lease.processId !== process.pid ||
                     run.status !== "RUNNING" || !(Date.parse(lease.expiresAt) > Date.now())) {
                     throw new Error("BUILD evidence rejected by the active execution fence.");
                 }
@@ -281,7 +310,14 @@ export class GenesisStateRepository {
 
     grants(): readonly AutonomousBuildGrant[] { return this.store.read().grants.map(value => revive<AutonomousBuildGrant>(value)); }
     saveGrant(grant: AutonomousBuildGrant): void {
-        this.store.update(state => ({ ...state, grants: [...state.grants.filter(item => (item as AutonomousBuildGrant).grantId !== grant.grantId), grant] }));
+        this.store.update(state => {
+            const current = state.grants.find(item => (item as AutonomousBuildGrant).grantId === grant.grantId) as AutonomousBuildGrant | undefined;
+            if (current && hasBuildGrantRevocation(current)) {
+                if (!hasBuildGrantRevocation(grant)) throw new Error("Cannot reopen a revoked build grant.");
+                return state;
+            }
+            return { ...state, grants: [...state.grants.filter(item => (item as AutonomousBuildGrant).grantId !== grant.grantId), grant] };
+        });
     }
     grant(grantId: string): AutonomousBuildGrant | undefined { return this.grants().find(grant => grant.grantId === grantId); }
 
@@ -319,7 +355,17 @@ export class GenesisStateRepository {
     productionRuns(): readonly ProductionRun[] { return [...(this.store.read().productionRuns ?? [])]; }
     productionRun(runId: string): ProductionRun | undefined { return this.productionRuns().find(run => run.runId === runId); }
     saveProductionRun(run: ProductionRun): void {
-        this.store.update(state => ({ ...state, productionRuns: [...(state.productionRuns ?? []).filter(item => item.runId !== run.runId), run] }));
+        this.store.update(state => {
+            const runs = state.productionRuns ?? [];
+            const existing = runs.find(item => item.runId === run.runId);
+            const id = existing && boundMissionId(existing);
+            const supplied = boundMissionId(run);
+            if (id !== undefined && supplied !== undefined && id !== supplied) {
+                throw new Error(`Production run ${run.runId} cannot change mission identity.`);
+            }
+            const updated = id !== undefined && run.selectedMissionId === undefined ? { ...run, selectedMissionId: id } : run;
+            return { ...state, productionRuns: [...runs.filter(item => item.runId !== run.runId), updated] };
+        });
     }
     productionStages(runId?: string): readonly ProductionStage[] {
         return [...(this.store.read().productionStages ?? [])].filter(stage => !runId || stage.runId === runId);
@@ -339,7 +385,15 @@ export class GenesisStateRepository {
     appendProductionEvent(event: Omit<ProductionEvent, "sequence">): void {
         this.store.update(state => {
             const events = state.productionEvents ?? [];
-            if (events.some(item => item.eventId === event.eventId)) return state;
+            const prior = events.filter(item => item.eventId === event.eventId);
+            if (prior.length) {
+                // Compare the wire representation, including optional fields omitted by JSON storage.
+                const expected = JSON.parse(JSON.stringify(event));
+                for (const { sequence: _sequence, ...stored } of prior) {
+                    if (!isDeepStrictEqual(stored, expected)) throw new Error("Conflicting replay of production event.");
+                }
+                return state;
+            }
             const lastSequence = events.reduce((maximum, item) => Math.max(maximum, item.sequence), 0);
             return { ...state, productionEvents: [...events, { ...event, sequence: lastSequence + 1 }] };
         });
@@ -389,8 +443,38 @@ export class GenesisStateRepository {
     missionQueue(systemId?: string): readonly MissionQueueItem[] {
         return [...(this.store.read().missionQueue ?? [])].filter(item => !systemId || item.systemId === systemId);
     }
-    saveMissionQueue(items: readonly MissionQueueItem[], systemId: string): void {
-        this.store.update(state => ({ ...state, missionQueue: [...(state.missionQueue ?? []).filter(item => item.systemId !== systemId), ...items] }));
+    saveMissionQueue(items: readonly MissionQueueItem[], systemId: string, expectedQueue?: readonly MissionQueueItem[]): void {
+        for (const item of items) {
+            assertMissionQueueEntry(item);
+            if (item.systemId !== systemId) throw new Error("Queue replacement contains a different system identity.");
+        }
+        this.store.update(state => {
+            const queue = state.missionQueue ?? [];
+            if (expectedQueue !== undefined && !isDeepStrictEqual(queue.filter(item => item.systemId === systemId), expectedQueue)) {
+                throw new Error(`Queue changed for ${systemId} before replacement. Reconcile current mission state.`);
+            }
+            const holds = new Map<string, string>();
+            // A legacy hold can be the last record linking a run to its mission.
+            // Bind it in the same store transaction that replaces the queue.
+            for (const item of [...queue, ...items]) {
+                if (item.systemId !== systemId || !item.blockedRunId) continue;
+                const prior = holds.get(item.blockedRunId);
+                if (prior !== undefined && prior !== item.missionId) {
+                    throw new Error(`Conflicting mission holds for run ${item.blockedRunId}.`);
+                }
+                holds.set(item.blockedRunId, item.missionId);
+            }
+            const runs = state.productionRuns?.map(run => {
+                const held = holds.get(run.runId);
+                if (!held) return run;
+                const id = boundMissionId(run);
+                if (run.systemId !== systemId || (id !== undefined && id !== held)) {
+                    throw new Error(`Queue hold differs from run ${run.runId} mission identity.`);
+                }
+                return id === undefined ? { ...run, selectedMissionId: held } : run;
+            });
+            return { ...state, productionRuns: runs, missionQueue: [...queue.filter(item => item.systemId !== systemId), ...items] };
+        });
     }
     previewManifests(runId?: string): readonly PreviewManifest[] {
         return [...(this.store.read().previewManifests ?? [])].filter(item => !runId || item.runId === runId);
