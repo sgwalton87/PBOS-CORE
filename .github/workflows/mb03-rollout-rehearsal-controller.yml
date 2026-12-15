@@ -1,0 +1,173 @@
+name: MB-03 protected rehearsal controller image rollout
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/mb03-rollout-rehearsal-controller.yml
+      - containers/mb03-controller/a1_projection.cjs
+      - containers/mb03-controller/a1_disabled_rollout.py
+      - containers/mb03-controller/tests/test_a1_disabled_rollout.py
+      - containers/mb03-controller/rehearsal_controller_rollout.py
+      - infra/mb03/controller-6f0fce1.index.json
+      - infra/mb03/controller-e291d5b.index.json
+      - infra/mb03/controller-ff72528.index.json
+      - infra/mb03/controller-56a0b4b.index.json
+      - infra/mb03/controller-207757e.index.json
+      - infra/mb03/controller-5e9f01f.index.json
+      - containers/mb03-controller/successor_handoff.py
+      - containers/mb03-controller/tests/test_rehearsal_controller_rollout.py
+      - containers/mb03-controller/tests/test_terminal_handoff.py
+      - pbos/production-runtime/forward-host-observation.ts
+      - pbos/tools/mb03-verify-forward-image-publication.ts
+      - tests/mission-forward-host-observation.test.ts
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Preview an exact plan or apply the separately reviewed plan (no job execution)
+        type: choice
+        options: [plan, apply]
+        required: true
+      reviewed_core:
+        description: Exact main commit running this workflow
+        required: true
+        type: string
+      image_source:
+        description: Choose the reviewed image publication for the source job generation
+        type: choice
+        options: [current-main, generation-42-publication, generation-43-publication, generation-44-publication, generation-45-publication, generation-46-publication, generation-47-publication, generation-48-publication, forward-disabled-publication, a1-disabled-configuration, a1-reviewed-activation]
+        default: current-main
+      published_core:
+        description: Exact image source SHA for protected forward publication
+        type: string
+      image_publication_run_id:
+        description: Successful owner-dispatched image publication run for protected forward publication
+        type: string
+      a1_bindings:
+        description: A1 JSON only. Disabled uses controllerDbVersion, githubReadVersion, approvalSlot, nonce strings. Activation uses boundary and gateAComment. No secrets.
+        type: string
+      reviewed_plan_sha:
+        description: Exact plan SHA-256 for apply, blank for plan
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_rehearsal_controller_rollout.py
+      - run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_terminal_handoff.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: python3 -m unittest discover -s containers/mb03-controller/tests -p test_a1_disabled_rollout.py
+      - run: npm run typecheck
+      - run: ./node_modules/.bin/vitest run tests/mission-forward-host-observation.test.ts
+
+  staging-rollout:
+    name: Preview or update the reviewed controller configuration (no job execution)
+    needs: verify
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'sgwalton87/PBOS-CORE' &&
+      github.ref == 'refs/heads/main' && github.actor_id == '294628948' && github.run_attempt == '1' &&
+      inputs.reviewed_core == github.sha &&
+      (((inputs.image_source == 'a1-disabled-configuration' || inputs.image_source == 'a1-reviewed-activation') && inputs.published_core == github.sha && inputs.image_publication_run_id && inputs.a1_bindings) ||
+       (inputs.image_source == 'forward-disabled-publication' && inputs.published_core && inputs.image_publication_run_id && !inputs.a1_bindings) ||
+       (inputs.image_source != 'forward-disabled-publication' && inputs.image_source != 'a1-disabled-configuration' && inputs.image_source != 'a1-reviewed-activation' && !inputs.published_core && !inputs.image_publication_run_id && !inputs.a1_bindings)) &&
+      ((inputs.mode == 'plan' && !inputs.reviewed_plan_sha) || (inputs.mode == 'apply' && inputs.reviewed_plan_sha))
+    runs-on: ubuntu-latest
+    environment: pbos-genesis-staging
+    timeout-minutes: 10
+    concurrency:
+      group: mb03-existing-readiness
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      issues: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: inputs.image_publication_run_id != ''
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+        if: inputs.image_publication_run_id != ''
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read the published image and verify the protected rollout
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLLOUT_MODE: ${{ inputs.mode }}
+          REVIEWED_CORE: ${{ inputs.reviewed_core }}
+          A1_BINDINGS: ${{ inputs.a1_bindings }}
+          IMAGE_SOURCE: ${{ inputs.image_source }}
+          PUBLISHED_CORE: ${{ inputs.published_core }}
+          IMAGE_PUBLICATION_RUN_ID: ${{ inputs.image_publication_run_id }}
+          REVIEWED_PLAN_SHA: ${{ inputs.reviewed_plan_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVIEWED_CORE"
+          if [[ -n "$IMAGE_PUBLICATION_RUN_ID" ]]; then
+            extra=()
+            if [[ "$IMAGE_SOURCE" == a1-disabled-configuration ]]; then
+              extra+=(--a1-disabled)
+            elif [[ "$IMAGE_SOURCE" == a1-reviewed-activation ]]; then
+              extra+=(--a1-activate)
+            fi
+            [[ "$PUBLISHED_CORE" =~ ^[a-f0-9]{40}$ ]]
+            [[ "$IMAGE_PUBLICATION_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+            python3 containers/mb03-controller/rehearsal_controller_rollout.py \
+              "${extra[@]}" --mode "$ROLLOUT_MODE" --core "$REVIEWED_CORE" --image-source "$PUBLISHED_CORE" \
+              --image-publication-run-id "$IMAGE_PUBLICATION_RUN_ID" --reviewed-plan-sha "$REVIEWED_PLAN_SHA" \
+              | tee "$RUNNER_TEMP/controller-rollout-result.json"
+            jq -r '.requiredApprovalComment // empty' "$RUNNER_TEMP/controller-rollout-result.json" >> "$GITHUB_STEP_SUMMARY"
+            jq . "$RUNNER_TEMP/controller-rollout-result.json" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          test -z "$PUBLISHED_CORE"
+          test -z "$IMAGE_PUBLICATION_RUN_ID"
+          image=us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller
+          source="$REVIEWED_CORE"
+          if [[ "$IMAGE_SOURCE" == generation-42-publication ]]; then
+            source=74bdf0c6eb704565af6e7893178e9baf3fc8b83e
+          elif [[ "$IMAGE_SOURCE" == generation-43-publication ]]; then
+            source=6f0fce1d924b285be3f3f39ae9e0bd1470c7f1fc
+          elif [[ "$IMAGE_SOURCE" == generation-44-publication ]]; then
+            source=e291d5bfe3b84372e40a1666cad22bb9f5b5fcaa
+          elif [[ "$IMAGE_SOURCE" == generation-45-publication ]]; then
+            source=ff7252830b6bf3efb1b059e404be71bc03aa1581
+          elif [[ "$IMAGE_SOURCE" == generation-46-publication ]]; then
+            source=56a0b4b7ab37e77fe40cff3ad1f03dbbdd9e5078
+          elif [[ "$IMAGE_SOURCE" == generation-47-publication ]]; then
+            source=207757efe88520d184166acf065904538969e72e
+          elif [[ "$IMAGE_SOURCE" == generation-48-publication ]]; then
+            source=5e9f01f0782b4d3644dcf86b7e1d7787d4338441
+          fi
+          digest=$(gcloud artifacts docker images describe "$image:$source" \
+            --project=pbos-genesis-staging --format='value(image_summary.digest)')
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
+          docker buildx imagetools inspect --raw "$image@$digest" > "$RUNNER_TEMP/controller-index.json"
+          python3 containers/mb03-controller/rehearsal_controller_rollout.py \
+            --mode "$ROLLOUT_MODE" --core "$REVIEWED_CORE" --image-source "$source" --candidate-digest "$digest" \
+            --reviewed-plan-sha "$REVIEWED_PLAN_SHA" --controller-index "$RUNNER_TEMP/controller-index.json" \
+            | tee "$RUNNER_TEMP/controller-rollout-result.json"
+          jq -r '.requiredApprovalComment // empty' "$RUNNER_TEMP/controller-rollout-result.json" >> "$GITHUB_STEP_SUMMARY"
+          jq . "$RUNNER_TEMP/controller-rollout-result.json" >> "$GITHUB_STEP_SUMMARY"

@@ -1,15 +1,17 @@
 import { hostname } from "os";
+import { disposableLeaseHost } from "./disposable-lease-host";
 import { randomUUID } from "crypto";
 import { GenesisStateRepository } from "../genesis-state";
-import { ApplicationAcceptanceEvidence, ApplicationDeliveryProof, ExecutionLease, FunctionalAcceptancePlan, MissionControlApplicationPreview, MissionControlSnapshot, MissionQueueItem,
+import { ApplicationAcceptanceEvidence, ApplicationDeliveryProof, DisposableProductionAttempt, ExecutionLease, FunctionalAcceptancePlan, MissionControlApplicationPreview, MissionControlSnapshot, MissionQueueItem,
     PreviewManifest, ProductionEvent, ProductionExecutionPlan, ProductionRun, ProductionStage, ProductionStatus,
     RuntimeHealthReport, RuntimeMetrics, StageType } from "./contracts";
 import { assertProductionTransition, isTerminalProductionStatus } from "./status-machine";
-import { GovernedMissionQueue } from "./mission-queue";
+import { boundMissionId, GovernedMissionQueue } from "./mission-queue";
 import { FunctionalAcceptanceVerifier } from "./functional-acceptance-verifier";
 import { isApplicationApiRoute, isBrowserPageRoute } from "./acceptance-route-policy";
 
 export interface BeginProductionRun {
+    readonly disposableAttempt?: DisposableProductionAttempt;
     readonly runId?: string;
     readonly systemId: string;
     readonly actorId: string;
@@ -19,6 +21,7 @@ export interface BeginProductionRun {
     readonly commit: string;
     readonly objective: string;
     readonly mission: string;
+    readonly missionId?: string;
     readonly rationale: string;
     readonly dependencies?: readonly string[];
     readonly parentRunId?: string;
@@ -37,16 +40,26 @@ export class ProductionRuntimeService {
 
     begin(input: BeginProductionRun): ProductionRun {
         if (!input.authorizationArtifactId.trim()) throw new Error("Production execution requires a verifiable authorization artifact.");
+        this.state.assertRunNamespace(input.disposableAttempt?.namespace);
+        if (input.missionId !== undefined) {
+            const selected = this.state.missionQueue(input.systemId).find(item => item.missionId === input.missionId);
+            if (!selected || selected.title !== input.mission ||
+                (input.disposableAttempt && input.disposableAttempt.missionId !== selected.missionId)) {
+                throw new Error("Selected mission does not match the queued identity.");
+            }
+        }
         const active = this.activeRun(input.repository);
         if (active) throw new Error(`Production execution already owned by run ${active.runId}.`);
         const timestamp = this.now().toISOString();
         const runId = input.runId ?? randomUUID();
         const run: ProductionRun = {
+            ...(input.disposableAttempt ? { disposableAttempt: input.disposableAttempt } : {}),
             runId, runType: input.runType ?? "AUTONOMOUS_BUILD", triggerSource: input.triggerSource ?? "CLI", actorId: input.actorId,
             authorizationArtifactId: input.authorizationArtifactId, parentRunId: input.parentRunId,
             repositoryContextId: `repository:${input.repository}:${input.commit}`,
             runtimeContextId: `runtime:${runId}`, systemId: input.systemId, repository: input.repository,
             startingBranch: input.branch, startingCommit: input.commit, currentBranch: input.branch, currentCommit: input.commit,
+            ...(input.missionId !== undefined ? { selectedMissionId: input.missionId } : {}),
             requestedObjective: input.objective, selectedMission: input.mission, selectionRationale: input.rationale,
             dependencySnapshot: input.dependencies ?? [], status: "AUTHORIZED", startedAt: timestamp, lastHeartbeatAt: timestamp,
             stageIds: [], retryCount: 0, repairAttempts: 0, repairAttemptLimit: DEFAULT_PRODUCTION_REPAIR_LIMIT,
@@ -55,17 +68,30 @@ export class ProductionRuntimeService {
             acceptanceEvidence: [], blockers: [],
             autonomousContinuation: input.autonomousContinuation ?? true
         };
-        this.state.saveProductionRun(run);
-        this.event(run, "RUN_REQUESTED", "Production run requested and authorized.", { objective: input.objective });
-        this.acquireLease(run);
+        if (run.disposableAttempt) {
+            const lease = this.newLease(run);
+            this.state.claimDisposableRun(run, lease);
+            this.event(run, "RUN_REQUESTED", "Disposable mission and execution lease claimed atomically.",
+                { missionId: run.disposableAttempt.missionId, attemptId: run.disposableAttempt.attemptId, leaseId: lease.leaseId });
+        } else {
+            this.state.saveProductionRun(run);
+            this.event(run, "RUN_REQUESTED", "Production run requested and authorized.", { objective: input.objective });
+            this.acquireLease(run);
+        }
         return run;
+    }
+
+    checkpointDisposableWorker(runId: string, phase: "started" | "finished"): void {
+        this.state.markDisposableWorker(runId, phase, disposableLeaseHost(), process.pid, this.now());
     }
 
     transition(runId: string, status: ProductionStatus, summary: string, payload: Readonly<Record<string, unknown>> = {}): ProductionRun {
         const current = this.requireRun(runId);
-        const mission = this.state.missionQueue(current.systemId).find(item => item.title === current.selectedMission);
-        if (["AWAITING_APPROVAL", "CERTIFIED"].includes(status) && mission?.completionPolicy?.kind === "FUNCTIONAL_APPLICATION") {
-            throw new Error(`Functional mission ${mission.missionId} may advance only through PBOS Kernel functional authority.`);
+        if (["AWAITING_APPROVAL", "CERTIFIED"].includes(status)) {
+            const mission = this.missionForRun(current);
+            if (mission?.completionPolicy?.kind === "FUNCTIONAL_APPLICATION") {
+                throw new Error(`Functional mission ${mission.missionId} may advance only through PBOS Kernel functional authority.`);
+            }
         }
         return this.commitTransition(current, status, summary, payload);
     }
@@ -73,7 +99,7 @@ export class ProductionRuntimeService {
     acceptFunctionalApplication(runId: string, summary: string,
         payload: Readonly<Record<string, unknown>> = {}): ProductionRun {
         const current = this.requireRun(runId);
-        const mission = this.state.missionQueue(current.systemId).find(item => item.title === current.selectedMission);
+        const mission = this.missionForRun(current);
         if (mission?.completionPolicy?.kind !== "FUNCTIONAL_APPLICATION") {
             throw new Error(`Run ${runId} is not governed by a functional application completion policy.`);
         }
@@ -93,7 +119,7 @@ export class ProductionRuntimeService {
         if (current.status !== "AWAITING_APPROVAL" || !approvalId.trim()) {
             throw new Error(`Functional run ${runId} requires a verifiable human certification approval.`);
         }
-        const mission = this.state.missionQueue(current.systemId).find(item => item.title === current.selectedMission);
+        const mission = this.missionForRun(current);
         if (mission?.completionPolicy?.kind !== "FUNCTIONAL_APPLICATION") {
             throw new Error(`Run ${runId} is not governed by a functional application completion policy.`);
         }
@@ -105,9 +131,12 @@ export class ProductionRuntimeService {
 
     private commitTransition(current: ProductionRun, status: ProductionStatus, summary: string,
         payload: Readonly<Record<string, unknown>>): ProductionRun {
+        if (current.disposableAttempt && ["AWAITING_APPROVAL", "COMPLETED", "CERTIFIED"].includes(status)) {
+            throw new Error("Disposable acceptance requires an independently integrated evidence verifier.");
+        }
         assertProductionTransition(current.status, status);
         if (["AWAITING_APPROVAL", "COMPLETED", "CERTIFIED"].includes(status)) {
-            const mission = this.state.missionQueue(current.systemId).find(item => item.title === current.selectedMission);
+            const mission = this.missionForRun(current);
             if (mission) new FunctionalAcceptanceVerifier().assertCertificationEvidence(mission, current);
         }
         const timestamp = this.now().toISOString();
@@ -123,8 +152,13 @@ export class ProductionRuntimeService {
         return updated;
     }
 
-    heartbeat(runId: string): ProductionRun {
+    heartbeat(runId: string, fence?: string): ProductionRun {
         const run = this.requireRun(runId); const timestamp = this.now().toISOString();
+        if (run.disposableAttempt) {
+            const now = this.now();
+            return this.state.renewDisposableLease(runId, disposableLeaseHost(), process.pid, now,
+                new Date(now.getTime() + this.leaseTtlMs).toISOString(), fence);
+        }
         const updated = { ...run, lastHeartbeatAt: timestamp };
         this.state.saveProductionRun(updated);
         const lease = this.activeLease(runId);
@@ -531,6 +565,9 @@ export class ProductionRuntimeService {
         if (plan.runId !== runId || !plan.planId.trim() || !plan.missionId.trim()) {
             throw new Error("Execution plan lineage is invalid.");
         }
+        const current = this.requireRun(runId);
+        const missionId = boundMissionId(current);
+        if (missionId !== undefined && missionId !== plan.missionId) throw new Error("Execution plan mission identity mismatch.");
         const run = this.heartbeat(runId);
         const updated = { ...run, executionPlan: plan };
         this.state.saveProductionRun(updated);
@@ -583,6 +620,30 @@ export class ProductionRuntimeService {
         return updated;
     }
 
+    missionForRun(run: ProductionRun, items = this.state.missionQueue(run.systemId)): MissionQueueItem | undefined {
+        const missionId = boundMissionId(run);
+        if (missionId !== undefined) {
+            const mission = items.find(item => item.systemId === run.systemId && item.missionId === missionId);
+            if (!mission) throw new Error(`Queued mission ${missionId} for run ${run.runId} was not found.`);
+            return mission;
+        }
+        // Historical runs may only have a durable hold or a display title.
+        const held = items.filter(item => item.systemId === run.systemId && item.blockedRunId === run.runId);
+        const matches = held.length ? held : items.filter(item => item.systemId === run.systemId && item.title === run.selectedMission);
+        if (matches.length > 1) throw new Error(`Ambiguous queue identity for historical run ${run.runId}.`);
+        return matches[0];
+    }
+
+    private runForMission(mission: MissionQueueItem, items: readonly MissionQueueItem[]): ProductionRun | undefined {
+        return [...this.state.productionRuns()].reverse().find(run => {
+            if (run.systemId !== mission.systemId || (mission.blockedRunId && mission.blockedRunId !== run.runId)) return false;
+            const missionId = boundMissionId(run);
+            if (missionId !== undefined) return missionId === mission.missionId;
+            return (run.selectedMission === mission.title || mission.blockedRunId === run.runId) &&
+                this.missionForRun(run, items)?.missionId === mission.missionId;
+        });
+    }
+
     updateMissionStatus(systemId: string, missionId: string, status: MissionQueueItem["status"],
         evidenceIds: readonly string[] = []): MissionQueueItem {
         const items = this.state.missionQueue(systemId);
@@ -596,36 +657,35 @@ export class ProductionRuntimeService {
             }
         }
         if (status === "COMPLETE" && current.completionPolicy?.kind === "FUNCTIONAL_APPLICATION") {
-            const run = [...this.state.productionRuns()].reverse().find(item =>
-                item.systemId === systemId && item.selectedMission === current.title);
+            const run = this.runForMission(current, items);
             if (!run) throw new Error(`Functional mission ${missionId} has no production run acceptance evidence.`);
             new FunctionalAcceptanceVerifier().assertCertificationEvidence(current, this.normalizeRun(run));
         }
         const updated = { ...current, status, evidenceIds: [...new Set([...current.evidenceIds, ...evidenceIds])],
             executionBlocker: status === "ACTIVE" || status === "COMPLETE" ? undefined : current.executionBlocker,
             blockedRunId: status === "ACTIVE" || status === "COMPLETE" ? undefined : current.blockedRunId };
-        this.reconcileQueue(systemId, items.map(item => item.missionId === missionId ? updated : item));
+        this.reconcileQueue(systemId, items.map(item => item.missionId === missionId ? updated : item), items);
         return this.state.missionQueue(systemId).find(item => item.missionId === missionId)!;
     }
 
     blockMissionForRun(runId: string, reason: string, evidenceIds: readonly string[] = []): MissionQueueItem {
         const run = this.requireRun(runId);
         const items = this.state.missionQueue(run.systemId);
-        const current = items.find(item => item.title === run.selectedMission);
+        const current = this.missionForRun(run, items);
         if (!current) throw new Error(`Mission for production run ${runId} was not found.`);
         const updated: MissionQueueItem = { ...current, status: "BLOCKED", rationale: `Execution blocked: ${reason}`,
             executionBlocker: reason, blockedRunId: runId,
             evidenceIds: [...new Set([...current.evidenceIds, ...evidenceIds])] };
-        this.reconcileQueue(run.systemId, items.map(item => item.missionId === current.missionId ? updated : item));
+        this.reconcileQueue(run.systemId, items.map(item => item.missionId === current.missionId ? updated : item), items);
         this.event(run, "MISSION_EXECUTION_BLOCKED", "Mission selection is blocked until the existing run is recovered.", {
             missionId: current.missionId, reason
         }, "WARN");
         return this.state.missionQueue(run.systemId).find(item => item.missionId === current.missionId)!;
     }
 
-    reconcileQueue(systemId: string, items: readonly MissionQueueItem[]): readonly MissionQueueItem[] {
+    reconcileQueue(systemId: string, items: readonly MissionQueueItem[], expectedQueue?: readonly MissionQueueItem[]): readonly MissionQueueItem[] {
         const reconciled = new GovernedMissionQueue().reconcile(items);
-        this.state.saveMissionQueue(reconciled, systemId);
+        this.state.saveMissionQueue(reconciled, systemId, expectedQueue);
         return reconciled;
     }
 
@@ -633,8 +693,7 @@ export class ProductionRuntimeService {
         const items = this.state.missionQueue(systemId);
         let updated = [...items];
         for (const mission of items.filter(item => item.status === "ACTIVE" || item.executionBlocker)) {
-            const run = [...this.state.productionRuns()].reverse().find(item =>
-                item.systemId === systemId && item.selectedMission === mission.title);
+            const run = this.runForMission(mission, items);
             if (!run) {
                 if (mission.status === "ACTIVE") {
                     updated = updated.map(item => item.missionId === mission.missionId ? { ...item, status: "BLOCKED" as const,
@@ -653,7 +712,7 @@ export class ProductionRuntimeService {
                     executionBlocker: undefined, blockedRunId: undefined } : item);
             }
         }
-        return this.reconcileQueue(systemId, updated);
+        return this.reconcileQueue(systemId, updated, items);
     }
 
     activeRun(repository?: string): ProductionRun | undefined {
@@ -679,6 +738,7 @@ export class ProductionRuntimeService {
 
     resume(runId: string, actorId: string): ProductionRun {
         const run = this.requireActor(runId, actorId);
+        if (run.disposableAttempt) throw new Error("Disposable attempts permit read-only recovery inspection only.");
         if (!["PAUSED", "RECOVERING"].includes(run.status)) throw new Error(`Run ${runId} is not resumable from ${run.status}.`);
         if (!this.activeLease(runId)) this.acquireLease(run);
         const activeStage = run.activeStageId
@@ -718,7 +778,7 @@ export class ProductionRuntimeService {
         recovery = "FUNCTIONAL_ACCEPTANCE_RETRY"): ProductionRun {
         const run = this.requireRun(runId);
         if (run.status !== "BLOCKED") return run;
-        const mission = this.state.missionQueue(run.systemId).find(item => item.title === run.selectedMission);
+        const mission = this.missionForRun(run);
         if (mission?.completionPolicy?.kind !== "FUNCTIONAL_APPLICATION") {
             throw new Error("Only a functional application mission can use functional validation recovery.");
         }
@@ -737,7 +797,7 @@ export class ProductionRuntimeService {
     recoverFailedFunctionalImplementationValidation(runId: string, remediationRunId: string,
         evidence: readonly ApplicationAcceptanceEvidence[], plan: FunctionalAcceptancePlan): ProductionRun {
         const run = this.requireRun(runId);
-        const mission = this.state.missionQueue(run.systemId).find(item => item.title === run.selectedMission);
+        const mission = this.missionForRun(run);
         const remediation = this.state.remediationRun(remediationRunId);
         const failedStage = [...this.state.productionStages(runId)].reverse().find(stage => stage.status === "FAILED");
         if (run.status !== "FAILED" || mission?.completionPolicy?.kind !== "FUNCTIONAL_APPLICATION" ||
@@ -772,7 +832,7 @@ export class ProductionRuntimeService {
             !run.evidenceIds.includes(`remediation-run:${remediationRunId}`)) {
             throw new Error("Validation recovery does not match the governed production lineage.");
         }
-        const mission = this.state.missionQueue(run.systemId).find(item => item.title === run.selectedMission);
+        const mission = this.missionForRun(run);
         this.transition(runId, "RECOVERING",
             "Recovering a blocked run at the last exact-revision validation checkpoint.", {
                 remediationRunId, headSha, recovery
@@ -806,8 +866,9 @@ export class ProductionRuntimeService {
     recoverStaleRuns(): readonly ProductionRun[] {
         const recovered: ProductionRun[] = [];
         for (const lease of this.state.executionLeases().filter(item => item.status === "ACTIVE" && Date.parse(item.expiresAt) <= this.now().getTime())) {
-            this.state.saveExecutionLease({ ...lease, status: "STALE", recoveryMetadata: { classifiedAt: this.now().toISOString() } });
             const run = this.requireRun(lease.runId);
+            if (run.disposableAttempt) continue;
+            this.state.saveExecutionLease({ ...lease, status: "STALE", recoveryMetadata: { classifiedAt: this.now().toISOString() } });
             if (ACTIVE.includes(run.status)) {
                 const activeStage = run.activeStageId
                     ? this.state.productionStages(run.runId).find(stage => stage.stageId === run.activeStageId) : undefined;
@@ -828,6 +889,7 @@ export class ProductionRuntimeService {
 
     recoverFailedExecution(runId: string, reason: string): ProductionRun {
         const run = this.requireRun(runId);
+        if (run.disposableAttempt) throw new Error("Disposable attempts permit read-only recovery inspection only.");
         const failedExecution = [...this.state.productionStages(runId)].reverse()
             .find(stage => stage.type === "EXECUTION" && stage.status === "FAILED");
         if (run.status !== "FAILED" || !failedExecution || !reason.trim()) {
@@ -887,6 +949,13 @@ export class ProductionRuntimeService {
             latestPreview: this.state.previewManifests(activeRun?.runId).at(-1) ?? this.state.previewManifests().at(-1),
             applicationPreviews: this.applicationPreviews(), applicationDeliveries: this.applicationDeliveryProofs(),
             nextMission: queue.next(items),
+            queueHolds: items.flatMap(item => {
+                if (!item.executionBlocker) return [];
+                const run = history.find(candidate => candidate.runId === item.blockedRunId &&
+                    candidate.systemId === item.systemId);
+                return [{ missionId: item.missionId, systemId: item.systemId, runId: item.blockedRunId,
+                    operatorId: run?.actorId, reason: this.redact(item.executionBlocker) }];
+            }),
             recentEvents: this.state.productionEvents(activeRun?.runId).slice(-100), health: this.health(), metrics: this.metrics(),
             generatedAt: this.now().toISOString(), sourceVersion: "PBOS-PRODUCTION-RUNTIME-1" };
     }
@@ -929,11 +998,15 @@ export class ProductionRuntimeService {
     private acquireLease(run: ProductionRun): ExecutionLease {
         const healthy = this.state.executionLeases().find(lease => lease.status === "ACTIVE" && lease.repository === run.repository && Date.parse(lease.expiresAt) > this.now().getTime());
         if (healthy) throw new Error(`Healthy execution lease ${healthy.leaseId} is owned by run ${healthy.runId}.`);
+        const lease = this.newLease(run);
+        this.state.saveExecutionLease(lease); this.event(run, "LEASE_ACQUIRED", "Execution lease acquired.", { leaseId: lease.leaseId }); return lease;
+    }
+
+    private newLease(run: ProductionRun): ExecutionLease {
         const timestamp = this.now().toISOString();
-        const lease: ExecutionLease = { leaseId: randomUUID(), runId: run.runId, processId: process.pid, host: hostname(), actorId: run.actorId,
+        return { leaseId: randomUUID(), runId: run.runId, processId: process.pid, host: run.disposableAttempt ? disposableLeaseHost() : hostname(), actorId: run.actorId,
             acquiredAt: timestamp, lastRenewedAt: timestamp, expiresAt: new Date(this.now().getTime() + this.leaseTtlMs).toISOString(),
             scope: `repository:${run.repository}`, repository: run.repository, branch: run.currentBranch, commit: run.currentCommit, status: "ACTIVE" };
-        this.state.saveExecutionLease(lease); this.event(run, "LEASE_ACQUIRED", "Execution lease acquired.", { leaseId: lease.leaseId }); return lease;
     }
 
     private releaseLease(runId: string, method: NonNullable<ExecutionLease["releaseMethod"]>): void {

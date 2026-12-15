@@ -160,10 +160,18 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci --ignore-scripts
+      - name: Test terminal Mission 001 reconciliation offline
+        run: |
+          python3 -m unittest discover -s containers/mb03-controller/tests -p test_terminal_successor.py
+          python3 -m unittest discover -s containers/mb03-controller/tests -p test_recovery_handoff.py
+      - name: Test disposable publication inventory offline
+        run: python3 -B -m unittest discover -s containers/mb03-controller/tests -p test_rehearsal_fixture_slot.py
       - name: Typecheck
         run: npm run typecheck
       - name: Unit and integration tests
         run: npm run test:run
+      - name: MB-02 disposable worktree and signed worker admission regression
+        run: npx vitest run pbos/master-builder/tests/disposable-worker-handoff.test.ts pbos/master-builder/tests/disposable-runner-integration.test.ts pbos/master-builder/tests/disposable-cycle-evidence.test.ts pbos/master-builder/tests/disposable-change-boundary.test.ts
       - name: Build
         run: npm run build
       - name: Record no-authority boundary

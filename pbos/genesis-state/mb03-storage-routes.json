@@ -1,0 +1,11 @@
+{
+  "missionJobs": [
+    "pbos-mb03-playbook-codex",
+    "pbos-mb03-playbook-readiness"
+  ],
+  "missionBucket": "pbos-genesis-staging-mb03-execution-state",
+  "rehearsalJob": "pbos-mb03-playbook-rehearsal",
+  "rehearsalBucket": "pbos-genesis-staging-mb03-rehearsal",
+  "missionJournalBucket": "pbos-genesis-staging-mb03-dispatch-journal",
+  "rehearsalJournalBucket": "pbos-genesis-staging-mb03-rehearsal-journal"
+}

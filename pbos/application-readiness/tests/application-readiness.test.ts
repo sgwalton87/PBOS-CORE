@@ -29,6 +29,27 @@ describe("CIP-048 and CIP-049 application readiness", () => {
         expect(gap?.missing).toContain("PBOS_AUTHORITY_AND_PROVENANCE");
     });
 
+    it("holds conflicting journey observations regardless of input order", () => {
+        const dashboard = evidence("WEB", "DASHBOARD");
+        const incomplete = { ...dashboard, accessible: false };
+        for (const rows of [[dashboard, incomplete], [incomplete, dashboard]]) {
+            expect(() => new ApplicationReadinessCompiler().compile({ repository: "sgwalton87/playbook-platform",
+                revision: "aa94b6d", branch: "main", routeCount: 1, testCount: 1, databaseFileCount: 1,
+                units: [], evidence: rows })).toThrow(/duplicate.*WEB.*DASHBOARD/i);
+        }
+    });
+
+    it("reports the missing evidence when an imported inventory contains placeholders", () => {
+        const row = { ...evidence("WEB", "DASHBOARD"), implementationPaths: [" "], testPaths: "tests",
+            usesDurableData: "false", authorityAndProvenance: "false", responsive: "false", accessible: "false" };
+        const report = new ApplicationReadinessCompiler().compile({ repository: "sgwalton87/playbook-platform",
+            revision: "aa94b6d", branch: "main", routeCount: 1, testCount: 1, databaseFileCount: 1,
+            units: [], evidence: [row as unknown as JourneyEvidence] });
+        expect(report.gaps.find(gap => gap.surface === "WEB" && gap.journey === "DASHBOARD")?.missing).toEqual([
+            "IMPLEMENTATION", "TESTS", "DURABLE_DATA", "PBOS_AUTHORITY_AND_PROVENANCE", "RESPONSIVE_LAYOUT", "ACCESSIBILITY"
+        ]);
+    });
+
     it("blocks readiness when a repository unit is not mapped to a journey", () => {
         const report = new ApplicationReadinessCompiler().compile({ repository: "sgwalton87/playbook-platform", revision: "aa94b6d",
             branch: "main", routeCount: 1, testCount: 1, databaseFileCount: 1,
