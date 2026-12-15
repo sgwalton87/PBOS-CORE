@@ -1,3 +1,4 @@
+import { athleteGuidanceAllowed } from "./athlete-guidance";
 import { CloudStorageState } from "./cloud-storage-state";
 import type { IntegrationStateRepository } from "../integration";
 import { mkdirSync } from "node:fs";
@@ -37,6 +38,7 @@ export interface CloudRunRuntimeConfig {
     readonly statePath: string;
     readonly allowedOrigins: readonly string[];
     readonly trustBundle: CloudRunTrustBundle;
+    readonly athleteGuidanceOnly?: boolean;
 }
 
 const required = (environment: NodeJS.ProcessEnv, name: string): string => {
@@ -62,6 +64,7 @@ export function cloudRunRuntimeConfig(environment: NodeJS.ProcessEnv = process.e
         throw new Error("PBOS_CONNECTOR_TRUST_BUNDLE must contain at least one credential.");
     }
     return {
+        athleteGuidanceOnly: environment.K_SERVICE === "pbos-core",
         organizationId: required(environment, "PBOS_ORGANIZATION_ID"),
         port,
         host: environment.HOST?.trim() || "0.0.0.0",
@@ -73,6 +76,12 @@ export function cloudRunRuntimeConfig(environment: NodeJS.ProcessEnv = process.e
 
 export function createCloudRunIntegrationService(config: CloudRunRuntimeConfig): PbosIntegrationService {
 
+    if (config.athleteGuidanceOnly && (config.organizationId !== "PLAYBOOK-ORG-001" ||
+        !config.statePath.startsWith("gs://") || config.trustBundle.credentials.some(c =>
+            c.connectorId !== "PLAYBOOK-CONNECTOR-001" || !c.scopes.length ||
+            c.scopes.some(scope => !["REGISTER_IDENTITY", "HEALTH_CHECK", "PUBLISH_LIFECYCLE_EVENT"].includes(scope))))) {
+        throw new Error("Production guidance requires scoped Playbook credentials and durable storage.");
+    }
     const credentials = new InMemoryConnectorCredentialRegistry();
     const secrets = new InMemoryConnectorSecretProvider();
     for (const source of config.trustBundle.credentials) {
@@ -119,7 +128,8 @@ export function createCloudRunIntegrationService(config: CloudRunRuntimeConfig):
         const authenticator = new ConnectorHmacAuthenticator(credentials, secrets,
             new RepositoryReplayNonceStore(repository));
         return new PbosNodeHttpAdapter(api, "/pbos/v1", authenticator,
-            limiter, 1_048_576, config.allowedOrigins, 15_000, commit);
+            limiter, 1_048_576, config.allowedOrigins, 15_000, commit,
+            config.athleteGuidanceOnly ? request => athleteGuidanceAllowed(request, repository) : undefined);
     };
     if (config.statePath.startsWith("gs://")) {
         const storage = new CloudStorageState(config.statePath, config.organizationId);
