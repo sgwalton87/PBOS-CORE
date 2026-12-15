@@ -80,8 +80,24 @@ export class PbosV1Api {
             request = { ...request, payload: validatedPayload };
             const cached = request.idempotencyKey ? this.repository?.idempotency(this.organizationId, request.idempotencyKey) : undefined;
             if (cached) {
-                if (cached.operation !== request.operation || cached.requestHash !== requestHash(request.payload)) {
+                let payload = request.payload;
+                if (request.operation === "REGISTER_IDENTITY" && cached.operation === request.operation) {
+                    // Clients timestamp each mapping attempt. Compare against the original
+                    // timestamp without changing stored hashes or ignoring authority fields.
+                    const mapping = request.payload as IdentityMapping;
+                    const previous = cached.response as PbosApiResponse<IdentityMapping>;
+                    const current = this.identities.get(mapping.mappingId);
+                    if (!previous.success || !current?.externalIdentity.active || !current.pbosIdentity.active) {
+                        throw new Error("Runtime authority denied: identity is no longer active.");
+                    }
+                    payload = { ...mapping, mappedAt: previous.output.mappedAt };
+                }
+                if (cached.operation !== request.operation || cached.requestHash !== requestHash(payload)) {
                     throw new Error("Idempotency key reused with a different request.");
+                }
+                if (request.operation === "REGISTER_IDENTITY") {
+                    // Recheck current connector certification and the durable mapping.
+                    this.registerIdentity(payload as IdentityMapping);
                 }
                 return cached.response as PbosApiResponse;
             }
