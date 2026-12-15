@@ -33,10 +33,11 @@ describe("MB-03 read-only protected file preflight", () => {
   it("rejects a private file that the runtime user cannot read", () => {
     const { file } = setup();
     chmodSync(file, 0o000);
-    // Root may bypass permission checks; the deployed Cloud Run controller runs unprivileged.
-    if (process.getuid?.() !== 0) {
-      expect(inspectProtectedFileBoundary(file, 100)).toBe("UNREADABLE");
-    }
+    expect(inspectProtectedFileBoundary(file, 100)).toBe("UNREADABLE");
+    const report = inspectMb03FileBoundaries({ PBOS_MISSION_INPUT_FILE: file });
+    expect(report.results).toContainEqual({ field: "PBOS_MISSION_INPUT_FILE", status: "UNREADABLE" });
+    expect(JSON.stringify(report)).not.toContain(file);
+    expect(JSON.stringify(report)).not.toContain("synthetic");
   });
   it("rejects redirected and non-regular files", () => {
     const { root, file } = setup();

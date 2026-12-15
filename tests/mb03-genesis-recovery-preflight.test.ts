@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
 const roots: string[] = [];
+const processTimeoutMs = 15_000;
 const script = resolve("pbos/tools/mb03-genesis-recovery-preflight.ts");
 function fixture(value?: string, mode = 0o600) {
   const root = mkdtempSync(join(tmpdir(), "pbos-mb03-gate-"));
@@ -18,21 +19,27 @@ function fixture(value?: string, mode = 0o600) {
 function run(root: string) {
   return spawnSync(process.execPath, ["--import", "tsx", script], {
     encoding: "utf8", env: { ...process.env, PBOS_STATE_HOME: root },
-    timeout: 15000
+    timeout: processTimeoutMs
   });
 }
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
-describe("MB-03 canonical state preflight", () => {
+describe("MB-03 canonical state preflight", { timeout: processTimeoutMs + 5_000 }, () => {
   it("fails closed when Genesis is absent", () => {
     const result = run(fixture());
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("CANONICAL_GENESIS_STATE_NOT_FOUND");
   });
-  it("rejects empty and malformed Genesis", () => {
-    for (const value of ["", "{", "[]", "null"]) {
-      const result = run(fixture(value));
-      expect(result.status).toBe(2);
-    }
+  it.each([
+    ["empty", "", "CANONICAL_GENESIS_STATE_EMPTY_OR_NOT_FILE"],
+    ["invalid JSON", "{", "CANONICAL_GENESIS_STATE_INVALID_JSON"],
+    ["array", "[]", "CANONICAL_GENESIS_STATE_INVALID_ROOT"],
+    ["null", "null", "CANONICAL_GENESIS_STATE_INVALID_ROOT"]
+  ])("rejects %s Genesis", (_label, input, reason) => {
+    const result = run(fixture(input));
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(2);
+    expect(JSON.parse(result.stderr)).toEqual({ gate: "MB03_GENESIS_RECOVERY", status: "BLOCKED", reason });
+    expect(result.stdout).toBe("");
   });
   it("rejects a symlinked Genesis even when its target looks valid", () => {
     const root = fixture();

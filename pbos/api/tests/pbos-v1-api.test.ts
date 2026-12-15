@@ -116,6 +116,24 @@ describe("PBOS v1 connector API", () => {
         if (health.success) expect(health.provenance).toContain("HEALTH_CHECK");
     });
 
+    it.each(["revoked", "external", "internal"])("holds connector events and health when identity binding is %s", async condition => {
+        const repository = new InMemoryIntegrationStateRepository();
+        const sdk = client(true, true, repository);
+        await activatePlaybook(sdk);
+        const tenant = "PLAYBOOK-ORG-001";
+        const mapped = { ...identity, externalIdentity: { ...identity.externalIdentity }, pbosIdentity: { ...identity.pbosIdentity } };
+        if (condition === "revoked") mapped.externalIdentity.active = mapped.pbosIdentity.active = false;
+        if (condition === "external") mapped.externalIdentity.externalSystemId = "SECOND-FIXTURE-SYSTEM";
+        if (condition === "internal") mapped.pbosIdentity.systemId = "SECOND-FIXTURE-SYSTEM";
+        repository.saveIdentity(tenant, mapped);
+        const command = { connectorId: connector.connectorId, domainRegistrationId: domain.registrationId,
+            identityMappingId: identity.mappingId, purpose: "Fixture origin verification", correlationId: "fixture-origin" };
+        const eventsBefore = repository.events(tenant);
+        expect((await sdk.healthCheck(command)).success).toBe(false);
+        expect((await sdk.publishLifecycleEvent({ ...command, payload: {} }, "fixture-event")).success).toBe(false);
+        expect(repository.events(tenant)).toEqual(eventsBefore);
+    });
+
     it("denies connector self-certification without governance approval", async () => {
         const sdk = client();
         await sdk.registerSystem(connector, "register-system");

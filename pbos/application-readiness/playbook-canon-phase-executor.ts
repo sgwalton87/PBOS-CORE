@@ -18,9 +18,16 @@ const requiredDimensions: readonly ApplicationAcceptanceDimension[] = ["ROUTE", 
     "PBOS_INTEGRATION", "ACCEPTANCE_TEST", "ACCESSIBILITY", "SECURITY"];
 const browserVerifiedDimensions = ["ROUTE", "DURABLE_DATA", "AUTHORITY", "PBOS_INTEGRATION", "SECURITY"] as const;
 
+export const DISPOSABLE_CODEX_SANDBOX_CONFIG = [
+    "--config", "sandbox_workspace_write.exclude_slash_tmp=true",
+    "--config", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+    "--config", "sandbox_workspace_write.network_access=false"
+] as const;
+
 export interface CanonPhaseImplementationRequest { readonly missionId: string; readonly title: string; readonly rationale: string;
     readonly repository: string; readonly revision: string; readonly workingDirectory: string; readonly manifestPath: string;
-    readonly disposableCore?: Readonly<{ allowedPaths: readonly string[]; home: string; codexHome: string; temporaryDirectory: string }>;
+    readonly disposableCore?: Readonly<{ allowedPaths: readonly string[]; home: string; codexHome: string; temporaryDirectory: string;
+        rehearsalEdit?: Readonly<{ before: string; after: string }> }>;
     readonly report?: (message: string) => void; readonly signal?: AbortSignal; }
 export interface CanonPhaseImplementationAgent { execute(request: CanonPhaseImplementationRequest): Promise<Readonly<{ summary: string }>>; }
 
@@ -86,7 +93,26 @@ export class CodexCanonPhaseImplementationAgent implements CanonPhaseImplementat
     constructor(private readonly process?: CodexWorkerProcess) {}
     async execute(request: CanonPhaseImplementationRequest): Promise<Readonly<{ summary: string }>> {
         if (request.disposableCore) {
-            const { allowedPaths } = request.disposableCore;
+            const { allowedPaths, rehearsalEdit } = request.disposableCore;
+            if (rehearsalEdit) {
+                const { before, after } = rehearsalEdit;
+                if (allowedPaths.length !== 1 || !before.endsWith("\n") || !after.endsWith("\n")) {
+                    throw Error("The disposable rehearsal requires one exact tracked file with newline-terminated contents.");
+                }
+                const patch = ["*** Begin Patch", `*** Update File: ${allowedPaths[0]}`, "@@",
+                    ...before.slice(0, -1).split("\n").map(line => "-" + line),
+                    ...after.slice(0, -1).split("\n").map(line => "+" + line), "*** End Patch"].join("\n");
+                // The reviewed bytes travel as tool environment data. The model only supplies
+                // a short command; Markdown never has to survive a second round of shell quoting.
+                const prompt = `You are the bounded PBOS disposable rehearsal worker for ${request.repository}@${request.revision}.
+The controller verified the preimage for ${request.missionId} and supplied the approved patch for ${allowedPaths[0]} in the tool environment.
+Use the shell tool once. Run this command exactly as written, including the double quotes:
+
+/usr/local/bin/apply_patch "$PBOS_REHEARSAL_PATCH"
+
+Finish with the tool result. Leave the edit unstaged. The controller independently checks the complete change set and exact file bytes.`;
+                return this.runWorker(request, prompt, this.process ?? new SpawnCodexWorkerProcess(request.disposableCore), patch);
+            }
             const prompt = `You are the bounded PBOS implementation worker for ${request.repository}@${request.revision}.
 Execute only mission ${request.missionId}: ${request.title}.
 Reason: ${request.rationale}
@@ -117,13 +143,13 @@ completionClaim means the selected implementation package is ready for PBOS Kern
     }
 
     private async runWorker(request: CanonPhaseImplementationRequest, prompt: string,
-        worker: CodexWorkerProcess): Promise<Readonly<{ summary: string }>> {
+        worker: CodexWorkerProcess, rehearsalPatch?: string): Promise<Readonly<{ summary: string }>> {
         const result = await worker.run(["exec", "--ephemeral", "--json", "--sandbox", "workspace-write",
             "--config", 'approval_policy="never"',
             ...(request.disposableCore ? ["--config", 'cli_auth_credentials_store="file"',
-                "--config", "sandbox_workspace_write.exclude_slash_tmp=true",
-                "--config", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
-                "--config", "sandbox_workspace_write.network_access=false"] : []),
+                ...DISPOSABLE_CODEX_SANDBOX_CONFIG] : []),
+            ...(rehearsalPatch === undefined ? [] : ["--config",
+                "shell_environment_policy.set.PBOS_REHEARSAL_PATCH=" + JSON.stringify(rehearsalPatch)]),
             "--color", "never",
             "--cd", request.workingDirectory, prompt], request.workingDirectory,
         message => request.report?.(message), 45 * 60 * 1000, request.signal);

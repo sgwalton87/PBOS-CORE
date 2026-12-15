@@ -1,9 +1,15 @@
-import { closeSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { evidenceDigest, evidenceJson, evidenceSha256 } from "./remote-attestation";
 
 const MAX_ARTIFACT_BYTES = 8 * 1024 * 1024;
+
+export function encodeRetainedEvidence(value: unknown, retentionDays: number): Buffer {
+    const bytes = Buffer.from(evidenceJson({ retainUntil: new Date(Date.now() + retentionDays * 86_400_000).toISOString(), value }));
+    if (bytes.length > MAX_ARTIFACT_BYTES) throw new Error("Evidence exceeds archive size limit.");
+    return bytes;
+}
 
 /** Controller-only CAS. A separate retention authority governs backups and any eventual deletion. */
 export class RemoteEvidenceArchive {
@@ -16,8 +22,7 @@ export class RemoteEvidenceArchive {
     }
 
     preserve(value: unknown): string {
-        const text = evidenceJson({ retainUntil: new Date(Date.now() + this.retentionDays * 86_400_000).toISOString(), value });
-        return this.publish(Buffer.from(text, "utf8"));
+        return this.publish(encodeRetainedEvidence(value, this.retentionDays));
     }
 
     private publish(text: Buffer): string {
@@ -40,20 +45,34 @@ export class RemoteEvidenceArchive {
         return digest;
     }
 
-    private readVerified(digest: string): Buffer {
+    /** Read the exact retained envelope, including the bytes covered by the archive digest. */
+    readBytes(digest: string): Buffer {
         if (!evidenceSha256(digest)) throw new Error("Invalid archived evidence identity.");
         const path = join(this.directory, digest);
-        const metadata = lstatSync(path);
-        if (!metadata.isFile() || metadata.size > MAX_ARTIFACT_BYTES || (metadata.mode & 0o077) !== 0) {
-            throw new Error("Invalid archived evidence file.");
+        const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+            const metadata = fstatSync(file);
+            if (!metadata.isFile() || metadata.size > MAX_ARTIFACT_BYTES || (metadata.mode & 0o077) !== 0) {
+                throw new Error("Invalid archived evidence file.");
+            }
+            // An extra byte detects growth during the read without an unbounded allocation.
+            const buffer = Buffer.alloc(metadata.size + 1);
+            let offset = 0;
+            while (offset < buffer.length) {
+                const read = readSync(file, buffer, offset, buffer.length - offset, null);
+                if (!read) break;
+                offset += read;
+            }
+            const contents = buffer.subarray(0, offset);
+            if (offset !== metadata.size || evidenceDigest(contents) !== digest) throw new Error("Archived evidence digest mismatch.");
+            return contents;
+        } finally {
+            closeSync(file);
         }
-        const contents = readFileSync(path);
-        if (evidenceDigest(contents) !== digest) throw new Error("Archived evidence digest mismatch.");
-        return contents;
     }
 
     read(digest: string): unknown {
-        return JSON.parse(this.readVerified(digest).toString("utf8")).value as unknown;
+        return JSON.parse(this.readBytes(digest).toString("utf8")).value as unknown;
     }
 
     /** Store the returned encrypted envelope in a separately retained backup location. */
@@ -61,7 +80,7 @@ export class RemoteEvidenceArchive {
         const nonce = randomBytes(12);
         const cipher = createCipheriv("aes-256-gcm", key, nonce);
         cipher.setAAD(Buffer.from(`pbos-evidence-v1:${digest}`));
-        const encrypted = Buffer.concat([cipher.update(this.readVerified(digest)), cipher.final()]);
+        const encrypted = Buffer.concat([cipher.update(this.readBytes(digest)), cipher.final()]);
         return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]);
     }
 

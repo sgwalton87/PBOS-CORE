@@ -20,6 +20,7 @@ export function inspectProtectedFileBoundary(path: string, maximum: number): Pro
         if (meta.size < 1) return "EMPTY";
         if (meta.size > maximum) return "TOO_LARGE";
         if ((meta.mode & 0o077) !== 0) return "EXPOSED";
+        if ((meta.mode & 0o400) === 0) return "UNREADABLE";
         // A private 0600 file can still be owned by another UID; metadata alone is insufficient.
         accessSync(full, constants.R_OK);
         return null;

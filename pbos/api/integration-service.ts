@@ -11,7 +11,7 @@ export interface IntegrationServiceAddress {
 export class PbosIntegrationService {
     private server?: Server;
 
-    constructor(private readonly adapter: PbosNodeHttpAdapter,
+    constructor(private readonly adapter: Pick<PbosNodeHttpAdapter, "handle">,
         private readonly healthRoute = "/health") {}
 
     async start(port = 0, host = "127.0.0.1"): Promise<IntegrationServiceAddress> {

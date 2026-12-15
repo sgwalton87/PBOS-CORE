@@ -76,6 +76,7 @@ export interface ProductionRun {
     readonly currentCommit: string;
     readonly requestedObjective: string;
     readonly selectedMission: string;
+    readonly selectedMissionId?: string;
     readonly selectionRationale: string;
     readonly dependencySnapshot: readonly string[];
     readonly status: ProductionStatus;
@@ -460,6 +461,13 @@ export interface MissionControlSnapshot {
     readonly applicationPreviews: readonly MissionControlApplicationPreview[];
     readonly applicationDeliveries: readonly ApplicationDeliveryProof[];
     readonly nextMission?: MissionQueueItem;
+    readonly queueHolds?: readonly {
+        readonly missionId: string;
+        readonly systemId: string;
+        readonly runId?: string;
+        readonly operatorId?: string;
+        readonly reason: string;
+    }[];
     readonly recentEvents: readonly ProductionEvent[];
     readonly health: RuntimeHealthReport;
     readonly metrics: RuntimeMetrics;

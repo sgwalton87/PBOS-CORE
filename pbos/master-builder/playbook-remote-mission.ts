@@ -5,6 +5,28 @@ import type { Mb03Mission } from "./mb03-disposable-mission";
 export type PlaybookMb03MissionId = "MB03-MISSION-001" | "MB03-MISSION-002";
 export const PLAYBOOK_REMOTE_REPOSITORY = "sgwalton87/playbook-platform";
 
+export function isPlaybookRehearsalAttemptId(attemptId: string): boolean {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(attemptId);
+}
+
+export function isPlaybookRehearsalScope(mission: Pick<Mb03Mission, "repository" | "missionId" | "stateNamespace" | "attemptId">) {
+    return mission.repository === PLAYBOOK_REMOTE_REPOSITORY && mission.missionId === "MB03-MISSION-001" &&
+        isPlaybookRehearsalAttemptId(mission.attemptId) &&
+        mission.stateNamespace === "mb03-rehearsal-" + mission.attemptId;
+}
+
+/**
+ * The original custodian signing contract uses pbos/mission-* branches.  The
+ * generic remote-worker boundary historically accepted only disposable/*,
+ * which made a valid, independently signed Playbook scope impossible to run.
+ * Keep the allow-list explicit: these are staging-only mission branches, never
+ * arbitrary repository branches.
+ */
+export function isApprovedPlaybookMissionBranch(branch: string): boolean {
+    return /^pbos\/mission-MB03-MISSION-(001|002)$/.test(branch) ||
+        /^disposable\/mb03-mission-(001|002)$/.test(branch);
+}
+
 export interface PlaybookRemoteTarget {
     readonly missionId: PlaybookMb03MissionId;
     /** Exact content already tracked at the reviewed Playbook SHA. */
