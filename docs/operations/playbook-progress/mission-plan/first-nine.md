@@ -20,6 +20,22 @@ A change is a specific improvement, such as rejecting a duplicate save. A missio
 
 [All tracked changes](../README.md) · [Acceptance criteria](README.md) · [Earlier Record tests](record-evidence.md)
 
+## Mission 5 · Recommendation safety · December 15 UTC
+
+**In progress.** The decision to use wording is separate from the decision to save. Only an authorized issuer can verify evidence. A staged suggestion has no verification status.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Signed-in learner | 🟢 Observed on 331cdd0c | Refresh kept one connection, one pending invitation and one helper. The visible Record and badge pages matched after reminder preview. Dismissing suggested wording preserved the reloaded Record. |
+| Preview decisions | 🟢 Isolated on 6b54ee4 | [Browser QA](https://github.com/sgwalton87/playbook-platform/actions/runs/49432940245/job/152162425508) passed 21/21. Three runs used the Record and role choice components with synthetic responses at desktop, 834 px and 390 px. Editing, deferring, resuming, accepting into a draft, undoing, dismissing and reloading generated zero non-GET requests. |
+| Unit and build checks | 🟢 Passed on 6b54ee4 | [GitHub validation](https://github.com/sgwalton87/playbook-platform/actions/runs/49432940238/job/152162426127) passed 1,372 tests across 318 files, lint, PBOS audit and production build. The signed-in localhost workflow was skipped. |
+| Database boundary | 🟢 Read-only inspection | The anonymous role lacks execute access on the summary command. The underlying function checks learner status, active record ownership, revision, request key and consent. It writes a receipt and updates the summary. This inspection does not certify downstream triggers. |
+| Unsaved writing | 🟡 Pending release | [PR #391](https://github.com/sgwalton87/playbook-platform/pull/391) adds undo for the previous draft. [Production release](https://github.com/sgwalton87/playbook-platform/commit/36d03ca5e36a891e887327fae1ee867d5d93739b) predates that correction. The PR has no database or service changes. |
+| Same-version live behavior | 🟡 Pending | Sign in with the same designated learner on phone and desktop. Record the release ID, compare Record revisions and badge counts before and after the decision sequence, and repeat after reconnect. Verify that a revoked task permission removes the helper. Use test relationships only. |
+| Independent proof | 🟡 Pending | Link an independent review and matching deployment. Verify the PBOS boundary and accessibility for the same revision. Preserve the distinction between draft, save and issuer verification. |
+
+The Network links now open tasks directly. Exercise decision controls on the Record and role recommendations. Do not count a reminder preview as acceptance of suggested wording. No production data was changed during this check.
+
 ## Signed-in production check · December 15 UTC
 
 [Live release](https://vercel.com/pbos-genesis/the-playbook/75CpTBUKpSGko7K76w6TLXq6FhF8) · [11 application files](https://github.com/sgwalton87/playbook-platform/compare/ecb8dd0031b0eb38949533c2c1ef7c3721fd39bd...331cdd0c763c8037d6b95d49b6a8686e7007f66a) · [Release approval](https://github.com/sgwalton87/playbook-platform/pull/389#pullrequestreview-6341744821)
