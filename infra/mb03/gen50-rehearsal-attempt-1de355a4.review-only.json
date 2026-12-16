@@ -1,0 +1,127 @@
+{
+  "schema": "pbos.mb03.gen50.review-only-rebind.v1",
+  "effect": "NONE — READ ONLY; NOT AN EXECUTABLE MANIFEST OR APPROVAL",
+  "attemptId": "1de355a4-a25a-44bd-8086-ba546b5613b0",
+  "status": "PREPARATION_ONLY_DISPATCH_BLOCKED",
+  "recordedSource": "cafa7f12ad00f8e8bd9bd4bf07854a8fdf6bd8f4",
+  "governingIssue": "https://github.com/sgwalton87/PBOS-CORE/issues/95",
+  "acceptedGate3": "https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7575097812",
+  "ownerPreparation": "https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7575524226",
+  "independentNonExecutingRemediation": "https://github.com/sgwalton87/PBOS-CORE/issues/95#issuecomment-7575416236",
+  "liveReadbacks": {
+    "protectedController": {
+      "name": "pbos-mb03-playbook-codex",
+      "generation": 50,
+      "executionCount": 34,
+      "missionExecutionApproved": false,
+      "immutableImage": "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-executor/mb03-playbook-controller@sha256:ce27d24d25f4e2111d6ba9e1b291ed805270fc674b9e5af5c54a7741b17c2c38"
+    },
+    "protectedRehearsal": {
+      "name": "pbos-mb03-playbook-rehearsal",
+      "uid": "485557e6-0c7a-4bfa-9a7c-178a996e7b38",
+      "generation": 25,
+      "executionCount": 22,
+      "missionExecutionApproved": false,
+      "rehearsalExecutionApproved": false,
+      "commandMode": "--verify-rehearsal-bindings",
+      "workloadServiceAccount": "pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com"
+    },
+    "configuredWorker": {
+      "immutableImage": "vcr.vercel.com/pbos-genesis/the-playbook/pbos-mb03-playbook-worker@sha256:d3e2be0f9ca1b27e5fc839bef3f42fdafed1a04a4c227b600faf5110cae87b52",
+      "codexBinarySha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+      "model": "gpt-4.1-mini",
+      "sourceSha": "b2c2259d67f30ca068f32cd1889542991f294e42",
+      "runtimeAttested": false
+    },
+    "liveBroker": {
+      "readyRevision": "pbos-mb03-model-broker-00006-jp7",
+      "imageDigest": "sha256:ce7438b2649eb2f05c9f17fa46edcb3964fe1a787cb56f22636817efd8b55b0a"
+    },
+    "rehearsalGcs": {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "iamEtagObserved": "CBY=",
+      "oldAttempt": "9397d8a8-a7d8-4274-a72b-7f7490fb2543",
+      "oldStateOnlyDir": "rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/state",
+      "oldEvidenceOnlyDir": "rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/evidence",
+      "oldManagedFolder": "rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/",
+      "oldStateHash": "d0d7928b73c34cc46bcbbef9c103ce2c4f724d352fe28728c9a63ab92e2b1fb3"
+    },
+    "newAttemptObjectReadbacks": {
+      "rehearsalStateObject": "404_NOT_FOUND",
+      "rehearsalJournalObject": "404_NOT_FOUND",
+      "claimed": false,
+      "confirmedBy": "authenticated metadata-only gcloud storage objects describe"
+    },
+    "sourceResponsePolicy": {
+      "fullRehearsalMaxResponses": 3,
+      "fullRehearsalToolChoicePolicy": "worker",
+      "ackDrillMaxResponses": 2,
+      "sourceOnly": true
+    }
+  },
+  "proposedChangesNeverApplyWithoutExactIndependentReview": {
+    "newStateOnlyDir": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state",
+    "newEvidenceOnlyDir": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/evidence",
+    "newManagedFolder": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/",
+    "newStateNamespace": "mb03-rehearsal-1de355a4-a25a-44bd-8086-ba546b5613b0",
+    "newRehearsalStorageId": "1de355a4-a25a-44bd-8086-ba546b5613b0",
+    "managedFolderReadRole": "roles/storage.objectViewer on NEW attempt prefix for existing worker identity ONLY",
+    "stateAndLockWriter": "re-review exact-object conditions; state/genesis-state.json and state/genesis-state.json.lock ONLY within new attempt",
+    "evidenceWriter": "re-review exact evidence/ prefix on NEW attempt",
+    "existingJobImage": "PRESERVE",
+    "existingServiceAccount": "PRESERVE",
+    "unrelatedVolumesSecretsPolicies": "PRESERVE",
+    "environmentFlags": "KEEP BOTH MISSION and REHEARSAL EXECUTION APPROVED=false until separate reviewed execution admission",
+    "exactSeedSha256": "d27b69ca1bceecc9d3885469b6e2cb7dd6681099b3d8ae845a1ed040a60d279f",
+    "exactProposedJobSpecSha256": "NOT_YET_AVAILABLE — dependent on signed seed, inspected full spec and separate review",
+    "exactProposedIamPolicySha256": "NOT_YET_AVAILABLE — dependent on full provider-read policy and separate review"
+  },
+  "rehearsalPublication": {
+    "repository": "sgwalton87/mb03-staging-rehearsal",
+    "pinnedFixtureBaseRef": "rehearsal/v2",
+    "pinnedFixtureBaseSha": "9647a8695ab46878040b839a2216612bd1625d1c",
+    "proposedBranch": "pbos/rehearsal/1de355a4-a25a-44bd-8086-ba546b5613b0/full",
+    "branchObserved": "ABSENT",
+    "draftPolicy": "exactly one draft, exact diff/tree, CI on exact head and recovered lost ACK without second PR",
+    "note": "This disposable rehearsal destination is NOT the eventual real Playbook Mission 001 destination."
+  },
+  "separateMission001AfterRehearsal": {
+    "repository": "sgwalton87/playbook-platform",
+    "publicationBranch": "pbos/mission-MB03-MISSION-001",
+    "targetFile": "docs/pbos-missions/MB03-MISSION-001.md",
+    "publicationBaseSha": "1c313d5f1ce98569a2db940ee7a64e311459c1bf",
+    "sourceBlobSha": "7e046b0a3b1526a8a683eef2e3a9991c40325094",
+    "missionSuccessor3ReservationObserved": "404_NOT_FOUND",
+    "executionGuard": "FORWARD_EXECUTION_NOT_AUTHORIZED",
+    "state": "SEPARATELY_SIGNED_AND_REVIEWED_MISSION_ONLY"
+  },
+  "blockers": [
+    "New disposable seed generated, integrity/admission verified locally; staged GCS state is still absent and requires separate authorization",
+    "No exact new rehearsal job spec has been independently reviewed and authorized for CAS rebind",
+    "No new managed folder or attempt-scoped FUSE/IAM write/read grant is approved for this attempt",
+    "No verified fresh signed custodian/owner decision for this attempt",
+    "No verified new nonce, fenced lease, or claimed journal reservation",
+    "No actual attempt-specific worker response-limit and immutable runtime execution receipt",
+    "No executed seven-stage ledger, exact PR, exact-head CI, shutdown and independent acceptance"
+  ],
+  "sequence": [
+    "Independent review of this non-executing plan (no dispatch).",
+    "Freeze and hash a genuine disposable seed, policy and exact provider job spec in existing authorized custodian workflow; do not copy old seed.",
+    "Separate independent reviewer approval plus owner authorization of exact staging changes before any IAM/job mutation.",
+    "Operator applies only approved compare-and-swap updates, then provider readbacks and negative access tests.",
+    "Fresh custodian signature and independent attempt-specific security decision plus executive dispatch authorization.",
+    "One governed disposable rehearsal execution, durable seven-stage evidence, single GitHub draft and exact CI.",
+    "Independent acceptance, then separate MB-03 repeatability proof and Mission 001 admission."
+  ],
+  "localSeedEvidence": {
+    "status": "REHEARSAL_SEED_ADMISSION_VERIFIED",
+    "sourceCommit": "cafa7f12ad00f8e8bd9bd4bf07854a8fdf6bd8f4",
+    "stateSha256": "d27b69ca1bceecc9d3885469b6e2cb7dd6681099b3d8ae845a1ed040a60d279f",
+    "receiptSha256": "c62ec48813b1da47a66cd1c8ba15882c83c24a64441085b6fd5c463a4ba00b6e",
+    "seedBytes": 669,
+    "queueHead": "MB03-MISSION-001",
+    "authorizationFlags": "both false",
+    "noCloudMutation": true,
+    "privateAuthorityId": "WITHHELD"
+  }
+}

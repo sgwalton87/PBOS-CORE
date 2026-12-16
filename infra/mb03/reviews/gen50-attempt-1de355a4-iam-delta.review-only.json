@@ -1,0 +1,254 @@
+{
+  "approvedForMutation": false,
+  "buckets": [
+    {
+      "addNewScopedBindings": [
+        {
+          "condition": {
+            "expression": "resource.type == 'storage.googleapis.com/Object' && (resource.name == 'projects/_/buckets/pbos-genesis-staging-mb03-rehearsal/objects/rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state/genesis-state.json' || resource.name == 'projects/_/buckets/pbos-genesis-staging-mb03-rehearsal/objects/rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state/genesis-state.json.lock')",
+            "title": "mb03-rehearsal-state-1de355a4-a25a-44bd-8086-ba546b5613b0"
+          },
+          "members": [
+            "serviceAccount:pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com"
+          ],
+          "role": "projects/pbos-genesis-staging/roles/pbosMb03RehearsalStateWriter"
+        },
+        {
+          "condition": {
+            "expression": "resource.type == 'storage.googleapis.com/Object' && (resource.name.startsWith('projects/_/buckets/pbos-genesis-staging-mb03-rehearsal/objects/rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/evidence/'))",
+            "title": "mb03-rehearsal-evidence-1de355a4-a25a-44bd-8086-ba546b5613b0"
+          },
+          "members": [
+            "serviceAccount:pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com"
+          ],
+          "role": "projects/pbos-genesis-staging/roles/pbosMb03RehearsalObjectCreator"
+        }
+      ],
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "candidateSerializationSha256": "172cd3a55810e4774b31325dcf30a952a9a4e3bd6805e706ee5438cff80201ff",
+      "conditionalBindingsArePlanOnly": true,
+      "mustRefreshETagBeforeCAS": true,
+      "preserveOthersExactly": true,
+      "removeOldWorkerBindings": [
+        {
+          "condition": {
+            "expression": "resource.type == 'storage.googleapis.com/Object' && (resource.name.startsWith('projects/_/buckets/pbos-genesis-staging-mb03-rehearsal/objects/rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/evidence/'))",
+            "title": "mb03-rehearsal-evidence-9397d8a8-a7d8-4274-a72b-7f7490fb2543"
+          },
+          "members": [
+            "serviceAccount:pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com"
+          ],
+          "role": "projects/pbos-genesis-staging/roles/pbosMb03RehearsalObjectCreator"
+        },
+        {
+          "condition": {
+            "expression": "resource.type == 'storage.googleapis.com/Object' && (resource.name == 'projects/_/buckets/pbos-genesis-staging-mb03-rehearsal/objects/rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/state/genesis-state.json' || resource.name == 'projects/_/buckets/pbos-genesis-staging-mb03-rehearsal/objects/rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/state/genesis-state.json.lock')",
+            "title": "mb03-rehearsal-state-9397d8a8-a7d8-4274-a72b-7f7490fb2543"
+          },
+          "members": [
+            "serviceAccount:pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com"
+          ],
+          "role": "projects/pbos-genesis-staging/roles/pbosMb03RehearsalStateWriter"
+        }
+      ],
+      "snapshotEtag": "CBY=",
+      "snapshotSerializationSha256": "9e7893e108ac08cce6494fae6decb915ba117f67b1ffb5607d7900e88757e44b"
+    },
+    {
+      "addNewScopedBindings": [
+        {
+          "condition": {
+            "expression": "resource.type == 'storage.googleapis.com/Object' && (resource.name == 'projects/_/buckets/pbos-genesis-staging-mb03-rehearsal-journal/objects/pbos-dispatch/rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0')",
+            "title": "mb03-rehearsal-journal-1de355a4-a25a-44bd-8086-ba546b5613b0"
+          },
+          "members": [
+            "serviceAccount:pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com"
+          ],
+          "role": "projects/pbos-genesis-staging/roles/pbosMb03RehearsalObjectCreator"
+        }
+      ],
+      "bucket": "pbos-genesis-staging-mb03-rehearsal-journal",
+      "candidateSerializationSha256": "099a9217d7dc06b7d588935e70df8903a27dd6122c234400563c84a43018ee0f",
+      "conditionalBindingsArePlanOnly": true,
+      "mustRefreshETagBeforeCAS": true,
+      "preserveOthersExactly": true,
+      "removeOldWorkerBindings": [
+        {
+          "condition": {
+            "expression": "resource.type == 'storage.googleapis.com/Object' && (resource.name == 'projects/_/buckets/pbos-genesis-staging-mb03-rehearsal-journal/objects/pbos-dispatch/rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543')",
+            "title": "mb03-rehearsal-journal-9397d8a8-a7d8-4274-a72b-7f7490fb2543"
+          },
+          "members": [
+            "serviceAccount:pbos-mb03-playbook-codex@pbos-genesis-staging.iam.gserviceaccount.com"
+          ],
+          "role": "projects/pbos-genesis-staging/roles/pbosMb03RehearsalObjectCreator"
+        }
+      ],
+      "snapshotEtag": "CBY=",
+      "snapshotSerializationSha256": "ca1ed575145669bdda555e13ff0660933f3f58fd631be4df8a331bf32f0a23c3"
+    }
+  ],
+  "currentAttempt": "9397d8a8-a7d8-4274-a72b-7f7490fb2543",
+  "expectedTests": [
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CAN_ACCESS",
+      "object": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state/genesis-state.json",
+      "permission": "storage.objects.get"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CAN_ACCESS",
+      "object": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state/genesis-state.json",
+      "permission": "storage.objects.create"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CAN_ACCESS",
+      "object": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state/genesis-state.json",
+      "permission": "storage.objects.delete"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CAN_ACCESS",
+      "object": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state/genesis-state.json.lock",
+      "permission": "storage.objects.create"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CAN_ACCESS",
+      "object": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state/genesis-state.json.lock",
+      "permission": "storage.objects.delete"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CAN_ACCESS",
+      "object": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state/mission.json",
+      "permission": "storage.objects.get"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CAN_ACCESS",
+      "object": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/evidence/0000000000000000000000000000000000000000000000000000000000000000",
+      "permission": "storage.objects.get"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CAN_ACCESS",
+      "object": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/evidence/0000000000000000000000000000000000000000000000000000000000000000",
+      "permission": "storage.objects.create"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal-journal",
+      "expected": "CAN_ACCESS",
+      "object": null,
+      "permission": "storage.buckets.get"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal-journal",
+      "expected": "CAN_ACCESS",
+      "object": "pbos-dispatch/rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0",
+      "permission": "storage.objects.create"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CANNOT_ACCESS",
+      "object": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state/mission.json",
+      "permission": "storage.objects.create"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CANNOT_ACCESS",
+      "object": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state/mission.json",
+      "permission": "storage.objects.delete"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CANNOT_ACCESS",
+      "object": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/state/genesis-state.json.lock-other",
+      "permission": "storage.objects.create"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CANNOT_ACCESS",
+      "object": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/evidence-other/0000000000000000000000000000000000000000000000000000000000000000",
+      "permission": "storage.objects.create"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CANNOT_ACCESS",
+      "object": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/evidence/0000000000000000000000000000000000000000000000000000000000000000",
+      "permission": "storage.objects.delete"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal-journal",
+      "expected": "CANNOT_ACCESS",
+      "object": "pbos-dispatch/rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0",
+      "permission": "storage.objects.get"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal-journal",
+      "expected": "CANNOT_ACCESS",
+      "object": "pbos-dispatch/rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0",
+      "permission": "storage.objects.delete"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal-journal",
+      "expected": "CANNOT_ACCESS",
+      "object": "pbos-dispatch/rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0-other",
+      "permission": "storage.objects.create"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CANNOT_ACCESS",
+      "object": "rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/state/genesis-state.json",
+      "permission": "storage.objects.create"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CANNOT_ACCESS",
+      "object": "rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/state/genesis-state.json",
+      "permission": "storage.objects.delete"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CANNOT_ACCESS",
+      "object": "rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/state/genesis-state.json.lock",
+      "permission": "storage.objects.create"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CANNOT_ACCESS",
+      "object": "rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/state/genesis-state.json.lock",
+      "permission": "storage.objects.delete"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal",
+      "expected": "CANNOT_ACCESS",
+      "object": "rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/evidence/0000000000000000000000000000000000000000000000000000000000000000",
+      "permission": "storage.objects.create"
+    },
+    {
+      "bucket": "pbos-genesis-staging-mb03-rehearsal-journal",
+      "expected": "CANNOT_ACCESS",
+      "object": "pbos-dispatch/rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543",
+      "permission": "storage.objects.create"
+    }
+  ],
+  "newManagedFolder": {
+    "name": "rehearsals/1de355a4-a25a-44bd-8086-ba546b5613b0/",
+    "proposedAction": "create and grant scoped reader only after separately approved rebind",
+    "proposedWorkerRole": "roles/storage.objectViewer"
+  },
+  "notExecutable": true,
+  "oldManagedFolder": {
+    "existingWorkerRole": "roles/storage.objectViewer",
+    "name": "rehearsals/9397d8a8-a7d8-4274-a72b-7f7490fb2543/",
+    "observedEtag": "CAE=",
+    "proposedAction": "remove old worker reader only after separately approved rebind and safety review"
+  },
+  "proposedAttempt": "1de355a4-a25a-44bd-8086-ba546b5613b0",
+  "reviewedCoreSource": "cafa7f12ad00f8e8bd9bd4bf07854a8fdf6bd8f4",
+  "schema": "pbos.mb03.attempt-specific-iam-rebind-review.v1",
+  "storagePlannerSha256": "f061da40d0751df0a0a804978be4787a3b13c22170ec4715fd113c9484f27682"
+}
