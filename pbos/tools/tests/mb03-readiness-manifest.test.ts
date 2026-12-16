@@ -74,6 +74,22 @@ describe("MB-03 readiness is a non-executing, secret-staged Cloud Run job", () =
         expect(workflow).toContain("readiness=pbos-mb03-playbook-readiness");
     });
 
+    it("keeps push validation offline and requires an explicit exact-SHA publishing dispatch", () => {
+        expect(workflow).toContain("\n  push:\n");
+        const publisher = workflow.split("\n  publish-staging-image:\n")[1]?.split(/^  [\w-]+:\s*$/m, 1)[0];
+        expect(publisher).toContain("needs: offline-build");
+        const gate = publisher.match(/^    if: >-\n((?:      [^\n]+\n)+)/m)?.[1];
+        expect(gate?.trim().replace(/\s+/g, " ")).toBe([
+            "github.event_name == 'workflow_dispatch'",
+            "github.run_attempt == '1'",
+            "(!inputs.writer_action || inputs.writer_action == 'none')",
+            "!inputs.readiness_manifest_sha256",
+            "inputs.publish_image_source_sha == github.sha",
+            "github.repository == 'sgwalton87/PBOS-CORE'",
+            "github.ref == 'refs/heads/main'",
+        ].join(" && "));
+    });
+
     it("limits the image publisher to registry and artifact operations", () => {
         const publisher = workflow.split("\n  publish-staging-image:\n")[1]?.split(/^  [\w-]+:\s*$/m, 1)[0];
         expect(publisher).toBeDefined();
