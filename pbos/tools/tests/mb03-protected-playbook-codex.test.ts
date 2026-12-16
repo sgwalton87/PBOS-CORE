@@ -530,6 +530,12 @@ describe("MB-03 managed protected-file boundary", () => {
         expect(protectedMb03FileBoundaryCode("provider-public-key", "missing"))
             .toBe("MB03_FILE_BOUNDARY:provider-public-key:missing");
     });
+    it("reports an unreadable private file without disclosing its path or contents", () => {
+        const path = fixturePath("private-input");
+        chmodSync(path, 0o000);
+        expect(() => readProtectedMb03File(path, 1024, "mission-input"))
+            .toThrow(/^MB03_FILE_BOUNDARY:mission-input:unreadable$/);
+    });
     it("classifies missing, symlink, exposed, oversized and non-regular inputs", () => {
         const missing = join(realpathSync(mkdtempSync(join(tmpdir(), "mb03-file-boundary-"))), "missing");
         expect(() => readProtectedMb03File(missing, 1024, "operator-public-key"))
