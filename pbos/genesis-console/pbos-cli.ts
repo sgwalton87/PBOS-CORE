@@ -22,7 +22,7 @@ import { createDefaultRemediationHandler, GitHubCheckCollector, isRetryableRemed
 import { NodeCommandRunner } from "../platform";
 import { AutonomousBatchService, BackgroundMonitor, BackgroundProcessLauncher, OperatorContinuityService, OperatorMemoService } from "../operator-continuity";
 import { ProductionRecoveryAuthority, ProductionRuntimeService, ProtectedEnvironmentResolver } from "../production-runtime";
-import { GovernedMissionQueue, ProductionMissionAdapterRegistry, ProductionMissionRunner } from "../production-runtime";
+import { boundMissionId, GovernedMissionQueue, ProductionMissionAdapterRegistry, ProductionMissionRunner } from "../production-runtime";
 import { startMissionControl } from "../mission-control";
 import { isPlaybookAcademicRecoveryDefect, playbookAcademicJourneyExecutor, playbookApplicationJourneyExecutor, playbookFoundationExecutor,
     playbookMessagingJourneyExecutor, playbookNotificationJourneyExecutor, playbookOpportunityJourneyExecutor,
@@ -70,6 +70,9 @@ import { ECOSYSTEM_CERTIFICATION_PLATFORMS, ecosystemFinalCertificationExecutor,
     ecosystemIsolationExecutor, ecosystemPlatformCertificationResource, ecosystemPlatformEvidenceExecutor,
     ecosystemSystemCertificationResource, inspectEcosystemEvidenceReadiness,
     inspectEcosystemFinalCertificationReadiness } from "../ecosystem-certification";
+import { assertIsolatedRecoveryState, CLOSED_PR_RECOVERY_ACTION, prepareClosedPullRequestRecovery,
+    registerClosedPullRequestRecovery, verifyClosedPullRequestRecoveryApproval,
+    verifyClosedPullRequestRecoveryCheckout } from "./closed-pull-request-recovery";
 import { ensureFunctionalAcceptanceAuthority, functionalAcceptanceAuthorityDefinition,
     functionalAcceptanceAuthorityDefinitions } from "./functional-acceptance-authority";
 
@@ -107,9 +110,12 @@ export function isResumableProductionValidationStatus(status: ProductionRun["sta
 
 export function isUnstartedDuplicateProductionRun(candidate: ProductionRun,
     authoritative: ProductionRun): boolean {
+    const candidateId = boundMissionId(candidate);
+    const authoritativeId = boundMissionId(authoritative);
     return candidate.runId !== authoritative.runId && candidate.systemId === authoritative.systemId &&
         candidate.repository === authoritative.repository &&
         candidate.selectedMission === authoritative.selectedMission &&
+        (candidateId === undefined || authoritativeId === undefined || candidateId === authoritativeId) &&
         ["AUTHORIZED", "QUEUED", "STARTING", "RUNNING", "RECOVERING"].includes(candidate.status) &&
         candidate.currentCommit === candidate.startingCommit && !candidate.functionalAcceptancePlan &&
         candidate.acceptanceEvidence.length === 0 && candidate.evidenceIds.length === 0 &&
@@ -237,7 +243,7 @@ export async function ensureReadinessQueue(services: Pick<ReturnType<typeof runt
     const canonGraph = new PlaybookCanonProductGraphCompiler().compile(inspection.revision, inspection.files ?? [], canonSources);
     services.batches.prepareReadinessQueue(systemId, inspection.revision, canonGraph);
     new ProductionRuntimeService(services.state).reconcileMissionExecutionState(systemId);
-    report(`${existing.length ? "Readiness queue synchronized" : "Readiness queue initialized"} from governed revision ${inspection.revision}.`);
+    report(`Readiness queue checked against governed revision ${inspection.revision}.`);
     report(`CANON GRAPH: ${canonGraph.sources.length} authorities | ${canonGraph.phases.length} phases | ` +
         `${canonGraph.requirements.length} requirements | ${canonGraph.routes.length} visible routes | ${canonGraph.blockers.length} blockers.`);
     return inspection;
@@ -534,6 +540,28 @@ async function promptForValidatedMissionPromotion(services: ReturnType<typeof ru
     return true;
 }
 
+async function authorizeRegisteredClosedPullRequestRecovery(services: ReturnType<typeof runtime>,
+    run: ProductionRun, remediation: RemediationRun, sessionId: string): Promise<void> {
+    assertIsolatedRecoveryState(stateRoot, join(homedir(), ".pbos"));
+    const replacement = remediation.closedPullRequestReplacement!;
+    const session = services.state.sessions().find(item => item.sessionId === sessionId);
+    const approval = services.state.audit().find(item => item.eventId === replacement.approvalId)
+        ?.evidence.approval as VerifiableApproval | undefined;
+    const plan = run.functionalAcceptancePlan;
+    if (sessionId !== replacement.sessionId || !session || !approval || !plan?.localSyntheticHostingerRecovery ||
+        plan.commit !== replacement.headSha || plan.branch !== remediation.pullRequest.branch ||
+        run.currentCommit !== replacement.headSha || run.currentBranch !== plan.branch ||
+        run.evidenceIds.filter(id => id.startsWith("remediation-run:")).at(-1) !== `remediation-run:${remediation.runId}`) {
+        throw new Error("The approved replacement lineage or original bounded build grant is unavailable.");
+    }
+    verifyClosedPullRequestRecoveryApproval(services.identities, services.operator, session, approval, replacement.resource);
+    if (!services.control.authorizeAction(session.sessionId, "PROPOSE_CHANGE", "MEDIUM", plan.branch, approval.approvalId).allowed) {
+        throw new Error("The bounded recovery build grant is unavailable.");
+    }
+    await verifyClosedPullRequestRecoveryCheckout(new NodeCommandRunner(), plan.workingDirectory,
+        plan.branch, replacement.headSha, replacement.baseCommit);
+}
+
 async function resumeExistingProductionValidation(services: ReturnType<typeof runtime>, systemId: string,
     target?: string): Promise<number | undefined> {
     const productionRun = [...services.state.productionRuns()].reverse().find(item => item.systemId === systemId &&
@@ -542,7 +570,8 @@ async function resumeExistingProductionValidation(services: ReturnType<typeof ru
     if (!productionRun) return undefined;
     const duplicate = [...services.state.productionRuns()].reverse()
         .find(item => isUnstartedDuplicateProductionRun(item, productionRun));
-    if (duplicate) {
+    const duplicateMission = duplicate && services.production.missionForRun(duplicate);
+    if (duplicate && duplicateMission && duplicateMission.missionId === services.production.missionForRun(productionRun)?.missionId) {
         services.production.cancel(duplicate.runId, duplicate.actorId);
         stdout.write(`[RECOVERY] Cancelled unstarted duplicate run ${duplicate.runId}; ` +
             `authoritative lineage remains ${productionRun.runId}.\n`);
@@ -556,6 +585,10 @@ async function resumeExistingProductionValidation(services: ReturnType<typeof ru
         stdout.write(`PBOS validation is blocked: ${remediationRun.blockers.join("; ") || "operator review required"}\n`);
         return 1;
     }
+    const replacement = remediationRun.closedPullRequestReplacement;
+    if (replacement && productionRun.status !== "AWAITING_APPROVAL") {
+        await authorizeRegisteredClosedPullRequestRecovery(services, productionRun, remediationRun, replacement.sessionId);
+    }
     const currentBudget = services.production.repairBudget(productionRun.runId);
     if (productionRun.status === "BLOCKED" && currentBudget.remaining === 0) {
         const io = new NodeTerminalIO();
@@ -568,11 +601,15 @@ async function resumeExistingProductionValidation(services: ReturnType<typeof ru
         if (!recoveryApproval) return 1;
     }
     const session = [...services.state.sessions()].reverse().find(item => item.system.systemId === systemId &&
-        item.grant.mode !== "READ_ONLY" && !item.grant.revokedAt && item.grant.expiresAt.getTime() > Date.now());
+        (!replacement || item.sessionId === replacement.sessionId) && item.grant.mode !== "READ_ONLY" && !item.grant.revokedAt && item.grant.expiresAt.getTime() > Date.now());
     if (!session) throw new Error(`No active governed build session can resume production run ${productionRun.runId}. Run: pbos build ${target ?? "playbook"}`);
+    if (replacement && productionRun.status === "AWAITING_APPROVAL") {
+        stdout.write("Replacement acceptance is awaiting separate certification and release review.\n");
+        return 0;
+    }
     let refreshedRun = services.production.run(productionRun.runId)!;
     if (refreshedRun.status === "AWAITING_APPROVAL") {
-        const mission = services.state.missionQueue(systemId).find(item => item.title === refreshedRun.selectedMission);
+        const mission = services.production.missionForRun(refreshedRun, services.state.missionQueue(systemId));
         remediationRun = await services.remediation.resume(remediationRun.runId,
             run => services.workflows.authorizeRemediation(session, run.pullRequest.branch));
         if (!mission) {
@@ -593,8 +630,7 @@ async function resumeExistingProductionValidation(services: ReturnType<typeof ru
     }
     const activeEpoch = refreshedRun.activeRecoveryEpochId
         ? services.state.productionRecoveryEpoch(refreshedRun.activeRecoveryEpochId) : undefined;
-    const blockedMission = services.state.missionQueue(refreshedRun.systemId)
-        .find(item => item.title === refreshedRun.selectedMission);
+    const blockedMission = services.production.missionForRun(refreshedRun);
     const functionalDefects = [
         ...services.state.productionStages(refreshedRun.runId).map(stage => stage.error),
         blockedMission?.executionBlocker
@@ -852,7 +888,7 @@ async function resumeExistingProductionValidation(services: ReturnType<typeof ru
         stdout.write("PBOS will resume the blocked functional run only after the replacement revision passes independent checks.\n");
         return 0;
     }
-    const productionMission = services.state.missionQueue(systemId).find(item => item.title === productionRun.selectedMission);
+    const productionMission = services.production.missionForRun(productionRun, services.state.missionQueue(systemId));
     let governedRun = services.production.run(productionRun.runId)!;
     const validatedRevision = remediationRun.headSha;
     if (governedRun.currentCommit !== validatedRevision) {
@@ -862,7 +898,7 @@ async function resumeExistingProductionValidation(services: ReturnType<typeof ru
             : services.production.updateRepositoryPosition(productionRun.runId, remediationRun.pullRequest.branch,
                 validatedRevision);
     }
-    if (productionMission?.missionId.startsWith("048-phase-")) {
+    if (!replacement && productionMission?.missionId.startsWith("048-phase-")) {
         governedRun = services.production.normalizeFunctionalAcceptanceRequiredEnvironment(
             productionRun.runId, PLAYBOOK_SCHOLAR_ACCEPTANCE_ENVIRONMENT);
     }
@@ -912,8 +948,12 @@ async function resumeExistingProductionValidation(services: ReturnType<typeof ru
     stdout.write("Live telemetry is attached here; PBOS will not create a duplicate branch or pull request.\n");
     const telemetry = await streamProductionTelemetry(services.state, productionRun.runId);
     if (telemetry !== "AWAITING_APPROVAL") return telemetry === "BLOCKED" ? 1 : 0;
+    if (replacement) {
+        stdout.write("Replacement acceptance is awaiting separate certification and release review.\n");
+        return 0;
+    }
     const currentRemediation = services.state.remediationRun(remediationRun.runId);
-    const mission = services.state.missionQueue(systemId).find(item => item.title === productionRun.selectedMission);
+    const mission = services.production.missionForRun(productionRun, services.state.missionQueue(systemId));
     if (!currentRemediation || currentRemediation.state !== "READY_FOR_CERTIFICATION" ||
         !currentRemediation.evidence.some(item => item.state === "PASSED") || !mission) {
         throw new Error("Production validation reached approval without matching passed pull-request evidence and mission lineage.");
@@ -932,7 +972,7 @@ async function reconcileFailedWebStagingEvidence(services: ReturnType<typeof run
     const remediation = [...services.state.remediationRuns()].reverse().find(item => item.systemId === systemId &&
         item.pullRequest.repository === failed.repository && item.pullRequest.branch === failed.currentBranch);
     if (!remediation) throw new Error("Failed web-staging evidence recovery cannot resolve its existing pull request.");
-    const mission = services.state.missionQueue(systemId).find(item => item.title === failed.selectedMission);
+    const mission = services.production.missionForRun(failed, services.state.missionQueue(systemId));
     if (!mission) throw new Error("Failed web-staging evidence recovery cannot resolve its existing mission.");
     const approval = durableMissionApproval(services, mission);
     if (!approval) throw new Error("Failed web-staging evidence recovery requires the original durable mission approval.");
@@ -964,7 +1004,7 @@ function retryableCanonWorkerInfrastructureFailure(error: string | undefined): b
 async function reconcileFailedCanonExecution(services: ReturnType<typeof runtime>, systemId: string): Promise<void> {
     const failed = [...services.state.productionRuns()].reverse().find(item => item.systemId === systemId && item.status === "FAILED");
     if (!failed) return;
-    const mission = services.state.missionQueue(systemId).find(item => item.title === failed.selectedMission);
+    const mission = services.production.missionForRun(failed, services.state.missionQueue(systemId));
     if (!mission || !/^048-(?:phase-\d{2}(?:-item-[a-z0-9-]+)?|os-|onboarding-|domain-|requirement-)/.test(mission.missionId)) return;
     const failedStage = [...services.state.productionStages(failed.runId)].reverse()
         .find(stage => stage.type === "EXECUTION" && stage.status === "FAILED");
@@ -996,7 +1036,7 @@ async function runNextProductionMission(target?: string): Promise<number> {
     const recoveringExecution = services.production.activeRun()?.status === "RECOVERING"
         ? services.production.activeRun() : undefined;
     const next = recoveringExecution?.systemId === selectedSystemId
-        ? candidates.find(item => item.title === recoveringExecution.selectedMission)
+        ? services.production.missionForRun(recoveringExecution, candidates)
         : new GovernedMissionQueue().next(candidates);
     if (!next) {
         const incomplete = candidates.filter(item => item.status !== "COMPLETE");
@@ -1657,6 +1697,39 @@ export async function runPbosCli(args = process.argv.slice(2)): Promise<number> 
         const next = new GovernedMissionQueue().next(services.state.missionQueue(requestedSystemId ?? "PLAYBOOK-SYSTEM-001"));
         stdout.write(next ? `${next.missionId} — ${next.title}\nReason: ${next.rationale}\nApproval required: ${next.approvalRequired ? "YES" : "NO"}\n` : "No eligible mission.\n"); return 0;
     }
+    if (args[0] === "recover-replacement") {
+        const [runId, pullRequest, baseCommit, headCommit, worktree] = args.slice(1);
+        if (!runId || !/^\d+$/.test(pullRequest ?? "") || !baseCommit || !headCommit || !worktree || args.length !== 6) {
+            throw new Error("Usage: pbos recover-replacement <run-id> <new-pr-number> <base-sha> <head-sha> <worktree>");
+        }
+        assertIsolatedRecoveryState(stateRoot, join(homedir(), ".pbos"));
+        const services = runtime();
+        await ensureGitHubAuthentication(profile());
+        const commands = new NodeCommandRunner();
+        const prepared = await prepareClosedPullRequestRecovery(services.state, commands, runId, Number(pullRequest),
+            baseCommit, headCommit, worktree);
+        if (prepared.run.actorId !== services.operator.operatorId) throw new Error("Only the run's operator may approve recovery.");
+        const io = new NodeTerminalIO();
+        try {
+            io.write(`Recovery scope: ${prepared.resource}`);
+            io.write("The grant and exact replacement approval do not start acceptance or authorize release.");
+            if ((await io.prompt('Type ISSUE_BUILD_GRANT PLAYBOOK-SYSTEM-001 to issue a human-gated build grant: ')).trim() !==
+                "ISSUE_BUILD_GRANT PLAYBOOK-SYSTEM-001") return 1;
+            const issuance = await services.sessionAuthority.authorize(prepared.run.systemId);
+            const session = services.control.activateSystem(prepared.run.systemId, "HUMAN_GATED",
+                issuance.operatorId, issuance.approvalId);
+            if ((await io.prompt(`Type APPROVE ${headCommit} to authorize the exact replacement: `)).trim() !==
+                `APPROVE ${headCommit}`) return 1;
+            const fresh = await prepareClosedPullRequestRecovery(services.state, commands, runId, Number(pullRequest),
+                baseCommit, headCommit, worktree);
+            if (fresh.resource !== prepared.resource) throw new Error("The proposed replacement changed during review.");
+            const approval = services.identities.approve(services.operator, CLOSED_PR_RECOVERY_ACTION, prepared.resource, 30);
+            registerClosedPullRequestRecovery(services.state, services.control, services.identities,
+                services.operator, session, approval, fresh, stateRoot);
+            io.write("Exact replacement registered. Browser acceptance has not started.");
+            return 0;
+        } finally { io.close(); }
+    }
     if (args[0] === "run") return runNextProductionMission(args[1]);
     if (args[0] === "migrate") {
         const systemId = systemIdFor(args[1]);
@@ -1730,7 +1803,13 @@ export async function runPbosCli(args = process.argv.slice(2)): Promise<number> 
         const runId = args[1]; const sessionId = args[2];
         if (!runId || !sessionId) throw new Error("Background monitor requires run and session identifiers.");
         const services = runtime();
-        await new BackgroundMonitor(services.state, services.remediation, services.workflows, services.memos).run(runId, sessionId);
+        await new BackgroundMonitor(services.state, services.remediation, services.workflows, services.memos)
+            .run(runId, sessionId, undefined, undefined, async remediation => {
+                const run = services.state.productionRuns().find(candidate => candidate.status === "VALIDATING" &&
+                    candidate.evidenceIds.includes(`remediation-run:${remediation.runId}`));
+                if (!run) throw new Error("Replacement acceptance requires an explicitly resumed validation checkpoint.");
+                await authorizeRegisteredClosedPullRequestRecovery(services, run, remediation, sessionId);
+            });
         return 0;
     }
     if (args[0] === "activate") {

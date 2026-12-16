@@ -1,0 +1,146 @@
+{
+  "apiVersion": "serving.knative.dev/v1",
+  "kind": "Service",
+  "metadata": {
+    "name": "pbos-mb03-model-broker",
+    "namespace": "211508256780",
+    "uid": "213c19f7-57c9-41d9-b00a-40e84b71926d",
+    "generation": 1,
+    "labels": {
+      "cloud.googleapis.com/location": "us-west1"
+    },
+    "resourceVersion": "fixture-version",
+    "annotations": {
+      "run.googleapis.com/ingress": "all",
+      "run.googleapis.com/maxScale": "20"
+    }
+  },
+  "spec": {
+    "template": {
+      "metadata": {
+        "annotations": {
+          "autoscaling.knative.dev/maxScale": "1",
+          "run.googleapis.com/client-name": "gcloud",
+          "run.googleapis.com/client-version": "579.0.0",
+          "run.googleapis.com/startup-cpu-boost": "true"
+        },
+        "labels": {
+          "client.knative.dev/nonce": "nlgqlvcpib",
+          "run.googleapis.com/startupProbeType": "Default"
+        }
+      },
+      "spec": {
+        "containerConcurrency": 80,
+        "containers": [
+          {
+            "env": [
+              {
+                "name": "PBOS_MODEL_ADMIN_ORIGIN",
+                "value": "https://mb03-model-admin.playbookseriesinc.org"
+              },
+              {
+                "name": "PBOS_MODEL_ORIGIN",
+                "value": "https://mb03-model-ingress.playbookseriesinc.org"
+              },
+              {
+                "name": "PBOS_MODEL_BROKER_ADMIN_FILE",
+                "value": "/var/run/secrets/mb03/admin/admin"
+              },
+              {
+                "name": "PBOS_MODEL_UPSTREAM_KEY_FILE",
+                "value": "/var/run/secrets/mb03/upstream/key"
+              },
+              {
+                "name": "PBOS_WORKER_MODEL",
+                "value": "gpt-4.1-mini"
+              }
+            ],
+            "image": "us-west1-docker.pkg.dev/pbos-genesis-staging/pbos-staging/mb03-model-broker:1d9eca12804f9f35abb733c419b124ed9c30d60e",
+            "ports": [
+              {
+                "containerPort": 8080,
+                "name": "http1"
+              }
+            ],
+            "resources": {
+              "limits": {
+                "cpu": "1000m",
+                "memory": "512Mi"
+              }
+            },
+            "startupProbe": {
+              "failureThreshold": 1,
+              "periodSeconds": 240,
+              "tcpSocket": {
+                "port": 8080
+              },
+              "timeoutSeconds": 240
+            },
+            "volumeMounts": [
+              {
+                "mountPath": "/var/run/secrets/mb03/admin",
+                "name": "mb03-model-broker-admin-credential-kip-pov"
+              },
+              {
+                "mountPath": "/var/run/secrets/mb03/upstream",
+                "name": "mb03-model-upstream-api-key-mev-rat"
+              }
+            ]
+          }
+        ],
+        "serviceAccountName": "pbos-mb03-model-broker@pbos-genesis-staging.iam.gserviceaccount.com",
+        "timeoutSeconds": 60,
+        "volumes": [
+          {
+            "name": "mb03-model-broker-admin-credential-kip-pov",
+            "secret": {
+              "items": [
+                {
+                  "key": "1",
+                  "path": "admin"
+                }
+              ],
+              "secretName": "mb03-model-broker-admin-credential"
+            }
+          },
+          {
+            "name": "mb03-model-upstream-api-key-mev-rat",
+            "secret": {
+              "items": [
+                {
+                  "key": "2",
+                  "path": "key"
+                }
+              ],
+              "secretName": "mb03-model-upstream-api-key"
+            }
+          }
+        ]
+      }
+    },
+    "traffic": [
+      {
+        "latestRevision": true,
+        "percent": 100
+      }
+    ]
+  },
+  "status": {
+    "traffic": [
+      {
+        "latestRevision": true,
+        "percent": 100,
+        "revisionName": "pbos-mb03-model-broker-00001-xxc"
+      }
+    ],
+    "observedGeneration": 1,
+    "latestCreatedRevisionName": "pbos-mb03-model-broker-00001-xxc",
+    "latestReadyRevisionName": "pbos-mb03-model-broker-00001-xxc",
+    "conditions": [
+      {
+        "type": "Ready",
+        "status": "True"
+      }
+    ]
+  }
+}

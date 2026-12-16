@@ -9,10 +9,10 @@ export class AuthorityLedger {
     private readonly records: AuthorityAuditRecord[] = [];
 
     record(request: BuildAuthorityRequest, decision: BuildAuthorityDecision): void {
-        this.records.push({ request, decision });
+        this.records.push(structuredClone({ request, decision }));
     }
 
     forGrant(grantId: string): readonly AuthorityAuditRecord[] {
-        return this.records.filter(record => record.decision.grantId === grantId);
+        return structuredClone(this.records.filter(record => record.decision.grantId === grantId));
     }
 }

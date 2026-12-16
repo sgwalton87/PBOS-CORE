@@ -40,10 +40,17 @@ export class RuntimeCommunicationBoundary {
             throw new Error("Runtime communication domain is not active for this connector.");
         }
         if (!connector.communicationRules.includes(request.type) || !connector.permissions.includes(requiredAction) ||
-            !request.authority.allowed || request.authority.actorId !== request.actorId || request.authority.action !== requiredAction) {
+            request.authority.allowed !== true || request.authority.actorId !== request.actorId || request.authority.action !== requiredAction) {
             throw new Error("Runtime communication denied by rule, permission, or authority boundary.");
         }
-        if (!request.purpose) throw new Error("Runtime communication requires an explicit purpose.");
+        if (!Array.isArray(request.provenance) || !request.provenance.every(id => typeof id === "string" && id.trim()) ||
+            typeof request.communicationId !== "string" || !request.communicationId.trim() ||
+            typeof request.correlationId !== "string" || !request.correlationId.trim()) {
+            throw new Error("Runtime communication requires valid occurrence identifiers and provenance.");
+        }
+        const { communicationId, correlationId, type, purpose } = request;
+        const provenance = [...request.provenance, connector.connectorId, domain.registrationId];
+        if (typeof purpose !== "string" || !purpose.trim()) throw new Error("Runtime communication requires an explicit purpose.");
         if (request.type === "DATA_EXCHANGE" && (!request.exchangeApprovalId || !request.dataClassification)) {
             throw new Error("Data exchange requires approval and classification.");
         }
@@ -52,16 +59,14 @@ export class RuntimeCommunicationBoundary {
         const output = await handler(request.payload) as T;
         const event: IntegrationEvent = {
             eventId: randomUUID(), connectorId: connector.connectorId, type: "RESPONDED",
-            correlationId: request.correlationId,
-            provenance: [...request.provenance, connector.connectorId, domain.registrationId],
-            details: { communicationType: request.type, purpose: request.purpose }, occurredAt: new Date()
+            correlationId, provenance,
+            details: { communicationType: type, purpose }, occurredAt: new Date()
         };
         this.events.push(event);
         this.repository?.appendEvent(this.organizationId, event);
         return {
-            communicationId: request.communicationId, correlationId: request.correlationId,
-            type: request.type, output,
-            provenance: [...request.provenance, connector.connectorId, domain.registrationId], respondedAt: new Date()
+            communicationId, correlationId, type, output,
+            provenance: [...provenance], respondedAt: new Date()
         };
     }
 

@@ -49,6 +49,7 @@
     "build:cloud-run": "tsc --project tsconfig.cloud-run.json",
     "clean": "rm -rf dist",
     "typecheck": "tsc --noEmit",
+    "verify:mb03:forward": "bash scripts/verify-mb03-forward.sh",
     "test": "vitest",
     "test:run": "vitest run",
     "test:watch": "vitest"
@@ -57,6 +58,8 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@neondatabase/serverless": "^1.0.2",
+    "@vercel/sandbox": "4.1.0",
     "dotenv": "^17.4.2",
     "openai": "^7.3.0",
     "zod": "^4.4.3"
@@ -67,5 +70,10 @@
     "tsx": "^4.23.5",
     "typescript": "^5.9.2",
     "vitest": "^4.1.10"
+  },
+  "overrides": {
+    "@vercel/cli-config": {
+      "zod": "4.6.7"
+    }
   }
 }

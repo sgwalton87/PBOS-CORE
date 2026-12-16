@@ -8,31 +8,39 @@ import { ApplicationAcceptanceDimension, ApplicationAcceptanceEvidence, Function
     ProductionMissionExecutor } from "../production-runtime";
 import { ResumableRemediationEngine } from "../validation-automation";
 import { PLAYBOOK_SCHOLAR_ACCEPTANCE_ENVIRONMENT, playbookScholarProtectedEnvironmentFiles } from "./playbook-functional-acceptance";
-import { PLAYBOOK_CANON_SOURCES } from "./playbook-canon-product-graph";
-import { playbookCanonChecklistItemMissionId } from "./playbook-full-canonical-roadmap";
+import { PLAYBOOK_CANON_SOURCES, parsePlaybookCanonPhases } from "./playbook-canon-product-graph";
 
 const SYSTEM_ID = "PLAYBOOK-SYSTEM-001";
 const REPOSITORY = "sgwalton87/playbook-platform";
 const MASTER_CHECKLIST = "docs/MASTER_CHECKLIST.md";
+const ACCEPTANCE_BASE_URL = "http://127.0.0.1:4319";
 const requiredDimensions: readonly ApplicationAcceptanceDimension[] = ["ROUTE", "USER_INTERFACE", "DURABLE_DATA", "AUTHORITY",
     "PBOS_INTEGRATION", "ACCEPTANCE_TEST", "ACCESSIBILITY", "SECURITY"];
 const browserVerifiedDimensions = ["ROUTE", "DURABLE_DATA", "AUTHORITY", "PBOS_INTEGRATION", "SECURITY"] as const;
 
+export const DISPOSABLE_CODEX_SANDBOX_CONFIG = [
+    "--config", "sandbox_workspace_write.exclude_slash_tmp=true",
+    "--config", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+    "--config", "sandbox_workspace_write.network_access=false"
+] as const;
+
 export interface CanonPhaseImplementationRequest { readonly missionId: string; readonly title: string; readonly rationale: string;
     readonly repository: string; readonly revision: string; readonly workingDirectory: string; readonly manifestPath: string;
-    readonly disposableCore?: Readonly<{ allowedPaths: readonly string[]; home: string; codexHome: string; temporaryDirectory: string }>;
-    readonly report?: (message: string) => void; }
+    readonly disposableCore?: Readonly<{ allowedPaths: readonly string[]; home: string; codexHome: string; temporaryDirectory: string;
+        rehearsalEdit?: Readonly<{ before: string; after: string }> }>;
+    readonly report?: (message: string) => void; readonly signal?: AbortSignal; }
 export interface CanonPhaseImplementationAgent { execute(request: CanonPhaseImplementationRequest): Promise<Readonly<{ summary: string }>>; }
 
 export interface CodexWorkerProcess { run(args: readonly string[], workingDirectory: string,
-    onActivity: (event: string) => void, timeoutMs: number): Promise<Readonly<{ stdout: string; stderr: string }>>; }
+    onActivity: (event: string) => void, timeoutMs: number, signal?: AbortSignal): Promise<Readonly<{ stdout: string; stderr: string }>>; }
 
 export class SpawnCodexWorkerProcess implements CodexWorkerProcess {
     constructor(private readonly isolatedHome?: Readonly<{ home: string; codexHome: string; temporaryDirectory: string }>) {}
 
     run(args: readonly string[], workingDirectory: string, onActivity: (event: string) => void,
-        timeoutMs: number): Promise<Readonly<{ stdout: string; stderr: string }>> {
+        timeoutMs: number, signal?: AbortSignal): Promise<Readonly<{ stdout: string; stderr: string }>> {
         return new Promise((resolvePromise, reject) => {
+            signal?.throwIfAborted();
             const inherited = process.env; const environment: NodeJS.ProcessEnv = {};
             ["PATH", "HOME", "CODEX_HOME", "TMPDIR", "LANG", "LC_ALL", "USER", "SHELL"].forEach(name => {
                 if (inherited[name]) environment[name] = inherited[name];
@@ -45,8 +53,13 @@ export class SpawnCodexWorkerProcess implements CodexWorkerProcess {
             const child = spawn("codex", [...args], { cwd: workingDirectory, env: environment, stdio: ["ignore", "pipe", "pipe"] });
             let stdout = ""; let stderr = ""; let settled = false; let activitySeen = false; let lastActivity = Date.now();
             let deadline: NodeJS.Timeout | undefined; let progress: NodeJS.Timeout | undefined;
+            const abort = (): void => {
+                child.kill("SIGKILL");
+                finish(new Error("Disposable Codex worker cancelled."));
+            };
             const finish = (error?: Error): void => {
                 if (settled) return; settled = true; if (deadline) clearTimeout(deadline); if (progress) clearInterval(progress);
+                signal?.removeEventListener("abort", abort);
                 if (error) reject(error); else resolvePromise({ stdout, stderr });
             };
             const observe = (stream: "stdout" | "stderr", chunk: Buffer): void => {
@@ -64,6 +77,7 @@ export class SpawnCodexWorkerProcess implements CodexWorkerProcess {
             child.on("error", error => finish(error)); child.on("close", code => finish(code === 0 ? undefined
                 : new Error(this.isolatedHome ? `Disposable Codex worker exited ${code ?? "without a code"}.`
                     : `Codex worker exited ${code ?? "without a code"}: ${stderr.slice(-4_000)}`)));
+            signal?.addEventListener("abort", abort, { once: true });
             deadline = setTimeout(() => { child.kill("SIGTERM"); finish(new Error(`Codex worker exceeded ${timeoutMs}ms.`)); }, timeoutMs);
             progress = setInterval(() => {
                 const idle = Date.now() - lastActivity;
@@ -79,7 +93,26 @@ export class CodexCanonPhaseImplementationAgent implements CanonPhaseImplementat
     constructor(private readonly process?: CodexWorkerProcess) {}
     async execute(request: CanonPhaseImplementationRequest): Promise<Readonly<{ summary: string }>> {
         if (request.disposableCore) {
-            const { allowedPaths } = request.disposableCore;
+            const { allowedPaths, rehearsalEdit } = request.disposableCore;
+            if (rehearsalEdit) {
+                const { before, after } = rehearsalEdit;
+                if (allowedPaths.length !== 1 || !before.endsWith("\n") || !after.endsWith("\n")) {
+                    throw Error("The disposable rehearsal requires one exact tracked file with newline-terminated contents.");
+                }
+                const patch = ["*** Begin Patch", `*** Update File: ${allowedPaths[0]}`, "@@",
+                    ...before.slice(0, -1).split("\n").map(line => "-" + line),
+                    ...after.slice(0, -1).split("\n").map(line => "+" + line), "*** End Patch"].join("\n");
+                // The reviewed bytes travel as tool environment data. The model only supplies
+                // a short command; Markdown never has to survive a second round of shell quoting.
+                const prompt = `You are the bounded PBOS disposable rehearsal worker for ${request.repository}@${request.revision}.
+The controller verified the preimage for ${request.missionId} and supplied the approved patch for ${allowedPaths[0]} in the tool environment.
+Use the shell tool once. Run this command exactly as written, including the double quotes:
+
+/usr/local/bin/apply_patch "$PBOS_REHEARSAL_PATCH"
+
+Finish with the tool result. Leave the edit unstaged. The controller independently checks the complete change set and exact file bytes.`;
+                return this.runWorker(request, prompt, this.process ?? new SpawnCodexWorkerProcess(request.disposableCore), patch);
+            }
             const prompt = `You are the bounded PBOS implementation worker for ${request.repository}@${request.revision}.
 Execute only mission ${request.missionId}: ${request.title}.
 Reason: ${request.rationale}
@@ -97,7 +130,7 @@ Execute only mission ${request.missionId}: ${request.title}.
 Reason: ${request.rationale}
 Complete the scoped mission as one cohesive, reviewable work package. Implement its actual application behavior end to end. Reuse existing architecture; do not create parallel runtimes, demo data, placeholders, false completion, secrets, production deployment, or unrelated changes.
 Run the repository's lint, tests, build, and relevant browser/mobile acceptance. Do not commit, push, open a PR, merge, or deploy.
-Create or update one Playwright acceptance spec that exercises real desktop and mobile behavior. When PBOS later runs it with PBOS_ACCEPTANCE_COMMIT, it must create these nonempty exact-revision artifacts:
+Create or update one Playwright acceptance spec that exercises real desktop and mobile behavior. Exercise every listed API route in the spec with its actual HTTP method and assert the expected response and authority checks. PBOS independently probes UI routes with GET. When PBOS later runs it with PBOS_ACCEPTANCE_COMMIT, it must create these nonempty exact-revision artifacts:
 - ${artifactRoot}-desktop.png
 - ${artifactRoot}-mobile.png
 - ${artifactRoot}-trace.zip
@@ -110,16 +143,16 @@ completionClaim means the selected implementation package is ready for PBOS Kern
     }
 
     private async runWorker(request: CanonPhaseImplementationRequest, prompt: string,
-        worker: CodexWorkerProcess): Promise<Readonly<{ summary: string }>> {
+        worker: CodexWorkerProcess, rehearsalPatch?: string): Promise<Readonly<{ summary: string }>> {
         const result = await worker.run(["exec", "--ephemeral", "--json", "--sandbox", "workspace-write",
             "--config", 'approval_policy="never"',
             ...(request.disposableCore ? ["--config", 'cli_auth_credentials_store="file"',
-                "--config", "sandbox_workspace_write.exclude_slash_tmp=true",
-                "--config", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
-                "--config", "sandbox_workspace_write.network_access=false"] : []),
+                ...DISPOSABLE_CODEX_SANDBOX_CONFIG] : []),
+            ...(rehearsalPatch === undefined ? [] : ["--config",
+                "shell_environment_policy.set.PBOS_REHEARSAL_PATCH=" + JSON.stringify(rehearsalPatch)]),
             "--color", "never",
             "--cd", request.workingDirectory, prompt], request.workingDirectory,
-        message => request.report?.(message), 45 * 60 * 1000);
+        message => request.report?.(message), 45 * 60 * 1000, request.signal);
         return { summary: result.stdout.slice(-20_000) };
     }
 }
@@ -150,19 +183,13 @@ function publishablePath(path: string): boolean {
 }
 
 function phaseItems(source: string, missionId: string): readonly Readonly<{ label: string; status: string; missionId: string }>[] {
-    const phaseNumber = Number.parseInt(missionId.match(/^048-phase-(\d{2})/)?.[1] ?? "", 10);
-    const start = source.search(new RegExp(`^# Phase ${phaseNumber} — `, "m"));
-    if (start < 0) throw new Error(`Canon phase ${phaseNumber} is missing from ${MASTER_CHECKLIST}.`);
-    const rest = source.slice(start);
-    const next = rest.slice(1).search(/^# Phase \d+ — /m);
-    const section = next < 0 ? rest : rest.slice(0, next + 1);
-    const phaseId = `PHASE-${String(phaseNumber).padStart(2, "0")}`; const occurrences = new Map<string, number>();
-    return [...section.matchAll(/^- (⬜️?|🟨|🟦|🟥|🟩)\s+(.+)$/gmu)].map(match => {
-        const label = match[2].trim(); const identity = label.toLowerCase();
-        const occurrence = (occurrences.get(identity) ?? 0) + 1;
-        occurrences.set(identity, occurrence);
-        return { label, status: match[1], missionId: playbookCanonChecklistItemMissionId(phaseId, label, occurrence) };
-    });
+    const phaseId = `PHASE-${missionId.match(/^048-phase-(\d{2})/)?.[1]}`;
+    const blockers: string[] = [];
+    const phase = parsePlaybookCanonPhases(source, blockers).find(item => item.phaseId === phaseId);
+    if (blockers.length || !phase?.items?.length) {
+        throw new Error(`${phaseId} has no usable item-level checklist evidence in ${MASTER_CHECKLIST}.`);
+    }
+    return phase.items;
 }
 
 function assertChecklistTransition(before: string, after: string, missionId: string, manifest: PhaseManifest): void {
@@ -223,6 +250,7 @@ export function playbookCanonPhaseExecutor(dependencies: PlaybookCanonPhaseExecu
         const inspection = await dependencies.gateway.inspectRepository(reference);
         if (inspection.revision !== context.run.startingCommit) throw new Error("Governed Playbook revision advanced; re-plan phase execution.");
         const checklistBefore = await dependencies.gateway.readFileAtRevision(reference, MASTER_CHECKLIST, inspection.revision);
+        if (phaseMission) phaseItems(checklistBefore, context.mission.missionId);
         const workingDirectory = await dependencies.gateway.createIsolatedBranch(reference, branch, inspection.revision);
         const manifestPath = `pbos/readiness/${context.mission.missionId}.json`;
         context.report("IMPLEMENTING", `PBOS implementation worker is executing ${context.mission.title} inside ${branch}.`);
@@ -251,7 +279,8 @@ export function playbookCanonPhaseExecutor(dependencies: PlaybookCanonPhaseExecu
         const missing = requiredDimensions.filter(dimension => !dimensions.has(dimension));
         if (missing.length || !manifest.completedItems?.length || !Array.isArray(manifest.remainingItems) ||
             !manifest.routes.length || !manifest.browserSpec || !paths.length ||
-            manifest.routes.some(route => !route.startsWith("/") || route.includes("[") || route.includes("]"))) {
+            manifest.routes.some(route => !route.startsWith("/") || route.startsWith("//") || route.includes("\\") ||
+                route.includes("[") || route.includes("]") || new URL(route, ACCEPTANCE_BASE_URL).origin !== ACCEPTANCE_BASE_URL)) {
             throw new Error(`Canon phase evidence contract incomplete: ${missing.join(", ")}.`);
         }
         await assertManifestArtifacts(manifest, workingDirectory);
@@ -270,23 +299,28 @@ export function playbookCanonPhaseExecutor(dependencies: PlaybookCanonPhaseExecu
         const acceptanceEvidence: readonly ApplicationAcceptanceEvidence[] = manifest.acceptance.map(item => ({ ...item,
             evidenceId: `${context.mission.missionId}:${item.dimension.toLowerCase()}:${revision}`, repository: REPOSITORY,
             commit: revision, passed: true }));
-        const baseUrl = "http://127.0.0.1:4319";
+        // API routes may be mutation-only. The mandatory exact-revision browser spec
+        // tests those routes with their method and authority context.
+        const pageRoutes = manifest.routes.filter(route => {
+            const { pathname } = new URL(route, ACCEPTANCE_BASE_URL);
+            return pathname !== "/api" && !pathname.startsWith("/api/");
+        });
         const functionalAcceptancePlan: FunctionalAcceptancePlan = { planId: `${context.mission.missionId}:${revision}`,
             systemId: SYSTEM_ID, productNodeId: context.mission.missionId, journeyId: context.mission.missionId.toUpperCase(),
             repository: REPOSITORY, branch, commit: revision, workingDirectory,
             protectedEnvironmentFiles: playbookScholarProtectedEnvironmentFiles(workingDirectory), minimumFreeBytes: 1024 * 1024 * 1024,
             prerequisites: [{ command: "npm", args: ["ci", "--no-audit", "--no-fund"], timeoutMs: 600_000 }],
-            launch: { command: "npm", args: ["run", "dev", "--", "--hostname", "127.0.0.1", "--port", "4319"], baseUrl,
-                healthPath: manifest.routes[0], startupTimeoutMs: 120_000,
+            launch: { command: "npm", args: ["run", "dev", "--", "--hostname", "127.0.0.1", "--port", "4319"], baseUrl: ACCEPTANCE_BASE_URL,
+                healthPath: "/login", startupTimeoutMs: 120_000,
                 requiredEnvironmentVariables: PLAYBOOK_SCHOLAR_ACCEPTANCE_ENVIRONMENT },
-            probes: manifest.routes.map((path, index) => ({ probeId: `${context.mission.missionId}-route-${index + 1}`,
+            probes: pageRoutes.map((path, index) => ({ probeId: `${context.mission.missionId}-route-${index + 1}`,
                 dimension: "ROUTE" as const, behavior: `${context.mission.title} exposes ${path}.`, path, expectedStatus: 200 })),
             browserJourneys: [{ journeyId: context.mission.missionId.toUpperCase(), persona: "canonical Playbook user",
                 behavior: `${context.mission.title} works with real authority and durable state on desktop and mobile.`,
-                route: manifest.routes[0], engine: "PLAYWRIGHT",
+                route: pageRoutes[0] ?? "/login", engine: "PLAYWRIGHT",
                 command: { command: "npx", args: ["playwright", "test", manifest.browserSpec, "--project=chromium"],
                     requiredEnvironmentVariables: PLAYBOOK_SCHOLAR_ACCEPTANCE_ENVIRONMENT,
-                    publicEnvironment: { PLAYWRIGHT_BASE_URL: baseUrl, PBOS_ACCEPTANCE_COMMIT: revision } },
+                    publicEnvironment: { PLAYWRIGHT_BASE_URL: ACCEPTANCE_BASE_URL, PBOS_ACCEPTANCE_COMMIT: revision } },
                 viewports: ["DESKTOP_1440X900", "MOBILE_390X844"],
                 screenshotArtifacts: [`artifacts/pbos-acceptance/${context.mission.missionId}-desktop.png`, `artifacts/pbos-acceptance/${context.mission.missionId}-mobile.png`],
                 traceArtifact: `artifacts/pbos-acceptance/${context.mission.missionId}-trace.zip`,

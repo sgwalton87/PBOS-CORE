@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { PbosV1Api } from "../../api";
 import { PbosApiRequest, PbosApiResponse, PbosConnectorClient } from "../../connector-sdk";
-import { FileIntegrationStateRepository } from "../../integration";
+import { FileIntegrationStateRepository, IdentityMapper } from "../../integration";
 import {
     PLAYBOOK_CONNECTOR,
     PLAYBOOK_CONNECTOR_MANIFEST,
@@ -64,6 +64,22 @@ async function activate(sdk: PbosConnectorClient) {
 }
 
 describe("CIP-045 Playbook production connector activation", () => {
+    it("replays a fresh mapping timestamp after restart without accepting changed or revoked authority", async () => {
+        const path = statePath();
+        const identity = await activate(client(path));
+        const retry = { ...identity, mappedAt: new Date(identity.mappedAt.getTime() + 10000) };
+        const sdk = client(path);
+        const replay = await sdk.registerIdentity(retry, "playbook-identity-map");
+        expect(replay.success).toBe(true);
+        const repository = new FileIntegrationStateRepository(path);
+        const organization = "PLAYBOOK-ORG-001";
+        expect(repository.identities(organization)).toEqual([identity]);
+        const changed = { ...retry, pbosIdentity: { ...retry.pbosIdentity, role: "MENTOR" } };
+        expect((await sdk.registerIdentity(changed, "playbook-identity-map")).success).toBe(false);
+        new IdentityMapper(repository, organization).revoke(identity.mappingId, "Test revocation", "owner", "approval");
+        expect((await client(path).registerIdentity(identity, "playbook-identity-map")).success).toBe(false);
+    });
+
     it("completes Scholar onboarding-to-dashboard with governed provenance and restart recovery", async () => {
         const path = statePath();
         const sdk = client(path);

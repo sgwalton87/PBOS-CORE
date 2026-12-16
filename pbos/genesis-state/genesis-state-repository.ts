@@ -1,13 +1,17 @@
-import { GovernedMissionQueue } from "../production-runtime/mission-queue";
-import { AutonomousBuildGrant } from "../autonomous-authority";
+import { isDeepStrictEqual } from "node:util";
+import { assertMissionQueueEntry, boundMissionId, GovernedMissionQueue } from "../production-runtime/mission-queue";
+import { AutonomousBuildGrant, hasBuildGrantRevocation } from "../autonomous-authority";
 import { GenesisBuildSession } from "../genesis-console/genesis-control-plane";
 import { GenesisSystemDefinition } from "../genesis-console/system-definition";
 import { SystemBlueprint } from "../system-blueprint";
+import { GenerationObject, GenerationStateStore } from "./generation-state-store";
 import { JsonStateStore } from "./json-state-store";
 import { lstatSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { createHash } from "node:crypto";
-import { DISPOSABLE_EVIDENCE_STAGES } from "../production-runtime/contracts";
+import { hostname } from "node:os";
+import { disposableLeaseHost } from "../production-runtime/disposable-lease-host";
+import { createHash, randomUUID } from "node:crypto";
+import { DISPOSABLE_EVIDENCE_STAGES, TERMINAL_PRODUCTION_STATUSES } from "../production-runtime/contracts";
 import type { RemediationRun } from "../validation-automation/contracts";
 import type { AutonomousBuildBatch, BackgroundMonitorJob, BatchTelemetryEvent, OperatorMemoRecord } from "../operator-continuity/contracts";
 import type { DisposableEvidenceRecord, DisposableEvidenceStage, ExecutionLease, MissionQueueItem, PreviewManifest, ProductionEvent, ProductionRecoveryEpoch, ProductionRun, ProductionStage } from "../production-runtime/contracts";
@@ -23,6 +27,8 @@ export interface GenesisAuditEvent {
 
 interface DurableGenesisState {
     readonly disposableNamespace?: string;
+    readonly disposableAuthorityId?: string;
+    readonly disposablePlacement?: readonly [host: string, statePath: string, device: string, directoryInode: string];
     readonly disposableEvidence?: readonly DisposableEvidenceRecord[];
     readonly systems: readonly GenesisSystemDefinition[];
     readonly blueprints: readonly unknown[];
@@ -48,27 +54,74 @@ const revive = <T>(value: unknown): T => JSON.parse(JSON.stringify(value), (key,
     dateKeys.has(key) && typeof item === "string" ? new Date(item) : item) as T;
 
 export class GenesisStateRepository {
-    private readonly store: JsonStateStore<DurableGenesisState>;
-    constructor(path: string, private readonly requireDisposableNamespace?: string) {
-        this.store = new JsonStateStore(path, () => ({ systems: [], blueprints: [], sessions: [], grants: [], audit: [] }),
-            !requireDisposableNamespace);
+    private readonly store: Pick<JsonStateStore<DurableGenesisState>, "read" | "update">;
+    private readonly disposableAuthorityId?: string;
+    private readonly disposablePlacement?: DurableGenesisState["disposablePlacement"];
+    constructor(path: string, private readonly requireDisposableNamespace?: string,
+        options?: { readonly readOnlyRemote?: boolean; readonly managedRemote?: boolean;
+            readonly versionedObject?: GenerationObject; readonly readOnlySnapshot?: string }) {
+        const readOnlyRemote = options?.readOnlyRemote === true;
+        const managedRemote = options?.managedRemote === true;
+        const validate = (current: DurableGenesisState) => {
+            if (current.disposableNamespace !== requireDisposableNamespace ||
+                (this.disposableAuthorityId && current.disposableAuthorityId !== this.disposableAuthorityId) ||
+                (!readOnlyRemote && !managedRemote && this.disposablePlacement &&
+                    JSON.stringify(current.disposablePlacement) !== JSON.stringify(disposablePlacement(path)))) {
+                throw new Error("Disposable authority changed or is inconsistent.");
+            }
+        };
+        const snapshot = options?.readOnlySnapshot;
+        if (snapshot !== undefined) {
+            if (!requireDisposableNamespace || !readOnlyRemote || managedRemote || options?.versionedObject) {
+                throw new Error("A disposable snapshot requires the read-only observer boundary.");
+            }
+            this.store = {
+                read() {
+                    const state = JSON.parse(snapshot) as DurableGenesisState;
+                    validate(state);
+                    return state;
+                },
+                update() { throw new Error("Disposable snapshot is read-only."); }
+            };
+        } else if (options?.versionedObject) {
+            if (!requireDisposableNamespace || !managedRemote || readOnlyRemote) throw new Error("Invalid hosted writer boundary.");
+            this.store = new GenerationStateStore(options.versionedObject, validate);
+        } else {
+            this.store = new JsonStateStore<DurableGenesisState>(path,
+                () => ({ systems: [], blueprints: [], sessions: [], grants: [], audit: [] }),
+                !requireDisposableNamespace, requireDisposableNamespace ? value => validate(value as DurableGenesisState) : undefined);
+        }
         if (requireDisposableNamespace) {
             const metadata = lstatSync(path);
-            if (realpathSync(path) !== resolve(path) || !metadata.isFile() || (metadata.mode & 0o077) !== 0 ||
+            if ((!readOnlyRemote && realpathSync(path) !== resolve(path)) || !metadata.isFile() ||
+                (!readOnlyRemote && (metadata.mode & 0o077) !== 0) ||
                 this.store.read().disposableNamespace !== requireDisposableNamespace) {
                 throw new Error("Expected a private, initialized disposable Genesis state.");
             }
+            const loaded = this.store.read();
+            this.disposableAuthorityId = loaded.disposableAuthorityId;
+            this.disposablePlacement = loaded.disposablePlacement;
+            if (this.disposablePlacement) this.store.read();
         }
     }
 
-    static createDisposable(path: string, namespace: string): GenesisStateRepository {
+    assertDisposableAuthority(expectedId: string): void {
+        if (!/^[a-f0-9-]{36}$/.test(expectedId) || !this.requireDisposableNamespace || !this.disposablePlacement ||
+            this.disposableAuthorityId !== expectedId || this.store.read().disposableAuthorityId !== expectedId) {
+            throw new Error("Trusted disposable authority is unavailable or does not match deployment.");
+        }
+    }
+
+    static createDisposable(path: string, namespace: string, initialQueue?: readonly MissionQueueItem[]): GenesisStateRepository {
         const directory = lstatSync(dirname(path));
         if (!/^[A-Za-z0-9._-]+$/.test(namespace) || realpathSync(dirname(path)) !== resolve(dirname(path)) ||
             !directory.isDirectory() || (directory.mode & 0o077) !== 0) {
             throw new Error("Disposable Genesis requires a canonical private directory and namespace.");
         }
-        writeFileSync(path, JSON.stringify({ disposableNamespace: namespace, systems: [], blueprints: [],
-            sessions: [], grants: [], audit: [] }) + "\n", { flag: "wx", mode: 0o600 });
+        const queue = initialQueue === undefined ? {} : { missionQueue: new GovernedMissionQueue().reconcile(initialQueue) };
+        writeFileSync(path, JSON.stringify({ disposableNamespace: namespace, disposableAuthorityId: randomUUID(),
+            disposablePlacement: disposablePlacement(path), systems: [], blueprints: [],
+            sessions: [], grants: [], audit: [], ...queue }) + "\n", { flag: "wx", mode: 0o600 });
         return new GenesisStateRepository(path, namespace);
     }
 
@@ -127,7 +180,7 @@ export class GenesisStateRepository {
         });
     }
 
-    renewDisposableLease(runId: string, host: string, pid: number, now: Date, expiresAt: string): ProductionRun {
+    renewDisposableLease(runId: string, host: string, pid: number, now: Date, expiresAt: string, fence?: string): ProductionRun {
         const updated = this.store.update(state => {
             const runs = state.productionRuns ?? [];
             const leases = state.executionLeases ?? [];
@@ -135,7 +188,8 @@ export class GenesisStateRepository {
             const lease = leases.find(item => item.runId === runId && item.status === "ACTIVE");
             if (!run?.disposableAttempt || run.disposableAttempt.quarantine || this.requireDisposableNamespace !== run.disposableAttempt.namespace ||
                 state.disposableNamespace !== run.disposableAttempt.namespace ||
-                !lease || lease.host !== host || lease.processId !== pid || !(Date.parse(lease.expiresAt) > now.getTime())) {
+                !lease || (fence !== undefined && lease.leaseId !== fence) || lease.host !== host || lease.processId !== pid ||
+                !(Date.parse(lease.expiresAt) > now.getTime())) {
                 throw new Error("Disposable execution lease is lost or expired.");
             }
             return { ...state, productionRuns: runs.map(item => item.runId === runId
@@ -181,7 +235,7 @@ export class GenesisStateRepository {
         return (this.store.read().disposableEvidence ?? []).filter(record => record.runId === runId);
     }
 
-    appendDisposableEvidence(runId: string, stage: DisposableEvidenceStage, payload: DisposableEvidenceRecord["payload"]): DisposableEvidenceRecord {
+    appendDisposableEvidence(runId: string, stage: DisposableEvidenceStage, payload: DisposableEvidenceRecord["payload"], fence?: string): DisposableEvidenceRecord {
         const updated = this.store.update(state => {
             const evidence = state.disposableEvidence ?? [];
             const run = state.productionRuns?.find(item => item.runId === runId);
@@ -192,6 +246,16 @@ export class GenesisStateRepository {
                 !verifyDisposableEvidence(chain) || (stage === "BUILD" && !attempt.workerFinishedAt)) {
                 throw new Error("Disposable evidence is out of order or lacks an authoritative run checkpoint.");
             }
+            if (chain[2]?.payload.source === "provider-attested-return") {
+                throw new Error("Provider evidence must be completed by the independent verifier.");
+            }
+            if (stage === "BUILD") {
+                const lease = state.executionLeases?.find(item => item.runId === runId && item.status === "ACTIVE");
+                if (!lease || lease.leaseId !== fence || lease.host !== disposableLeaseHost() || lease.processId !== process.pid ||
+                    run.status !== "RUNNING" || !(Date.parse(lease.expiresAt) > Date.now())) {
+                    throw new Error("BUILD evidence rejected by the active execution fence.");
+                }
+            }
             const unsigned = { runId, attemptId: attempt.attemptId, approvalDigest: attempt.approvalDigest,
                 sourceSha: run.startingCommit, stage, recordedAt: new Date().toISOString(),
                 previousDigest: chain.at(-1)?.digest ?? null, payload };
@@ -200,6 +264,33 @@ export class GenesisStateRepository {
             return { ...state, disposableEvidence: [...evidence, record] };
         });
         return updated.disposableEvidence!.at(-1)!;
+    }
+
+    completeDisposableEvidence(runId: string, expectedBuildDigest: string,
+        suffix: readonly Readonly<{ stage: DisposableEvidenceStage; payload: DisposableEvidenceRecord["payload"] }>[]) {
+        return this.store.update(state => {
+            const evidence = state.disposableEvidence ?? [];
+            const run = state.productionRuns?.find(item => item.runId === runId);
+            const attempt = run?.disposableAttempt;
+            const chain = evidence.filter(item => item.runId === runId);
+            const build = chain.at(-1);
+            if (!run || !attempt?.workerFinishedAt || attempt.quarantine ||
+                state.disposableNamespace !== attempt.namespace || this.requireDisposableNamespace !== attempt.namespace ||
+                chain.length !== 3 || suffix.length !== 4 || build?.digest !== expectedBuildDigest ||
+                build.payload.source !== "provider-attested-return") {
+                throw new Error("Independent evidence no longer matches the authoritative BUILD checkpoint.");
+            }
+            const records = suffix.map(({ stage, payload }) => {
+                const record = { runId, attemptId: attempt.attemptId, approvalDigest: attempt.approvalDigest,
+                    sourceSha: run.startingCommit, stage, recordedAt: new Date().toISOString(),
+                    previousDigest: chain.at(-1)!.digest, payload };
+                const signed = { ...record, digest: hashEvidence(record) };
+                chain.push(signed);
+                return signed;
+            });
+            if (!verifyDisposableEvidence(chain, true)) throw new Error("Independent evidence suffix is invalid.");
+            return { ...state, disposableEvidence: [...evidence, ...records] };
+        }).disposableEvidence!.filter(record => record.runId === runId);
     }
 
     systems(): readonly GenesisSystemDefinition[] { return [...this.store.read().systems]; }
@@ -219,7 +310,14 @@ export class GenesisStateRepository {
 
     grants(): readonly AutonomousBuildGrant[] { return this.store.read().grants.map(value => revive<AutonomousBuildGrant>(value)); }
     saveGrant(grant: AutonomousBuildGrant): void {
-        this.store.update(state => ({ ...state, grants: [...state.grants.filter(item => (item as AutonomousBuildGrant).grantId !== grant.grantId), grant] }));
+        this.store.update(state => {
+            const current = state.grants.find(item => (item as AutonomousBuildGrant).grantId === grant.grantId) as AutonomousBuildGrant | undefined;
+            if (current && hasBuildGrantRevocation(current)) {
+                if (!hasBuildGrantRevocation(grant)) throw new Error("Cannot reopen a revoked build grant.");
+                return state;
+            }
+            return { ...state, grants: [...state.grants.filter(item => (item as AutonomousBuildGrant).grantId !== grant.grantId), grant] };
+        });
     }
     grant(grantId: string): AutonomousBuildGrant | undefined { return this.grants().find(grant => grant.grantId === grantId); }
 
@@ -257,7 +355,17 @@ export class GenesisStateRepository {
     productionRuns(): readonly ProductionRun[] { return [...(this.store.read().productionRuns ?? [])]; }
     productionRun(runId: string): ProductionRun | undefined { return this.productionRuns().find(run => run.runId === runId); }
     saveProductionRun(run: ProductionRun): void {
-        this.store.update(state => ({ ...state, productionRuns: [...(state.productionRuns ?? []).filter(item => item.runId !== run.runId), run] }));
+        this.store.update(state => {
+            const runs = state.productionRuns ?? [];
+            const existing = runs.find(item => item.runId === run.runId);
+            const id = existing && boundMissionId(existing);
+            const supplied = boundMissionId(run);
+            if (id !== undefined && supplied !== undefined && id !== supplied) {
+                throw new Error(`Production run ${run.runId} cannot change mission identity.`);
+            }
+            const updated = id !== undefined && run.selectedMissionId === undefined ? { ...run, selectedMissionId: id } : run;
+            return { ...state, productionRuns: [...runs.filter(item => item.runId !== run.runId), updated] };
+        });
     }
     productionStages(runId?: string): readonly ProductionStage[] {
         return [...(this.store.read().productionStages ?? [])].filter(stage => !runId || stage.runId === runId);
@@ -277,11 +385,45 @@ export class GenesisStateRepository {
     appendProductionEvent(event: Omit<ProductionEvent, "sequence">): void {
         this.store.update(state => {
             const events = state.productionEvents ?? [];
-            if (events.some(item => item.eventId === event.eventId)) return state;
+            const prior = events.filter(item => item.eventId === event.eventId);
+            if (prior.length) {
+                // Compare the wire representation, including optional fields omitted by JSON storage.
+                const expected = JSON.parse(JSON.stringify(event));
+                for (const { sequence: _sequence, ...stored } of prior) {
+                    if (!isDeepStrictEqual(stored, expected)) throw new Error("Conflicting replay of production event.");
+                }
+                return state;
+            }
             const lastSequence = events.reduce((maximum, item) => Math.max(maximum, item.sequence), 0);
             return { ...state, productionEvents: [...events, { ...event, sequence: lastSequence + 1 }] };
         });
     }
+    recordClosedPullRequestReplacement(before: ProductionRun, historical: RemediationRun, updated: ProductionRun,
+        replacement: RemediationRun, grantId: string, approval: GenesisAuditEvent, event: Omit<ProductionEvent, "sequence">): void {
+        this.store.update(state => {
+            const runs = state.productionRuns ?? [];
+            const remediations = state.remediationRuns ?? [];
+            const events = state.productionEvents ?? [];
+            const grant = (state.grants as readonly AutonomousBuildGrant[]).find(item => item.grantId === grantId);
+            const occurredAt = Date.parse(approval.occurredAt);
+            if (JSON.stringify(runs.find(run => run.runId === before.runId)) !== JSON.stringify(before) ||
+                JSON.stringify(remediations.find(run => run.runId === historical.runId)) !== JSON.stringify(historical) ||
+                !grant || grant.revokedAt || !(Date.parse(String(grant.expiresAt)) > occurredAt) ||
+                runs.some(run => run.repository === before.repository && !TERMINAL_PRODUCTION_STATUSES.includes(run.status)) ||
+                (state.executionLeases ?? []).some(lease => lease.repository === before.repository && lease.status === "ACTIVE") ||
+                remediations.some(run => run.pullRequest.repository === replacement.pullRequest.repository &&
+                    run.pullRequest.number === replacement.pullRequest.number) ||
+                state.audit.some(entry => entry.eventId === approval.eventId)) {
+                throw new Error("Closed pull request replacement lineage or authority changed before registration.");
+            }
+            const sequence = events.reduce((maximum, item) => Math.max(maximum, item.sequence), 0) + 1;
+            return { ...state,
+                productionRuns: runs.map(run => run.runId === before.runId ? updated : run),
+                remediationRuns: [...remediations, replacement], audit: [...state.audit, approval],
+                productionEvents: [...events, { ...event, sequence }] };
+        });
+    }
+
     productionRecoveryEpochs(runId?: string): readonly ProductionRecoveryEpoch[] {
         return [...(this.store.read().productionRecoveryEpochs ?? [])]
             .filter(epoch => !runId || epoch.runId === runId)
@@ -301,8 +443,38 @@ export class GenesisStateRepository {
     missionQueue(systemId?: string): readonly MissionQueueItem[] {
         return [...(this.store.read().missionQueue ?? [])].filter(item => !systemId || item.systemId === systemId);
     }
-    saveMissionQueue(items: readonly MissionQueueItem[], systemId: string): void {
-        this.store.update(state => ({ ...state, missionQueue: [...(state.missionQueue ?? []).filter(item => item.systemId !== systemId), ...items] }));
+    saveMissionQueue(items: readonly MissionQueueItem[], systemId: string, expectedQueue?: readonly MissionQueueItem[]): void {
+        for (const item of items) {
+            assertMissionQueueEntry(item);
+            if (item.systemId !== systemId) throw new Error("Queue replacement contains a different system identity.");
+        }
+        this.store.update(state => {
+            const queue = state.missionQueue ?? [];
+            if (expectedQueue !== undefined && !isDeepStrictEqual(queue.filter(item => item.systemId === systemId), expectedQueue)) {
+                throw new Error(`Queue changed for ${systemId} before replacement. Reconcile current mission state.`);
+            }
+            const holds = new Map<string, string>();
+            // A legacy hold can be the last record linking a run to its mission.
+            // Bind it in the same store transaction that replaces the queue.
+            for (const item of [...queue, ...items]) {
+                if (item.systemId !== systemId || !item.blockedRunId) continue;
+                const prior = holds.get(item.blockedRunId);
+                if (prior !== undefined && prior !== item.missionId) {
+                    throw new Error(`Conflicting mission holds for run ${item.blockedRunId}.`);
+                }
+                holds.set(item.blockedRunId, item.missionId);
+            }
+            const runs = state.productionRuns?.map(run => {
+                const held = holds.get(run.runId);
+                if (!held) return run;
+                const id = boundMissionId(run);
+                if (run.systemId !== systemId || (id !== undefined && id !== held)) {
+                    throw new Error(`Queue hold differs from run ${run.runId} mission identity.`);
+                }
+                return id === undefined ? { ...run, selectedMissionId: held } : run;
+            });
+            return { ...state, productionRuns: runs, missionQueue: [...queue.filter(item => item.systemId !== systemId), ...items] };
+        });
     }
     previewManifests(runId?: string): readonly PreviewManifest[] {
         return [...(this.store.read().previewManifests ?? [])].filter(item => !runId || item.runId === runId);
@@ -310,6 +482,15 @@ export class GenesisStateRepository {
     savePreviewManifest(manifest: PreviewManifest): void {
         this.store.update(state => ({ ...state, previewManifests: [...(state.previewManifests ?? []).filter(item => item.previewId !== manifest.previewId), manifest] }));
     }
+}
+
+function disposablePlacement(path: string): NonNullable<DurableGenesisState["disposablePlacement"]> {
+    const parent = dirname(resolve(path));
+    const stat = lstatSync(parent, { bigint: true });
+    if (realpathSync(parent) !== parent || !stat.isDirectory() || (stat.mode & 0o077n) !== 0n) {
+        throw new Error("Disposable authority directory is unavailable or no longer private.");
+    }
+    return [hostname(), resolve(path), stat.dev.toString(), stat.ino.toString()];
 }
 
 function hashEvidence(record: Omit<DisposableEvidenceRecord, "digest">): string {

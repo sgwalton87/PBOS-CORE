@@ -1,12 +1,14 @@
 import { hostname } from "os";
+import { disposableLeaseHost } from "./disposable-lease-host";
 import { randomUUID } from "crypto";
 import { GenesisStateRepository } from "../genesis-state";
 import { ApplicationAcceptanceEvidence, ApplicationDeliveryProof, DisposableProductionAttempt, ExecutionLease, FunctionalAcceptancePlan, MissionControlApplicationPreview, MissionControlSnapshot, MissionQueueItem,
     PreviewManifest, ProductionEvent, ProductionExecutionPlan, ProductionRun, ProductionStage, ProductionStatus,
     RuntimeHealthReport, RuntimeMetrics, StageType } from "./contracts";
 import { assertProductionTransition, isTerminalProductionStatus } from "./status-machine";
-import { GovernedMissionQueue } from "./mission-queue";
+import { boundMissionId, GovernedMissionQueue } from "./mission-queue";
 import { FunctionalAcceptanceVerifier } from "./functional-acceptance-verifier";
+import { isApplicationApiRoute, isBrowserPageRoute } from "./acceptance-route-policy";
 
 export interface BeginProductionRun {
     readonly disposableAttempt?: DisposableProductionAttempt;
@@ -19,6 +21,7 @@ export interface BeginProductionRun {
     readonly commit: string;
     readonly objective: string;
     readonly mission: string;
+    readonly missionId?: string;
     readonly rationale: string;
     readonly dependencies?: readonly string[];
     readonly parentRunId?: string;
@@ -38,6 +41,13 @@ export class ProductionRuntimeService {
     begin(input: BeginProductionRun): ProductionRun {
         if (!input.authorizationArtifactId.trim()) throw new Error("Production execution requires a verifiable authorization artifact.");
         this.state.assertRunNamespace(input.disposableAttempt?.namespace);
+        if (input.missionId !== undefined) {
+            const selected = this.state.missionQueue(input.systemId).find(item => item.missionId === input.missionId);
+            if (!selected || selected.title !== input.mission ||
+                (input.disposableAttempt && input.disposableAttempt.missionId !== selected.missionId)) {
+                throw new Error("Selected mission does not match the queued identity.");
+            }
+        }
         const active = this.activeRun(input.repository);
         if (active) throw new Error(`Production execution already owned by run ${active.runId}.`);
         const timestamp = this.now().toISOString();
@@ -49,6 +59,7 @@ export class ProductionRuntimeService {
             repositoryContextId: `repository:${input.repository}:${input.commit}`,
             runtimeContextId: `runtime:${runId}`, systemId: input.systemId, repository: input.repository,
             startingBranch: input.branch, startingCommit: input.commit, currentBranch: input.branch, currentCommit: input.commit,
+            ...(input.missionId !== undefined ? { selectedMissionId: input.missionId } : {}),
             requestedObjective: input.objective, selectedMission: input.mission, selectionRationale: input.rationale,
             dependencySnapshot: input.dependencies ?? [], status: "AUTHORIZED", startedAt: timestamp, lastHeartbeatAt: timestamp,
             stageIds: [], retryCount: 0, repairAttempts: 0, repairAttemptLimit: DEFAULT_PRODUCTION_REPAIR_LIMIT,
@@ -71,14 +82,16 @@ export class ProductionRuntimeService {
     }
 
     checkpointDisposableWorker(runId: string, phase: "started" | "finished"): void {
-        this.state.markDisposableWorker(runId, phase, hostname(), process.pid, this.now());
+        this.state.markDisposableWorker(runId, phase, disposableLeaseHost(), process.pid, this.now());
     }
 
     transition(runId: string, status: ProductionStatus, summary: string, payload: Readonly<Record<string, unknown>> = {}): ProductionRun {
         const current = this.requireRun(runId);
-        const mission = this.state.missionQueue(current.systemId).find(item => item.title === current.selectedMission);
-        if (["AWAITING_APPROVAL", "CERTIFIED"].includes(status) && mission?.completionPolicy?.kind === "FUNCTIONAL_APPLICATION") {
-            throw new Error(`Functional mission ${mission.missionId} may advance only through PBOS Kernel functional authority.`);
+        if (["AWAITING_APPROVAL", "CERTIFIED"].includes(status)) {
+            const mission = this.missionForRun(current);
+            if (mission?.completionPolicy?.kind === "FUNCTIONAL_APPLICATION") {
+                throw new Error(`Functional mission ${mission.missionId} may advance only through PBOS Kernel functional authority.`);
+            }
         }
         return this.commitTransition(current, status, summary, payload);
     }
@@ -86,7 +99,7 @@ export class ProductionRuntimeService {
     acceptFunctionalApplication(runId: string, summary: string,
         payload: Readonly<Record<string, unknown>> = {}): ProductionRun {
         const current = this.requireRun(runId);
-        const mission = this.state.missionQueue(current.systemId).find(item => item.title === current.selectedMission);
+        const mission = this.missionForRun(current);
         if (mission?.completionPolicy?.kind !== "FUNCTIONAL_APPLICATION") {
             throw new Error(`Run ${runId} is not governed by a functional application completion policy.`);
         }
@@ -106,7 +119,7 @@ export class ProductionRuntimeService {
         if (current.status !== "AWAITING_APPROVAL" || !approvalId.trim()) {
             throw new Error(`Functional run ${runId} requires a verifiable human certification approval.`);
         }
-        const mission = this.state.missionQueue(current.systemId).find(item => item.title === current.selectedMission);
+        const mission = this.missionForRun(current);
         if (mission?.completionPolicy?.kind !== "FUNCTIONAL_APPLICATION") {
             throw new Error(`Run ${runId} is not governed by a functional application completion policy.`);
         }
@@ -123,7 +136,7 @@ export class ProductionRuntimeService {
         }
         assertProductionTransition(current.status, status);
         if (["AWAITING_APPROVAL", "COMPLETED", "CERTIFIED"].includes(status)) {
-            const mission = this.state.missionQueue(current.systemId).find(item => item.title === current.selectedMission);
+            const mission = this.missionForRun(current);
             if (mission) new FunctionalAcceptanceVerifier().assertCertificationEvidence(mission, current);
         }
         const timestamp = this.now().toISOString();
@@ -139,12 +152,12 @@ export class ProductionRuntimeService {
         return updated;
     }
 
-    heartbeat(runId: string): ProductionRun {
+    heartbeat(runId: string, fence?: string): ProductionRun {
         const run = this.requireRun(runId); const timestamp = this.now().toISOString();
         if (run.disposableAttempt) {
             const now = this.now();
-            return this.state.renewDisposableLease(runId, hostname(), process.pid, now,
-                new Date(now.getTime() + this.leaseTtlMs).toISOString());
+            return this.state.renewDisposableLease(runId, disposableLeaseHost(), process.pid, now,
+                new Date(now.getTime() + this.leaseTtlMs).toISOString(), fence);
         }
         const updated = { ...run, lastHeartbeatAt: timestamp };
         this.state.saveProductionRun(updated);
@@ -343,7 +356,28 @@ export class ProductionRuntimeService {
         const run = this.requireRun(runId);
         const current = run.functionalAcceptancePlan;
         if (!current) return run;
+        const isCanonPhasePlan = run.systemId === "PLAYBOOK-SYSTEM-001" &&
+            /^048-phase-\d{2}(?:-item-[a-z0-9-]+)?$/i.test(current.productNodeId);
+        const pageRoute = isCanonPhasePlan
+            ? current.browserJourneys.find(journey => isBrowserPageRoute(journey.route))?.route ??
+                current.probes.find(probe => probe.dimension === "ROUTE" && isBrowserPageRoute(probe.path) &&
+                    (probe.method ?? "GET") === "GET")?.path ?? "/login"
+            : undefined;
+        const healthPath = isCanonPhasePlan && !isBrowserPageRoute(current.launch.healthPath)
+            ? "/login" : current.launch.healthPath;
+        const probes = isCanonPhasePlan ? current.probes.filter(probe =>
+            !(probe.probeId.startsWith(`${current.productNodeId}-route-`) && isApplicationApiRoute(probe.path) &&
+                (probe.method ?? "GET") === "GET")) : current.probes;
+        const hasPageRouteProbe = pageRoute && probes.some(probe => probe.dimension === "ROUTE" &&
+            probe.path === pageRoute && (probe.method ?? "GET") === "GET");
+        const normalizedProbes = isCanonPhasePlan && pageRoute && !hasPageRouteProbe
+            ? [{ probeId: `${current.productNodeId}-route-recovery`, dimension: "ROUTE" as const,
+                behavior: `The user-facing page ${pageRoute} responds to a read-only request.`,
+                path: pageRoute, expectedStatus: 200 }, ...probes]
+            : probes;
+        const launch = healthPath === current.launch.healthPath ? current.launch : { ...current.launch, healthPath };
         const browserJourneys = current.browserJourneys.map(journey => ({ ...journey,
+            route: isCanonPhasePlan && !isBrowserPageRoute(journey.route) ? pageRoute ?? "/login" : journey.route,
             command: { ...journey.command,
                 publicEnvironment: journey.command.publicEnvironment?.PBOS_ACCEPTANCE_COMMIT === undefined
                     ? journey.command.publicEnvironment
@@ -353,27 +387,43 @@ export class ProductionRuntimeService {
                 publicEnvironment: journey.command.publicEnvironment?.PBOS_ACCEPTANCE_COMMIT === undefined
                     ? journey.command.publicEnvironment
                     : { ...journey.command.publicEnvironment, PBOS_ACCEPTANCE_COMMIT: run.currentCommit } } }));
-        const changed = current.branch !== run.currentBranch || current.commit !== run.currentCommit ||
+        const lineageChanged = current.branch !== run.currentBranch || current.commit !== run.currentCommit ||
             browserJourneys.some((journey, index) =>
                 journey.command.publicEnvironment?.PBOS_ACCEPTANCE_COMMIT !==
                 current.browserJourneys[index].command.publicEnvironment?.PBOS_ACCEPTANCE_COMMIT) ||
             (nativeJourneys ?? []).some((journey, index) =>
                 journey.command.publicEnvironment?.PBOS_ACCEPTANCE_COMMIT !==
                 current.nativeJourneys?.[index].command.publicEnvironment?.PBOS_ACCEPTANCE_COMMIT);
+        const routesChanged = healthPath !== current.launch.healthPath ||
+            browserJourneys.some((journey, index) => journey.route !== current.browserJourneys[index].route) ||
+            JSON.stringify(normalizedProbes) !== JSON.stringify(current.probes);
+        const changed = lineageChanged || routesChanged;
         if (!changed) return run;
         const previewDeployment = current.previewDeployment
             ? { ...current.previewDeployment, branch: run.currentBranch, commit: run.currentCommit } : undefined;
-        const plan: FunctionalAcceptancePlan = { ...current, branch: run.currentBranch, commit: run.currentCommit,
+        const plan: FunctionalAcceptancePlan = { ...current, branch: run.currentBranch, commit: run.currentCommit, launch,
+            probes: normalizedProbes,
             previewDeployment, durablePreview: current.commit === run.currentCommit ? current.durablePreview : undefined,
-            browserJourneys, nativeJourneys, planId: `${current.planId.split(":lineage:")[0]}:lineage:${run.currentCommit}` };
+            browserJourneys, nativeJourneys, planId: lineageChanged
+                ? `${current.planId.split(":lineage:")[0]}:lineage:${run.currentCommit}` : current.planId };
+        const invalidatedAcceptanceSources: readonly ApplicationAcceptanceEvidence["source"][] = [
+            "RUNTIME_PROBE", "BROWSER_JOURNEY", "NATIVE_JOURNEY", "ACCESSIBILITY_AUDIT", "PREVIEW_PROBE"
+        ];
         const updated: ProductionRun = { ...run, functionalAcceptancePlan: plan,
-            acceptanceEvidence: current.commit === run.currentCommit ? run.acceptanceEvidence : [],
-            previewArtifactIds: current.commit === run.currentCommit ? run.previewArtifactIds : [],
+            acceptanceEvidence: current.commit === run.currentCommit
+                ? routesChanged ? run.acceptanceEvidence.filter(item => !invalidatedAcceptanceSources.includes(item.source))
+                    : run.acceptanceEvidence
+                : [],
+            previewArtifactIds: current.commit === run.currentCommit && !routesChanged ? run.previewArtifactIds : [],
             lastHeartbeatAt: this.now().toISOString() };
         this.state.saveProductionRun(updated);
-        this.event(updated, "FUNCTIONAL_ACCEPTANCE_LINEAGE_NORMALIZED",
-            "Durable functional acceptance lineage synchronized to the governed repository revision.", {
-                branch: run.currentBranch, commit: run.currentCommit, planId: plan.planId
+        this.event(updated, lineageChanged ? "FUNCTIONAL_ACCEPTANCE_LINEAGE_NORMALIZED" : "FUNCTIONAL_ACCEPTANCE_ROUTES_NORMALIZED",
+            lineageChanged
+                ? "Durable functional acceptance lineage synchronized to the governed revision and unsafe phase routes normalized."
+                : "Legacy phase acceptance plan no longer uses an API endpoint for startup or page-route checks.", {
+                branch: run.currentBranch, commit: run.currentCommit, planId: plan.planId,
+                healthPath: plan.launch.healthPath, pageRoute: pageRoute ?? null,
+                removedUnsafeRouteProbes: current.probes.length - normalizedProbes.length
             });
         return updated;
     }
@@ -515,6 +565,9 @@ export class ProductionRuntimeService {
         if (plan.runId !== runId || !plan.planId.trim() || !plan.missionId.trim()) {
             throw new Error("Execution plan lineage is invalid.");
         }
+        const current = this.requireRun(runId);
+        const missionId = boundMissionId(current);
+        if (missionId !== undefined && missionId !== plan.missionId) throw new Error("Execution plan mission identity mismatch.");
         const run = this.heartbeat(runId);
         const updated = { ...run, executionPlan: plan };
         this.state.saveProductionRun(updated);
@@ -567,6 +620,30 @@ export class ProductionRuntimeService {
         return updated;
     }
 
+    missionForRun(run: ProductionRun, items = this.state.missionQueue(run.systemId)): MissionQueueItem | undefined {
+        const missionId = boundMissionId(run);
+        if (missionId !== undefined) {
+            const mission = items.find(item => item.systemId === run.systemId && item.missionId === missionId);
+            if (!mission) throw new Error(`Queued mission ${missionId} for run ${run.runId} was not found.`);
+            return mission;
+        }
+        // Historical runs may only have a durable hold or a display title.
+        const held = items.filter(item => item.systemId === run.systemId && item.blockedRunId === run.runId);
+        const matches = held.length ? held : items.filter(item => item.systemId === run.systemId && item.title === run.selectedMission);
+        if (matches.length > 1) throw new Error(`Ambiguous queue identity for historical run ${run.runId}.`);
+        return matches[0];
+    }
+
+    private runForMission(mission: MissionQueueItem, items: readonly MissionQueueItem[]): ProductionRun | undefined {
+        return [...this.state.productionRuns()].reverse().find(run => {
+            if (run.systemId !== mission.systemId || (mission.blockedRunId && mission.blockedRunId !== run.runId)) return false;
+            const missionId = boundMissionId(run);
+            if (missionId !== undefined) return missionId === mission.missionId;
+            return (run.selectedMission === mission.title || mission.blockedRunId === run.runId) &&
+                this.missionForRun(run, items)?.missionId === mission.missionId;
+        });
+    }
+
     updateMissionStatus(systemId: string, missionId: string, status: MissionQueueItem["status"],
         evidenceIds: readonly string[] = []): MissionQueueItem {
         const items = this.state.missionQueue(systemId);
@@ -580,36 +657,35 @@ export class ProductionRuntimeService {
             }
         }
         if (status === "COMPLETE" && current.completionPolicy?.kind === "FUNCTIONAL_APPLICATION") {
-            const run = [...this.state.productionRuns()].reverse().find(item =>
-                item.systemId === systemId && item.selectedMission === current.title);
+            const run = this.runForMission(current, items);
             if (!run) throw new Error(`Functional mission ${missionId} has no production run acceptance evidence.`);
             new FunctionalAcceptanceVerifier().assertCertificationEvidence(current, this.normalizeRun(run));
         }
         const updated = { ...current, status, evidenceIds: [...new Set([...current.evidenceIds, ...evidenceIds])],
             executionBlocker: status === "ACTIVE" || status === "COMPLETE" ? undefined : current.executionBlocker,
             blockedRunId: status === "ACTIVE" || status === "COMPLETE" ? undefined : current.blockedRunId };
-        this.reconcileQueue(systemId, items.map(item => item.missionId === missionId ? updated : item));
+        this.reconcileQueue(systemId, items.map(item => item.missionId === missionId ? updated : item), items);
         return this.state.missionQueue(systemId).find(item => item.missionId === missionId)!;
     }
 
     blockMissionForRun(runId: string, reason: string, evidenceIds: readonly string[] = []): MissionQueueItem {
         const run = this.requireRun(runId);
         const items = this.state.missionQueue(run.systemId);
-        const current = items.find(item => item.title === run.selectedMission);
+        const current = this.missionForRun(run, items);
         if (!current) throw new Error(`Mission for production run ${runId} was not found.`);
         const updated: MissionQueueItem = { ...current, status: "BLOCKED", rationale: `Execution blocked: ${reason}`,
             executionBlocker: reason, blockedRunId: runId,
             evidenceIds: [...new Set([...current.evidenceIds, ...evidenceIds])] };
-        this.reconcileQueue(run.systemId, items.map(item => item.missionId === current.missionId ? updated : item));
+        this.reconcileQueue(run.systemId, items.map(item => item.missionId === current.missionId ? updated : item), items);
         this.event(run, "MISSION_EXECUTION_BLOCKED", "Mission selection is blocked until the existing run is recovered.", {
             missionId: current.missionId, reason
         }, "WARN");
         return this.state.missionQueue(run.systemId).find(item => item.missionId === current.missionId)!;
     }
 
-    reconcileQueue(systemId: string, items: readonly MissionQueueItem[]): readonly MissionQueueItem[] {
+    reconcileQueue(systemId: string, items: readonly MissionQueueItem[], expectedQueue?: readonly MissionQueueItem[]): readonly MissionQueueItem[] {
         const reconciled = new GovernedMissionQueue().reconcile(items);
-        this.state.saveMissionQueue(reconciled, systemId);
+        this.state.saveMissionQueue(reconciled, systemId, expectedQueue);
         return reconciled;
     }
 
@@ -617,8 +693,7 @@ export class ProductionRuntimeService {
         const items = this.state.missionQueue(systemId);
         let updated = [...items];
         for (const mission of items.filter(item => item.status === "ACTIVE" || item.executionBlocker)) {
-            const run = [...this.state.productionRuns()].reverse().find(item =>
-                item.systemId === systemId && item.selectedMission === mission.title);
+            const run = this.runForMission(mission, items);
             if (!run) {
                 if (mission.status === "ACTIVE") {
                     updated = updated.map(item => item.missionId === mission.missionId ? { ...item, status: "BLOCKED" as const,
@@ -637,7 +712,7 @@ export class ProductionRuntimeService {
                     executionBlocker: undefined, blockedRunId: undefined } : item);
             }
         }
-        return this.reconcileQueue(systemId, updated);
+        return this.reconcileQueue(systemId, updated, items);
     }
 
     activeRun(repository?: string): ProductionRun | undefined {
@@ -703,7 +778,7 @@ export class ProductionRuntimeService {
         recovery = "FUNCTIONAL_ACCEPTANCE_RETRY"): ProductionRun {
         const run = this.requireRun(runId);
         if (run.status !== "BLOCKED") return run;
-        const mission = this.state.missionQueue(run.systemId).find(item => item.title === run.selectedMission);
+        const mission = this.missionForRun(run);
         if (mission?.completionPolicy?.kind !== "FUNCTIONAL_APPLICATION") {
             throw new Error("Only a functional application mission can use functional validation recovery.");
         }
@@ -722,7 +797,7 @@ export class ProductionRuntimeService {
     recoverFailedFunctionalImplementationValidation(runId: string, remediationRunId: string,
         evidence: readonly ApplicationAcceptanceEvidence[], plan: FunctionalAcceptancePlan): ProductionRun {
         const run = this.requireRun(runId);
-        const mission = this.state.missionQueue(run.systemId).find(item => item.title === run.selectedMission);
+        const mission = this.missionForRun(run);
         const remediation = this.state.remediationRun(remediationRunId);
         const failedStage = [...this.state.productionStages(runId)].reverse().find(stage => stage.status === "FAILED");
         if (run.status !== "FAILED" || mission?.completionPolicy?.kind !== "FUNCTIONAL_APPLICATION" ||
@@ -757,7 +832,7 @@ export class ProductionRuntimeService {
             !run.evidenceIds.includes(`remediation-run:${remediationRunId}`)) {
             throw new Error("Validation recovery does not match the governed production lineage.");
         }
-        const mission = this.state.missionQueue(run.systemId).find(item => item.title === run.selectedMission);
+        const mission = this.missionForRun(run);
         this.transition(runId, "RECOVERING",
             "Recovering a blocked run at the last exact-revision validation checkpoint.", {
                 remediationRunId, headSha, recovery
@@ -776,11 +851,13 @@ export class ProductionRuntimeService {
     verifyIntegrity(): Readonly<{ valid: boolean; errors: readonly string[]; checkedAt: string }> {
         const errors: string[] = [];
         const events = this.state.productionEvents();
+        const runs = this.state.productionRuns();
+        const runIds = new Set(runs.map(run => run.runId));
         events.forEach((event, index) => {
             if (index > 0 && event.sequence <= events[index - 1].sequence) errors.push(`Event sequence is not increasing at ${event.eventId}.`);
-            if (!this.state.productionRun(event.runId)) errors.push(`Event ${event.eventId} references missing run ${event.runId}.`);
+            if (!runIds.has(event.runId)) errors.push(`Event ${event.eventId} references missing run ${event.runId}.`);
         });
-        this.state.productionRuns().filter(run => LEASE_REQUIRED.includes(run.status)).forEach(run => {
+        runs.filter(run => LEASE_REQUIRED.includes(run.status)).forEach(run => {
             if (!this.activeLease(run.runId)) errors.push(`Active run ${run.runId} has no active execution lease.`);
         });
         return { valid: errors.length === 0, errors, checkedAt: this.now().toISOString() };
@@ -872,6 +949,13 @@ export class ProductionRuntimeService {
             latestPreview: this.state.previewManifests(activeRun?.runId).at(-1) ?? this.state.previewManifests().at(-1),
             applicationPreviews: this.applicationPreviews(), applicationDeliveries: this.applicationDeliveryProofs(),
             nextMission: queue.next(items),
+            queueHolds: items.flatMap(item => {
+                if (!item.executionBlocker) return [];
+                const run = history.find(candidate => candidate.runId === item.blockedRunId &&
+                    candidate.systemId === item.systemId);
+                return [{ missionId: item.missionId, systemId: item.systemId, runId: item.blockedRunId,
+                    operatorId: run?.actorId, reason: this.redact(item.executionBlocker) }];
+            }),
             recentEvents: this.state.productionEvents(activeRun?.runId).slice(-100), health: this.health(), metrics: this.metrics(),
             generatedAt: this.now().toISOString(), sourceVersion: "PBOS-PRODUCTION-RUNTIME-1" };
     }
@@ -920,7 +1004,7 @@ export class ProductionRuntimeService {
 
     private newLease(run: ProductionRun): ExecutionLease {
         const timestamp = this.now().toISOString();
-        return { leaseId: randomUUID(), runId: run.runId, processId: process.pid, host: hostname(), actorId: run.actorId,
+        return { leaseId: randomUUID(), runId: run.runId, processId: process.pid, host: run.disposableAttempt ? disposableLeaseHost() : hostname(), actorId: run.actorId,
             acquiredAt: timestamp, lastRenewedAt: timestamp, expiresAt: new Date(this.now().getTime() + this.leaseTtlMs).toISOString(),
             scope: `repository:${run.repository}`, repository: run.repository, branch: run.currentBranch, commit: run.currentCommit, status: "ACTIVE" };
     }
