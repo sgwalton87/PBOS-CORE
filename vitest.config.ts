@@ -14,7 +14,10 @@ export default defineConfig({
 
             "dist/**",
 
-            "packages/ai/test/**"
+            "packages/ai/test/**",
+
+            // These use node:test and run via test:genesis in npm run test:run.
+            "scripts/genesis-local/*.test.mjs"
 
         ]
 

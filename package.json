@@ -51,7 +51,8 @@
     "typecheck": "tsc --noEmit",
     "verify:mb03:forward": "bash scripts/verify-mb03-forward.sh",
     "test": "vitest",
-    "test:run": "vitest run",
+    "test:genesis": "node --test scripts/genesis-local/*.test.mjs",
+    "test:run": "npm run test:genesis && vitest run",
     "test:watch": "vitest"
   },
   "keywords": [],

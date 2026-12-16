@@ -83,6 +83,8 @@ A checklist needs a matching requirement, domain in the path and heading, and a 
 
 Run the offline regressions with `node --test scripts/genesis-local/backlog.test.mjs scripts/genesis-local/cycle.test.mjs`. These use synthetic state and model responses. They require no model downloads, provider credentials or dispatch.
 
+From the repository root, `npm run test:genesis` runs all `scripts/genesis-local/*.test.mjs` files with Node's test runner. Vitest excludes this pattern. The preflight command `npm run test:run` runs the Genesis suite first, then the full Vitest suite. A failure in either suite fails the command.
+
 For a hosted run, cycle.mjs prepare and hosted.mjs pack execute with read permissions. Only a small candidate record crosses jobs. A fresh job runs hosted.mjs publish, rechecks eligibility and duplicate claims, reconstructs the source from the approved base and verifies the exact file hash. It requires a scheduled main-branch event to publish. Branch and manual runs cannot publish through that entry point. No model or application code runs in the publisher. Avoid adding credentials to either the prompt or the model environment.
 
 ## Scenario disclosures
