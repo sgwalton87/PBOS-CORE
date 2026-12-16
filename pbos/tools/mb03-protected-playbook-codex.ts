@@ -316,7 +316,13 @@ export function readProtectedMb03File(
     if (meta.size < 1) throw new Error(protectedMb03FileBoundaryCode(category, "empty"));
     if (meta.size > maximum) throw new Error(protectedMb03FileBoundaryCode(category, "oversized"));
     if ((meta.mode & 0o077) !== 0) throw new Error(protectedMb03FileBoundaryCode(category, "exposed-permissions"));
-    return readFileSync(full);
+    if ((meta.mode & 0o400) === 0) throw new Error(protectedMb03FileBoundaryCode(category, "unreadable"));
+    try {
+        return readFileSync(full);
+    } catch {
+        // Never propagate a filesystem exception containing the protected path.
+        throw new Error(protectedMb03FileBoundaryCode(category, "unreadable"));
+    }
 }
 
 function readPublicKeyForReadiness(path: string, envName: string, env: NodeJS.ProcessEnv, verifyOnly: boolean): string {
