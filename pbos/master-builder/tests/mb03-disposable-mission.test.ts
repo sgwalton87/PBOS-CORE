@@ -321,6 +321,25 @@ describe("MB-03.1 trusted provider and independent verifier fixtures", () => {
             expect(f.state.disposableEvidence(run.runId).map(item => item.stage)).toEqual(["SELECT", "PLAN"]);
         });
 
+    it("rejects a signed provision after a second controller fences the lease before execution", async () => {
+        const f = setup();
+        const r = remoteFixture(f);
+        const second = new GenesisStateRepository(f.statePath, f.mission.stateNamespace);
+        r.provider.provision.mockImplementation(async binding => {
+            const [lease] = second.executionLeases();
+            second.saveExecutionLease({ ...lease, status: "STALE" });
+            return r.provision(binding);
+        });
+        await expect(r.run()).rejects.toThrow(/Disposable worker return could not be verified/);
+        expect(r.provider.execute).not.toHaveBeenCalled();
+        expect(r.provider.dispose).toHaveBeenCalledTimes(1);
+        const restarted = new GenesisStateRepository(f.statePath, f.mission.stateNamespace);
+        const [run] = restarted.productionRuns();
+        expect(restarted.disposableEvidence(run.runId).map(item => item.stage)).toEqual(["SELECT", "PLAN"]);
+        await expect(r.run(r.provider, r.worker, restarted)).rejects.toThrow(/already been claimed/);
+        expect(r.provider.provision).toHaveBeenCalledTimes(1);
+    });
+
     it.each(["revocation", "timeout", "lease-loss", "partition"])("cancels a live %s and fences a late return", async events => {
         const f = setup();
         const r = remoteFixture(f);
