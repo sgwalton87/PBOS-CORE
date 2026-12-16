@@ -1,6 +1,6 @@
 import {execFileSync} from "node:child_process";
-import {PlaybookCanonProductGraphCompiler,PLAYBOOK_CANON_SOURCES} from "../../pbos/application-readiness/playbook-canon-product-graph";
-import {PlaybookCanonMissionPlanner} from "../../pbos/application-readiness/playbook-canon-mission-planner";
+import {PlaybookCanonProductGraphCompiler,PLAYBOOK_CANON_SOURCES} from "../../pbos/application-readiness/playbook-canon-product-graph.js";
+import {PlaybookCanonMissionPlanner} from "../../pbos/application-readiness/playbook-canon-mission-planner.js";
 
 const [, ,cwd,sha]=process.argv;
 if(!/^[a-f0-9]{40}$/.test(sha)) throw Error("Invalid main revision");

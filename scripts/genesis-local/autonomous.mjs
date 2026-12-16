@@ -4,7 +4,7 @@ import {createRequire} from "node:module";
 import {readFileSync} from "node:fs";
 import {execFileSync,spawnSync} from "node:child_process";
 import assert from "node:assert/strict";
-import {discover} from "./backlog.mjs";
+import {discoverEligible} from "./backlog.mjs";
 import ts from "typescript";
 
 // Map eligible requirements to testable UI boundaries. No feature markup is supplied.
@@ -110,23 +110,25 @@ export async function run({ask,root,inbox,save,read,dynamic=false}){
   const cwd=join(root,"repositories","sgwalton87--playbook-platform");
   const git=(...args)=>execFileSync("git",args,{cwd,encoding:"utf8"}).trim();
   assert(git("rev-parse","HEAD")===inbox.revision&&!git("status","--porcelain"));
-  const {profiles,audit}=dynamic?discover(cwd,inbox,read("occupied.json").paths):{profiles:legacyProfiles};
+  const {profiles,audit}=dynamic?discoverEligible(cwd,inbox,read("occupied.json").paths):{profiles:legacyProfiles};
   if(dynamic) save("coverage.json",audit);
   const compatible=inbox.tasks.filter(t=>profiles[t.id]&&inbox.files.includes(profiles[t.id].path));
-  const contextual=compatible.filter(t=>profiles[t.id].kind==="scenario");
-  const choices=contextual.length?contextual:compatible;
-  assert(choices.length>=(dynamic?1:2),"No supported unclaimed work");
+  assert(compatible.length>=(dynamic?1:2),"No supported unclaimed work");
   const text={type:"string"};
-  const pick=await ask("decision","Choose the most useful student safety improvement to implement as a native interactive self-check. Return its id and a concise reason.\n"+choices.map(t=>t.id+" "+t.title+" "+profiles[t.id].context).join("\n"),{id:{enum:choices.map(t=>t.id)},reason:text},180,76);
-  const profile=profiles[pick.id];
-  if(dynamic) save("target.json",profile);
-  const {path,anchor}=profile;
-  const original=readFileSync(join(cwd,path),"utf8");
-  assert(original.split(anchor).length===2);
-  save("selection.json",{...read("decision.json"),result:{...pick,path}});
   const history=[];
-  let feedback="";
+  let choices=compatible, pick, decision, feedback="";
   for(let n=0;n<3;n++){
+    if(!pick){
+      const contextual=choices.filter(t=>profiles[t.id].kind==="scenario");
+      const options=contextual.length?contextual:choices;
+      decision=n?"decision-"+n:"decision";
+      pick=await ask(decision,"Choose the most useful student safety improvement to implement as a native interactive self-check. Return its id and a concise reason.\n"+options.map(t=>t.id+" "+t.title+" "+profiles[t.id].context).join("\n"),{id:{enum:options.map(t=>t.id)},reason:text},180,76+n);
+      assert(options.some(t=>t.id===pick.id),"Unexpected selection");
+    }
+    const profile=profiles[pick.id];
+    const {path,anchor}=profile;
+    const original=readFileSync(join(cwd,path),"utf8");
+    assert(original.split(anchor).length===2);
     const prompt=profile.kind==="scenario"?scenarioPrompt(profile,feedback):`Write an interactive checklist with three real checkbox inputs and a reload notice in JSX for ${path}. ${profile.context}
 Insertion immediately before: ${anchor}
 Use a closed-by-default native details panel with a clear summary and at least three distinct actionable checkboxes. Wrap each self-closing input of type checkbox inside its own label with descriptive text. Put each label in a separate paragraph or list item. Use concise plain English for students. Mention that checks reset on reload. No JavaScript, expressions, links, styles, IDs, entities, markdown, apostrophes, claims of verification or attributes except input type. Use only details, summary, p, ul, li, label, input and strong. You must include three input tags inside label tags. Include a final paragraph about reset on reload. Return a concise feature title and the complete JSX starting with the details tag. ${feedback}`;
@@ -136,14 +138,29 @@ Use a closed-by-default native details panel with a clear summary and at least t
       assert(/^[A-Za-z0-9 ,!?()–-]{3,100}$/.test(proposal.title),"Use a short plain text title");
       const replacement=proposal.jsx+"\n"+anchor;
       await verify(cwd,root,profile,original.replace(anchor,()=>replacement),n);
+      if(dynamic) save("target.json",profile);
+      save("selection.json",{...read(decision+".json"),result:{...pick,path}});
       save("change-"+n+".json",{...read("proposal-"+n+".json"),result:{title:proposal.title,edits:[{search:anchor,replacement}]}});
       save("verified.json",{id:pick.id,path,attempt:n,history,widths:[390,1100]});
       return;
     }catch(e){
+      const previous=feedback;
       feedback="Previous failure: "+e.message.slice(0,280);
       history.push(feedback);
-      save("failure-"+n+".json",{feedback});
+      save("failure-"+n+".json",{id:pick.id,path,feedback});
       console.log(feedback);
+      // Only a repeated topic mismatch may park a screen. Other failures stay failures.
+      if(dynamic && n<2 && previous===feedback && e.code==="ERR_ASSERTION" &&
+          profile.topics.some(term=>e.message==="Missing topic "+term)){
+        save("parked-"+n+".json",{id:pick.id,path,feedback});
+        choices=choices.filter(t=>profiles[t.id].path!==path);
+        if(!choices.length){
+          save("no-work.json",{reason:"No remaining compatible screen",history});
+          return;
+        }
+        pick=undefined;
+        feedback="";
+      }
     }
   }
   throw Error("Validation exhausted");
