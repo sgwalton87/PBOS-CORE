@@ -5,7 +5,7 @@ import {existsSync,readFileSync,writeFileSync,appendFileSync} from "node:fs";
 import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
 import {inspect} from "./autonomous.mjs";
-import {discover} from "./backlog.mjs";
+import {discoverEligible} from "./backlog.mjs";
 import {occupied} from "./claims.mjs";
 const [mode,dir]=process.argv.slice(2);
 const root=resolve(dir),repo="sgwalton87/playbook-platform",app=join(root,"repositories",repo.replace("/","--"));
@@ -16,6 +16,7 @@ const gh=(...args)=>cmd("gh",args);
 const tool=(name,...args)=>cmd("node_modules/.bin/tsx",["pbos/tools/genesis-"+name+".ts",root,...args]);
 if(mode==="pack"){
   if(!existsSync(join(root,"run.json"))) process.exit(0);
+  assert(!existsSync(join(root,"no-work.json")),"Contradictory planning outcome");
   const {id,base,path,sha256,code}=read("run");
   const proposal=read("proposal-"+read("verified").attempt);
   const value=Buffer.from(JSON.stringify({id,base,path,sha256,code,proposal})).toString("base64");
@@ -30,8 +31,8 @@ if(mode==="pack"){
   const busy=occupied(gh,repo);
   assert(!busy.ids.includes(id)&&!busy.paths.includes(path));
   tool("cloud-bootstrap",base);
-  tool("inbox",...busy.ids);
-  const profile=discover(app,read("inbox"),busy.paths).profiles[id];
+  tool("inbox","--backlog",...busy.ids);
+  const profile=discoverEligible(app,read("inbox"),busy.paths).profiles[id];
   assert(profile&&profile.path===path&&proposal.revision===base);
   const {title,jsx}=proposal.result;
   assert.equal(typeof jsx,"string");

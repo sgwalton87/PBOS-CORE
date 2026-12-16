@@ -16,9 +16,10 @@ if (receipt.mode!=="planning-only" || receipt.repository!==repo ||
     throw Error("Planning receipt mismatch");
 const state=new GenesisStateRepository(statePath);
 const queue=new GovernedMissionQueue().reconcile(state.missionQueue(receipt.systemId));
-if (state.productionRuns().length || state.sessions().length || queue.some(m=>m.status==="ACTIVE"||m.executionBlocker))
+if (state.productionRuns().length || state.sessions().length || queue.some(m=>m.status==="ACTIVE"||m.executionBlocker||m.blockedRunId))
     throw Error("Require independent planning snapshot without active work");
-const exclude=new Set(process.argv.slice(3));
+const backlog=process.argv[3]==="--backlog";
+const exclude=new Set(process.argv.slice(backlog?4:3));
 const tasks=queue.filter(m=>m.status==="ELIGIBLE" && m.completionPolicy?.kind==="FUNCTIONAL_APPLICATION"
     && !exclude.has(m.missionId)).map(m=>({id:m.missionId,title:m.title}));
 const cwd=join(root,"repositories",repo.replace("/","--"));
@@ -34,7 +35,10 @@ const files=git("ls-tree","-rl","HEAD").split("\n").flatMap(line=>{
     if (!git("show","HEAD:"+path).includes("use client")) return [];
     return [path];
 });
-if (!tasks.length || !files.length) throw Error("No eligible inputs");
-const result={repo,revision:receipt.revision,excluded:[...exclude],tasks,files};
+if (!queue.length || (!backlog && (!tasks.length || !files.length))) throw Error("No eligible inputs");
+// Only pass identities from the reconciled, receipt-bound state. A PR is not completion evidence.
+const completed=queue.filter(m=>m.status==="COMPLETE" && m.evidenceIds.length>0 &&
+    m.evidenceIds.every(id=>/^[a-f0-9]{40}$/.test(id))).map(m=>m.missionId);
+const result={repo,revision:receipt.revision,excluded:[...exclude],tasks,files,...(backlog?{completed}:{})};
 writeFileSync(join(root,"inbox.json"),JSON.stringify(result,null,2),{flag:"wx",mode:0o600});
 console.log({revision:receipt.revision,tasks:tasks.length,files:files.length});

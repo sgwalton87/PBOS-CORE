@@ -1,4 +1,4 @@
-import {discover} from "./backlog.mjs";
+import {discoverEligible} from "./backlog.mjs";
 import {occupied} from "./claims.mjs";
 import {execFileSync} from "node:child_process";
 import {mkdirSync,readFileSync,writeFileSync,existsSync} from "node:fs";
@@ -27,13 +27,24 @@ console.log({base,busy});
 tool("cloud-bootstrap",base);
 mkdirSync(home,{mode:0o700});
 save("occupied",busy);
-tool("inbox",...busy.ids);
-if(!Object.keys(discover(app,read("inbox"),busy.paths).profiles).length){console.log("No compatible unclaimed screen");process.exit(0);}
+tool("inbox","--backlog",...busy.ids);
+const discovery=discoverEligible(app,read("inbox"),busy.paths);
+if(!Object.keys(discovery.profiles).length){
+  save("coverage",discovery.audit);
+  save("no-work",{reason:"No compatible unclaimed screen"});
+  console.log("No compatible unclaimed screen");
+  process.exit(0);
+}
 exec("npm",["ci","--ignore-scripts","--no-audit","--no-fund",...(process.env.PBOS_OFFLINE_CACHE?["--offline","--cache",resolve(process.env.PBOS_OFFLINE_CACHE)]:[])],app,clean);
 exec("node",["scripts/pbos/patch-next-eslint-glob.mjs"],app,clean);
 const code=exec("git",["rev-parse","HEAD"]);
 console.log("Starting offline selection and validation",code);
 console.log(exec(process.execPath,["scripts/genesis-local/propose.mjs",root,weights,"backlog"],process.cwd(),{...clean,CHROME_BIN:process.env.CHROME_BIN}));
+if(existsSync(join(root,"no-work.json"))){
+  assert(!existsSync(join(root,"verified.json"))&&!existsSync(join(root,"run.json")));
+  console.log(read("no-work").reason);
+  process.exit(0);
+}
 const {attempt,path,id}=read("verified"), n=String(attempt);
 assert(!busy.ids.includes(id)&&!busy.paths.includes(path));
 tool("local-pr","prepare",n);

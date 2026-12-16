@@ -21,7 +21,7 @@ test("new domains require no hard-coded task ID, file or insertion point",()=>{
   assert.equal(discover(dir,inbox,[path]).audit[0].reason,"No matching interactive screen");
 });
 test("claims omit historical tasks and reserve only current files",()=>{
-  const gh=(...args)=>args.includes("--paginate")?
+  const gh=(...args)=>args.includes(".changed_files")?"1":args.some(a=>a.includes("state=all"))?
     "12\topen\tagent/genesis-048-requirement-abc-01-123abc\n13\tclosed\tagent/genesis-048-requirement-abc-02-456def":"app/screen/page.tsx";
   const busy=occupied(gh,"test/repo");
   assert.equal(busy.pending,1);
