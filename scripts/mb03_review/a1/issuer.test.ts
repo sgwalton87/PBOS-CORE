@@ -113,6 +113,13 @@ describe("A1 issuer",()=>{
         expect(()=>readManifest(Buffer.from(json(expanded)),fingerprint)).toThrow("SCOPE");
         expect(f.get).not.toHaveBeenCalled(); expect(f.query).not.toHaveBeenCalled();
     });
+    it("keeps paired version objects out of the rehearsal contract",()=>{
+        const {manifest}=fixture();
+        const credentialWindow={...manifest.credentialWindow,credentialVersion:{writer:17,sandbox:18}};
+        const credentials={...manifest.credentials,sandbox:manifest.credentials.sandbox.replace("/17","/18")};
+        expect(()=>readManifest(Buffer.from(json({...manifest,credentials,credentialWindow})),fingerprint))
+            .toThrow("CREDENTIAL_WINDOW");
+    });
     it("keeps Gate A independent of future version and time while custody binds every byte",()=>{
         const f=fixture();
         const later=structuredClone(f.manifest); later.runtime.etag="another-armed-etag"; later.runtime.validFrom+=1000; later.runtime.expires+=1000;

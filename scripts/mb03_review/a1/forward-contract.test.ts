@@ -93,6 +93,30 @@ function fixture(){
 }
 const bytes=(v:unknown)=>Buffer.from(evidenceJson(v));
 describe("actual Playbook contract with synthetic provider records",()=>{
+    it("binds independently numbered writer and Sandbox versions to the forward manifest",()=>{
+        const {doc}=fixture();
+        const original=readManifest(bytes(doc),missionCustody);
+        const credentials={writer:doc.credentials.writer.replace(/[/]1$/,"/14"),
+            sandbox:doc.credentials.sandbox.replace(/[/]1$/,"/2")};
+        const parse=(credentialVersion:unknown, refs=credentials, window={})=>readManifest(bytes({
+            ...doc,credentials:refs,credentialWindow:{...doc.credentialWindow,credentialVersion,...window}
+        }),missionCustody);
+        const pair={writer:14,sandbox:2};
+        const result=parse(pair);
+        expect(result.cfg.writerRef).toBe(credentials.writer);
+        expect(result.cfg.sandboxRef).toBe(credentials.sandbox);
+        expect(result.boundary).toBe(original.boundary);
+        expect(result.cfg.manifest).not.toBe(original.cfg.manifest);
+        const rotated=parse({...pair,sandbox:3},{...credentials,sandbox:credentials.sandbox.replace(/[/]2$/,"/3")});
+        expect(rotated.cfg.manifest).not.toBe(result.cfg.manifest);
+        for(const invalid of [14,2,null,[14,2],{writer:14},{...pair,extra:1},{writer:2,sandbox:14},
+            {...pair,sandbox:3},{...pair,writer:13},{...pair,writer:"14"},{...pair,sandbox:0}])
+            expect(()=>parse(invalid)).toThrow(/A1_ISSUER_(FIELDS|CREDENTIAL_WINDOW)/);
+        expect(()=>parse(pair,{writer:credentials.sandbox,sandbox:credentials.writer})).toThrow();
+        expect(()=>parse(pair,credentials,{attempt:randomUUID()})).toThrow("CREDENTIAL_WINDOW");
+        expect(()=>parse(pair,credentials,{deadlineUtc:new Date(doc.runtime.expires-1).toISOString()}))
+            .toThrow("CREDENTIAL_WINDOW");
+    });
     it("requires an independent unedited Gate A decision for the exact live projection",()=>{
         const {job,doc,nonce}=fixture();
         const {scope,boundary}=readManifest(bytes(doc),missionCustody);
